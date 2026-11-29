@@ -34,12 +34,17 @@ search form filter (``?731[]=6040``), split again while a slice still reaches
 the offset. A slice no filter splits is read sorted by posting date, oldest
 first and then newest first, which reaches every job of a slice under twice
 the cap.
+
+``proxies`` spreads a board's requests over several routes, each paced by its
+own pacer: a request goes out through the route that can send it first.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import html
+import itertools
 import json
 import logging
 import math
@@ -49,7 +54,7 @@ import socket
 import threading
 import time
 import weakref
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -73,6 +78,8 @@ RETRY_BASE_DELAY = 1.5
 # Seconds before each new try of a request refused with 406 once the board
 # has answered.
 RATE_LIMIT_WAITS = (60.0, 240.0)
+# Seconds a route refused with 406 is passed over while others are free.
+ROUTE_REST_SECONDS = 60.0
 # How many JobDetail pages to fetch concurrently per tenant. Avature
 # tenants are mid-sized (most under 200 jobs), so 6 keeps load light
 # without prolonging the per-tenant runtime.
@@ -263,6 +270,24 @@ class _Board:
     filters: list[tuple[str, list[str]]] = field(default_factory=list)
 
 
+@dataclass(eq=False)
+class _Route:
+    """A way out to the site: a proxy, or ``None`` for a direct connection,
+    and the pacer that spaces its requests."""
+
+    proxy: str | None
+    pacer: Any
+    # ``time.monotonic()`` until which a route refused with 406 is passed over.
+    rested_until: float = 0.0
+    # Kept open for job pages.
+    http: httpx.Client | None = None
+    cloak: Any = None
+
+    def expected_wait(self, url: str) -> float:
+        estimate = getattr(self.pacer, "expected_wait", None)
+        return estimate(url) if estimate is not None else 0.0
+
+
 _BROWSER_HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -297,6 +322,11 @@ class AvatureScraper(BaseScraper):
     ``pacer`` spaces the requests sent through httpx and httpcloak, shared with
     any other scraper given the same pacer: Avature refuses an address that
     sends too many, on every tenant.
+
+    ``proxies`` lists routes (``None`` is a direct connection) to spread the
+    board's httpx and httpcloak requests over, each spaced by the pacer at
+    the same place in ``pacers``, or by ``pacer``. A request goes through the
+    route whose pacer would start it first.
     """
 
     ats = ATSType.AVATURE
@@ -310,12 +340,17 @@ class AvatureScraper(BaseScraper):
         proxy: str | None = None,
         cloud_browser: CloudBrowser | None = None,
         pacer: HostPacer | None = None,
+        proxies: Sequence[str | None] | None = None,
+        pacers: Sequence[HostPacer | None] | None = None,
     ) -> None:
+        routes = list(proxies) if proxies else [proxy]
+        if pacers is not None and len(pacers) != len(routes):
+            raise ValueError("pacers needs one pacer for each route in proxies")
         super().__init__(
             company_slug,
             timeout=timeout,
             include_descriptions=include_descriptions,
-            proxy=proxy,
+            proxy=routes[0],
         )
         if cloud_browser is not None and not isinstance(cloud_browser, CloudBrowser):
             raise TypeError(
@@ -324,11 +359,14 @@ class AvatureScraper(BaseScraper):
             )
         self.cloud_browser = cloud_browser
         self.pacer = pacer
+        self._routes = [
+            _Route(route, pacer if pacers is None else pacers[place])
+            for place, route in enumerate(routes)
+        ]
+        self._turns = itertools.count()
         # The client that read the board: "httpx", "httpcloak" or "browser".
         self._reader: str | None = None
         self._detail_lock = threading.Lock()
-        self._detail_http: httpx.Client | None = None
-        self._detail_cloak: Any = None
         self._detail_finalizers: list[weakref.finalize] = []
         slug = company_slug.strip()
         if slug.startswith(("http://", "https://")):
@@ -364,9 +402,29 @@ class AvatureScraper(BaseScraper):
         """Release the connections ``get_description`` keeps open."""
         with self._detail_lock:
             finalizers, self._detail_finalizers = self._detail_finalizers, []
-            self._detail_http = self._detail_cloak = None
+            for route in self._routes:
+                route.http = route.cloak = None
         for finalizer in finalizers:
             finalizer()
+
+    def _route_for(self, url: str) -> _Route:
+        """The route whose pacer would start a request for ``url`` first, one
+        refused lately only when all are; ties take turns."""
+        routes = self._routes
+        if len(routes) == 1:
+            return routes[0]
+        start = next(self._turns) % len(routes)
+        now = time.monotonic()
+        return min(
+            routes[start:] + routes[:start],
+            key=lambda route: (route.rested_until > now, route.expected_wait(url)),
+        )
+
+    def _rest(self, route: _Route) -> bool:
+        """Pass over ``route`` for a while; whether another route is free."""
+        now = time.monotonic()
+        route.rested_until = now + ROUTE_REST_SECONDS
+        return any(other.rested_until <= now for other in self._routes)
 
     async def afetch(self) -> list[Job]:
         base = self._resolve_base_url()
@@ -432,7 +490,7 @@ class AvatureScraper(BaseScraper):
                 "`pip install httpcloak`."
             ) from exc
 
-        sem = asyncio.Semaphore(LISTING_CONCURRENCY)
+        sem = asyncio.Semaphore(LISTING_CONCURRENCY * len(self._routes))
 
         async def page(url: str, offset: int) -> tuple[str, str]:
             async with sem:
@@ -461,7 +519,7 @@ class AvatureScraper(BaseScraper):
         # the descriptions we just unlocked. Best-effort — a single
         # detail failure must not throw away the listing row.
         if self.include_descriptions:
-            sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
+            sem = asyncio.Semaphore(DETAIL_CONCURRENCY * len(self._routes))
             await asyncio.gather(*(
                 self._enrich_with_detail_via_httpcloak(sem, job)
                 for job in all_jobs
@@ -474,22 +532,36 @@ class AvatureScraper(BaseScraper):
         """``(html, final URL)`` of one listing page."""
         import httpcloak
 
-        for attempt in range(1, MAX_RETRIES + 1):
-            self._pace_sync(url or _search_url(base))
+        target = url or _search_url(base)
+        attempt = switches = 0
+        while True:
+            attempt += 1
+            route = self._route_for(target)
+            self._pace_sync(target, route)
             try:
                 response = httpcloak.get(
-                    url or _search_url(base),
+                    target,
                     params=None if url else _pagination_params(base, offset),
                     headers=_BROWSER_HEADERS,
                     timeout=self.timeout,
-                    **self._httpcloak_proxy(),
+                    **self._httpcloak_proxy(route),
                 )
             except Exception as exc:
                 raise ScraperError(
                     f"Avature ({base}) httpcloak fetch failed at "
                     f"offset={offset}: {exc}"
                 ) from exc
-            if not 500 <= response.status_code < 600 or attempt == MAX_RETRIES:
+            if (
+                response.status_code == 406
+                and 0 < offset < OFFSET_CAP
+                and switches < len(self._routes) - 1
+                and self._rest(route)
+            ):
+                # Past the first page, 406 is the address's rate limit.
+                switches += 1
+                attempt -= 1
+                continue
+            if not 500 <= response.status_code < 600 or attempt >= MAX_RETRIES:
                 break
             time.sleep(RETRY_BASE_DELAY * (2 ** attempt))
         if offset >= OFFSET_CAP and (
@@ -526,85 +598,107 @@ class AvatureScraper(BaseScraper):
         return response.text
 
     def _http_get_via_httpcloak_sync(self, url: str):
-        """One job page through the kept httpcloak session."""
-        self._pace_sync(url)
+        """One job page through a route's kept httpcloak session."""
+        route = self._route_for(url)
+        self._pace_sync(url, route)
         try:
-            return self._detail_session().get(url, headers=_BROWSER_HEADERS)
+            response = self._detail_session(route).get(url, headers=_BROWSER_HEADERS)
         except Exception:
             return None
+        if getattr(response, "status_code", None) == 406:
+            self._rest(route)
+        return response
 
-    def _detail_session(self) -> Any:
-        """The httpcloak session job pages are read with, opened on first use:
-        each request through a proxy would otherwise open a connection."""
+    def _detail_session(self, route: _Route) -> Any:
+        """The httpcloak session job pages are read with through ``route``,
+        opened on first use: each request through a proxy would otherwise
+        open a connection."""
         import httpcloak
 
         with self._detail_lock:
-            if self._detail_cloak is None:
+            if route.cloak is None:
                 session = httpcloak.Session(
-                    timeout=max(1, math.ceil(self.timeout)), **self._httpcloak_proxy(),
+                    timeout=max(1, math.ceil(self.timeout)), **self._httpcloak_proxy(route),
                 )
                 self._detail_finalizers.append(weakref.finalize(self, session.close))
-                self._detail_cloak = session
-            return self._detail_cloak
+                route.cloak = session
+            return route.cloak
 
     def _get_page_sync(self, url: str) -> str | None:
-        """One job page through the kept httpx client; None unless it answers 200."""
+        """One job page through a route's kept httpx client; None unless it
+        answers 200."""
+        route = self._route_for(url)
         with self._detail_lock:
-            if self._detail_http is None:
+            if route.http is None:
                 client = httpx.Client(
-                    timeout=self.timeout, follow_redirects=True, proxy=self.proxy,
+                    timeout=self.timeout, follow_redirects=True, proxy=route.proxy,
                 )
                 self._detail_finalizers.append(weakref.finalize(self, client.close))
-                self._detail_http = client
-            client = self._detail_http
-        self._pace_sync(url)
+                route.http = client
+            client = route.http
+        self._pace_sync(url, route)
         try:
             response = client.get(url, headers=_BROWSER_HEADERS)
         except httpx.HTTPError:
             return None
+        if response.status_code == 406:
+            self._rest(route)
         return response.text if response.status_code == 200 else None
 
     def _post_json_via_httpcloak_sync(self, url: str, body: dict[str, Any]):
         import httpcloak
 
-        self._pace_sync(url)
+        route = self._route_for(url)
+        self._pace_sync(url, route)
         try:
             return httpcloak.post(
                 url, json=body, headers=_OPTIONS_HEADERS, timeout=self.timeout,
-                **self._httpcloak_proxy(),
+                **self._httpcloak_proxy(route),
             )
         except Exception:
             return None
 
-    async def _pace(self, url: str) -> None:
-        if self.pacer is not None:
-            await self.pacer.wait(url)
+    async def _pace(self, url: str, route: _Route) -> None:
+        if route.pacer is not None:
+            await route.pacer.wait(url)
 
-    def _pace_sync(self, url: str) -> None:
-        if self.pacer is not None:
-            self.pacer.wait_sync(url)
+    def _pace_sync(self, url: str, route: _Route) -> None:
+        if route.pacer is not None:
+            route.pacer.wait_sync(url)
 
-    def _httpcloak_proxy(self) -> dict[str, str]:
-        return {"proxy": self.proxy} if self.proxy else {}
+    @staticmethod
+    def _httpcloak_proxy(route: _Route) -> dict[str, str]:
+        return {"proxy": route.proxy} if route.proxy else {}
 
     async def _fetch_direct(self, base: str, company: str) -> list[Job]:
-        async with httpx.AsyncClient(
-            timeout=self.timeout, follow_redirects=True, proxy=self.proxy,
-        ) as client:
-            sem = asyncio.Semaphore(LISTING_CONCURRENCY)
+        async with contextlib.AsyncExitStack() as stack:
+            clients: dict[int, httpx.AsyncClient] = {}
+
+            def client_for(route: _Route) -> httpx.AsyncClient:
+                """The listing's client through ``route``, opened on first use."""
+                if id(route) not in clients:
+                    client = httpx.AsyncClient(
+                        timeout=self.timeout, follow_redirects=True, proxy=route.proxy,
+                    )
+                    stack.push_async_callback(client.aclose)
+                    clients[id(route)] = client
+                return clients[id(route)]
+
+            sem = asyncio.Semaphore(LISTING_CONCURRENCY * len(self._routes))
             first = True
 
             async def page(url: str, offset: int) -> tuple[str, str]:
                 nonlocal first
                 async with sem:
-                    read = await self._fetch_page(client, base, offset, url, first=first)
+                    read = await self._fetch_page(client_for, base, offset, url, first=first)
                 first = False
                 return read
 
             async def options(endpoint: str, body: dict[str, Any]) -> Any:
                 async with sem:
-                    await self._pace(endpoint)
-                    response = await client.post(
+                    route = self._route_for(endpoint)
+                    await self._pace(endpoint, route)
+                    response = await client_for(route).post(
                         endpoint, json=body, headers=_OPTIONS_HEADERS,
                     )
                 if response.status_code != 200:
@@ -620,23 +714,29 @@ class AvatureScraper(BaseScraper):
             # lives on /JobDetail/. We fetch concurrently with a small
             # semaphore so a slow tenant doesn't stall the pipeline.
             if self.include_descriptions:
-                sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
+                sem = asyncio.Semaphore(DETAIL_CONCURRENCY * len(self._routes))
                 await asyncio.gather(*(
-                    self._enrich_with_detail(client, sem, job)
+                    self._enrich_with_detail(client_for, sem, job)
                     for job in all_jobs
                 ))
         return all_jobs
 
     async def _enrich_with_detail(
-        self, client: httpx.AsyncClient, sem: asyncio.Semaphore, job: Job,
+        self,
+        client_for: Callable[[_Route], httpx.AsyncClient],
+        sem: asyncio.Semaphore,
+        job: Job,
     ) -> None:
         async def get(url: str) -> str | None:
             async with sem:
-                await self._pace(url)
+                route = self._route_for(url)
+                await self._pace(url, route)
                 try:
-                    response = await client.get(url, headers=_BROWSER_HEADERS)
+                    response = await client_for(route).get(url, headers=_BROWSER_HEADERS)
                 except httpx.HTTPError:
                     return None  # Detail enrichment is best-effort; keep the search row.
+            if response.status_code == 406:
+                self._rest(route)
             return response.text if response.status_code == 200 else None
 
         await self._read_detail(job, get)
@@ -718,7 +818,7 @@ class AvatureScraper(BaseScraper):
 
     async def _fetch_page(
         self,
-        client: httpx.AsyncClient,
+        client_for: Callable[[_Route], httpx.AsyncClient],
         base: str,
         offset: int,
         url: str | None = None,
@@ -728,14 +828,17 @@ class AvatureScraper(BaseScraper):
         """``(html, final URL)`` of one listing page. ``first`` is the board's
         first request; a slice of a capped board starts at offset 0 as well."""
         list_url = url or _paginated_search_url(base, offset)
-        for attempt in range(1, MAX_RETRIES + 1):
-            await self._pace(list_url)
+        attempt = switches = 0
+        while attempt < MAX_RETRIES:
+            attempt += 1
+            route = self._route_for(list_url)
+            await self._pace(list_url, route)
             try:
-                response = await client.get(list_url, headers=_BROWSER_HEADERS)
+                response = await client_for(route).get(list_url, headers=_BROWSER_HEADERS)
             except httpx.HTTPError as exc:
                 if (
                     _host_does_not_resolve(exc)
-                    and not self.proxy
+                    and not route.proxy
                     and not _environment_proxy()
                 ):
                     # Avature drops the DNS record of a closed tenant.
@@ -745,7 +848,7 @@ class AvatureScraper(BaseScraper):
                 if (
                     first
                     and attempt == 1
-                    and (self.proxy or _environment_proxy())
+                    and (route.proxy or _environment_proxy())
                     and await _host_is_gone(list_url)
                 ):
                     # A proxy reports a host without an address as its own
@@ -768,6 +871,12 @@ class AvatureScraper(BaseScraper):
             if response.status_code == 406:
                 if offset >= OFFSET_CAP:
                     raise _OffsetCapError()
+                if not first and switches < len(self._routes) - 1 and self._rest(route):
+                    # Once the board has answered, 406 is the rate limit of
+                    # the address: another one sends the request now.
+                    switches += 1
+                    attempt -= 1
+                    continue
                 # Only the board's first request escalates to the fallback
                 # clients once every retry fails.
                 if attempt == MAX_RETRIES and first:

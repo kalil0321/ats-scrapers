@@ -657,6 +657,35 @@ def test_host_pacer_gives_up_past_the_timeout(monkeypatch: pytest.MonkeyPatch) -
         asyncio.run(main())
 
 
+def test_host_pacer_tells_the_wait_a_request_would_have(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ats_scrapers import fetch as fetch_module
+
+    now = [100.0]
+    monkeypatch.setattr(fetch_module.time, "monotonic", lambda: now[0])
+    pacer = fetch_module.HostPacer(2.0)
+    url = "https://a.test/x"
+    seen: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        seen.append(pacer.expected_wait(url))
+        now[0] += seconds
+
+    monkeypatch.setattr(fetch_module.asyncio, "sleep", sleep)
+
+    async def main() -> None:
+        assert pacer.expected_wait(url) == 0.0
+        await pacer.wait(url)
+        assert pacer.expected_wait(url) == 0.5
+        await pacer.wait(url)
+
+    asyncio.run(main())
+
+    # The second request waits for the next start, and counts while it waits.
+    assert seen == [1.0]
+    assert pacer.expected_wait(url) == 0.5
+    assert pacer.expected_wait("https://b.test/x") == 0.0
+
+
 def test_host_pacer_needs_a_positive_rate() -> None:
     from ats_scrapers.fetch import HostPacer
 

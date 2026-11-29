@@ -1829,3 +1829,163 @@ def test_board_read_over_http_does_not_send_its_job_pages_to_the_browser(
 
     assert scraper.get_description(job) is None
     assert browser.requested == []
+
+
+# --- routes -------------------------------------------------------------------
+
+
+class WaitingPacer(RecordingPacer):
+    """A pacer that tells how long a request would wait for its start."""
+
+    def __init__(self, wait: float) -> None:
+        super().__init__()
+        self.wait_for = wait
+
+    def expected_wait(self, url: str) -> float:
+        return self.wait_for
+
+
+def test_a_board_is_read_through_every_route(httpx_mock, offset_cap) -> None:
+    jobs = [{"id": str(i), "731[]": "6040" if i % 2 else "6041"} for i in range(30)]
+    board = CappedBoard(jobs, {"731[]": ["6040", "6041"]}, cap=offset_cap, typed=("731[]",))
+    httpx_mock.add_callback(board, is_reusable=True)
+    pacers = [RecordingPacer() for _ in range(3)]
+
+    read = AvatureScraper(
+        "acme", proxies=["http://a.example", None, "http://c.example"], pacers=pacers,
+    ).fetch()
+
+    assert len(read) == 30
+    sent = [str(request.url) for request in httpx_mock.get_requests()]
+    assert sorted(url for pacer in pacers for url in pacer.urls) == sorted(sent)
+    # Free routes take turns.
+    counts = [len(pacer.urls) for pacer in pacers]
+    assert max(counts) - min(counts) <= 1
+    assert all(sum("/JobDetail/" in url for url in pacer.urls) for pacer in pacers)
+
+
+def test_a_request_goes_through_the_route_that_starts_it_first(httpx_mock) -> None:
+    httpx_mock.add_response(url=_url("acme", 0), text=ANCHOR_ONLY_PAGE)
+    slow, quick = WaitingPacer(5.0), WaitingPacer(0.5)
+
+    AvatureScraper(
+        "acme", proxies=["http://a.example", "http://b.example"], pacers=[slow, quick],
+        include_descriptions=False,
+    ).fetch()
+
+    assert slow.urls == []
+    assert quick.urls == [_url("acme", 0)]
+
+
+def test_page_refused_partway_is_sent_again_through_another_route(
+    httpx_mock, monkeypatch,
+) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setattr(av, "MAX_RETRIES", 3)
+    monkeypatch.setattr(av, "RATE_LIMIT_WAITS", (60.0, 240.0))
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(av.asyncio, "sleep", sleep)
+    httpx_mock.add_response(url=_url("acme", 0), text=_rows(range(12)))
+    httpx_mock.add_response(url=_url("acme", 12), status_code=406)
+    httpx_mock.add_response(url=_url("acme", 12), text=_rows(range(12, 24)))
+    httpx_mock.add_response(url=_url("acme", 24), text=_rows(range(24, 30)))
+    first, second = WaitingPacer(0.0), WaitingPacer(1.0)
+
+    read = AvatureScraper(
+        "acme", proxies=["http://a.example", "http://b.example"], pacers=[first, second],
+        include_descriptions=False,
+    ).fetch()
+
+    assert _ids(read) == {str(i) for i in range(30)}
+    assert waits == []
+    # The refused route rests: the pages after go through the other one.
+    assert first.urls == [_url("acme", 0), _url("acme", 12)]
+    assert second.urls == [_url("acme", 12), _url("acme", 24)]
+
+
+def test_page_refused_through_every_route_waits_for_the_rate_limit(
+    httpx_mock, monkeypatch,
+) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setattr(av, "MAX_RETRIES", 3)
+    monkeypatch.setattr(av, "RATE_LIMIT_WAITS", (60.0, 240.0))
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(av.asyncio, "sleep", sleep)
+    httpx_mock.add_response(url=_url("acme", 0), text=_rows(range(12)))
+    for _ in range(2):
+        httpx_mock.add_response(url=_url("acme", 12), status_code=406)
+    httpx_mock.add_response(url=_url("acme", 12), text=_rows(range(12, 20)))
+
+    read = AvatureScraper(
+        "acme", proxies=["http://a.example", "http://b.example"], include_descriptions=False,
+    ).fetch()
+
+    assert _ids(read) == {str(i) for i in range(20)}
+    assert waits == [60.0]
+
+
+def test_job_pages_are_read_through_every_route(monkeypatch, httpx_mock) -> None:
+    import ats_scrapers.scrapers.avature as av
+    opened: list[str | None] = []
+    real_client = httpx.Client
+
+    def client(*args, **kwargs):
+        opened.append(kwargs.get("proxy"))
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(av.httpx, "Client", client)
+    urls = [f"https://acme.avature.net/careers/JobDetail/Engineer/{i}" for i in range(4)]
+    for url in urls:
+        httpx_mock.add_response(url=url, text=_block(_field("", f"<p>{LONG}</p>")))
+    pacers = [RecordingPacer(), RecordingPacer()]
+    scraper = AvatureScraper("acme", proxies=["http://a.example", None], pacers=pacers)
+    scraper._reader = "httpx"
+    jobs = scraper._parse_page(
+        "".join(f'<a href="{url}">Engineer</a>' for url in urls),
+        "https://acme.avature.net", "acme",
+    )
+
+    assert all(scraper.get_description(job) == LONG.strip() for job in jobs)
+    # One kept client a route.
+    assert len(opened) == 2 and set(opened) == {"http://a.example", None}
+    assert sorted(pacers[0].urls + pacers[1].urls) == sorted(urls)
+    assert len(pacers[0].urls) == len(pacers[1].urls) == 2
+    scraper.close()
+
+
+def test_httpcloak_requests_are_spread_over_the_routes(monkeypatch) -> None:
+    proxies: list[str | None] = []
+
+    def get(url: str, **kwargs):
+        proxies.append(kwargs.get("proxy"))
+        return SimpleNamespace(status_code=200, text=ANCHOR_ONLY_PAGE, url=url)
+
+    monkeypatch.setitem(sys.modules, "httpcloak", SimpleNamespace(get=get, post=get))
+    scraper = AvatureScraper("acme", proxies=["http://a.example", "http://b.example"])
+
+    for offset in (0, 12):
+        scraper._fetch_page_via_httpcloak_sync("https://acme.avature.net", offset)
+    scraper._post_json_via_httpcloak_sync("https://acme.avature.net/careers/_api", {})
+
+    assert proxies == ["http://a.example", "http://b.example", "http://a.example"]
+
+
+def test_each_route_needs_a_pacer() -> None:
+    with pytest.raises(ValueError, match="one pacer for each route"):
+        AvatureScraper("acme", proxies=["http://a.example", None], pacers=[None])
+
+
+def test_a_single_proxy_is_the_only_route(httpx_mock) -> None:
+    scraper = AvatureScraper("acme", proxy="http://a.example")
+
+    assert scraper.proxy == "http://a.example"
+    assert [route.proxy for route in scraper._routes] == ["http://a.example"]
+    assert AvatureScraper("acme", proxies=["http://b.example", None]).proxy == "http://b.example"
