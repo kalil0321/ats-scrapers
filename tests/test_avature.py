@@ -2066,3 +2066,79 @@ def test_httpcloak_page_refused_through_every_route_waits_for_the_rate_limit(
     assert html_text == ANCHOR_ONLY_PAGE
     assert waits == [60.0]
     assert len(proxies) == 3
+
+
+def _cloak_board(monkeypatch, board: CappedBoard, refused: str) -> None:
+    """httpcloak serving ``board``, and 406 to every search URL holding ``refused``."""
+
+    def get(url: str, params=None, **kwargs):
+        request = httpx.Request("GET", url, params=params)
+        if refused in str(request.url):
+            return SimpleNamespace(status_code=406, text="", url=str(request.url))
+        answer = board(request)
+        return SimpleNamespace(status_code=answer.status_code, text=answer.text, url=str(request.url))
+
+    monkeypatch.setitem(sys.modules, "httpcloak", SimpleNamespace(get=get, post=get))
+
+
+def test_httpcloak_slice_refused_at_its_start_fails_the_board(
+    httpx_mock, monkeypatch, offset_cap,
+) -> None:
+    jobs = [{"id": str(i), "732": "A" if i % 2 else "B"} for i in range(40)]
+    _cloak_board(monkeypatch, CappedBoard(jobs, {"732": ["A", "B"]}, cap=offset_cap), "732=A")
+    httpx_mock.add_response(url=_url("acme", 0), status_code=406)
+
+    # Not read without the slice: refused, so the caller keeps what it had.
+    with pytest.raises(ScraperError, match=r"refused the listing \(406\) to httpx and httpcloak"):
+        AvatureScraper("acme", include_descriptions=False).fetch()
+
+
+def test_httpcloak_slice_refused_at_its_start_goes_to_the_cloud_browser(
+    httpx_mock, monkeypatch, offset_cap,
+) -> None:
+    jobs = [{"id": str(i), "732": "A" if i % 2 else "B"} for i in range(40)]
+    _cloak_board(monkeypatch, CappedBoard(jobs, {"732": ["A", "B"]}, cap=offset_cap), "732=A")
+    httpx_mock.add_response(url=_url("acme", 0), status_code=406)
+    browser = FakeBrowser({})
+
+    with pytest.raises(ScraperError, match="the cloud browser failed"):
+        AvatureScraper("acme", include_descriptions=False, cloud_browser=browser).fetch()
+
+    assert browser.requested[:1] == [_url("acme", 0)]
+
+
+def test_a_route_refused_partway_rests_for_every_board_on_its_pacer(httpx_mock) -> None:
+    import ats_scrapers.scrapers.avature as av
+    from ats_scrapers.fetch import HostPacer
+
+    pacers = [HostPacer(1_000.0, key=lambda _host: "") for _ in range(2)]
+    routes = ["http://a.example", "http://b.example"]
+    httpx_mock.add_response(url=_url("acme", 0), text=_rows(range(12)))
+    httpx_mock.add_response(url=_url("acme", 12), status_code=406)
+    httpx_mock.add_response(url=_url("acme", 12), text=_rows(range(12, 20)))
+
+    read = AvatureScraper("acme", proxies=routes, pacers=pacers, include_descriptions=False).fetch()
+
+    assert _ids(read) == {str(i) for i in range(20)}
+    other = "https://other.avature.net/careers/SearchJobs/"
+    held, free = sorted(pacers, key=lambda pacer: -pacer.expected_wait(other))
+    assert held.expected_wait(other) > av.ROUTE_REST_SECONDS - 5
+    assert free.expected_wait(other) < 1
+    # Another board on the same pacers stays off the refused address.
+    board = AvatureScraper("other", proxies=routes, pacers=pacers)
+    assert {board._route_for(other).pacer for _ in range(4)} == {free}
+
+
+def test_a_job_page_refused_rests_its_route_for_this_board_only(httpx_mock) -> None:
+    from ats_scrapers.fetch import HostPacer
+
+    pacers = [HostPacer(1_000.0, key=lambda _host: "") for _ in range(2)]
+    url = "https://acme.avature.net/careers/JobDetail/Engineer/1"
+    httpx_mock.add_response(url=url, status_code=406)
+    scraper = AvatureScraper("acme", proxies=["http://a.example", None], pacers=pacers)
+
+    assert scraper._get_page_sync(url) is None
+
+    # A job page refused with 406 may be the client refused, not the address.
+    assert all(pacer.expected_wait(url) < 1 for pacer in pacers)
+    scraper.close()

@@ -538,6 +538,15 @@ class HostPacer:
             free = max(0.0, self._next_start.get(group, now) - now)
             return free + self._waiting.get(group, 0) * self._interval
 
+    def hold(self, url: str, seconds: float) -> None:
+        """Start no request of ``url``'s group for ``seconds``, as when the
+        site refuses it for a while: every caller sharing the pacer waits."""
+        group = self._group(url)
+        with self._lock:
+            until = time.monotonic() + seconds
+            if self._next_start.get(group, 0.0) < until:
+                self._next_start[group] = until
+
     def _queue(self, url: str, change: int) -> None:
         group = self._group(url)
         with self._lock:

@@ -686,6 +686,28 @@ def test_host_pacer_tells_the_wait_a_request_would_have(monkeypatch: pytest.Monk
     assert pacer.expected_wait("https://b.test/x") == 0.0
 
 
+def test_host_pacer_holds_a_group_for_every_caller(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ats_scrapers.fetch import HostPacer
+
+    now = _fake_clock(monkeypatch)
+    pacer = HostPacer(2.0)
+    starts: list[float] = []
+
+    async def main() -> None:
+        pacer.hold("https://a.test/x", 300.0)
+        # A shorter hold does not cut the longer one.
+        pacer.hold("https://a.test/y", 10.0)
+        assert pacer.expected_wait("https://a.test/z") == 300.0
+        await pacer.wait("https://b.test/x")
+        starts.append(now[0])
+        await pacer.wait("https://a.test/x")
+        starts.append(now[0])
+
+    asyncio.run(main())
+
+    assert starts == [100.0, 400.0]
+
+
 def test_host_pacer_needs_a_positive_rate() -> None:
     from ats_scrapers.fetch import HostPacer
 

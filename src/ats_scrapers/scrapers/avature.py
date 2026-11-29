@@ -78,8 +78,9 @@ RETRY_BASE_DELAY = 1.5
 # Seconds before each new try of a request refused with 406 once the board
 # has answered.
 RATE_LIMIT_WAITS = (60.0, 240.0)
-# Seconds a route refused with 406 is passed over while others are free.
-ROUTE_REST_SECONDS = 60.0
+# Seconds a route refused with 406 is passed over while others are free:
+# Avature refuses an address that sent too many requests for about 5 minutes.
+ROUTE_REST_SECONDS = 300.0
 # How many JobDetail pages to fetch concurrently per tenant. Avature
 # tenants are mid-sized (most under 200 jobs), so 6 keeps load light
 # without prolonging the per-tenant runtime.
@@ -429,10 +430,17 @@ class AvatureScraper(BaseScraper):
             key=lambda route: (route.rested_until > now, route.expected_wait(url)),
         )
 
-    def _rest(self, route: _Route) -> bool:
-        """Pass over ``route`` for a while; whether another route is free."""
+    def _rest(self, route: _Route, url: str | None = None) -> bool:
+        """Pass over ``route`` for a while; whether another route is free.
+
+        ``url`` was refused for the address's rate limit: the route's pacer,
+        shared with other boards, holds their requests through it too.
+        """
         now = time.monotonic()
         route.rested_until = now + ROUTE_REST_SECONDS
+        hold = getattr(route.pacer, "hold", None)
+        if url is not None and hold is not None:
+            hold(url, ROUTE_REST_SECONDS)
         return any(other.rested_until <= now for other in self._routes)
 
     async def afetch(self) -> list[Job]:
@@ -510,8 +518,10 @@ class AvatureScraper(BaseScraper):
                         self._fetch_page_via_httpcloak_sync, base, offset, url, first=first,
                     )
                 except _BlockedTenantError:
-                    if first:
-                        raise  # Never made it past the first page: escalate.
+                    if first or offset == 0:
+                        # Refused at the start of the board or of a slice:
+                        # escalate, rather than read the board without it.
+                        raise
                     raise _ListingStoppedError() from None
             first = False
             return read
@@ -569,7 +579,7 @@ class AvatureScraper(BaseScraper):
                 ) from exc
             if response.status_code == 406 and not first and offset < OFFSET_CAP:
                 # Once the board has answered, 406 is the address's rate limit.
-                if switches < len(self._routes) - 1 and self._rest(route):
+                if switches < len(self._routes) - 1 and self._rest(route, target):
                     switches += 1
                     attempt -= 1
                     continue
@@ -885,7 +895,11 @@ class AvatureScraper(BaseScraper):
             if response.status_code == 406:
                 if offset >= OFFSET_CAP:
                     raise _OffsetCapError()
-                if not first and switches < len(self._routes) - 1 and self._rest(route):
+                if (
+                    not first
+                    and switches < len(self._routes) - 1
+                    and self._rest(route, list_url)
+                ):
                     # Once the board has answered, 406 is the rate limit of
                     # the address: another one sends the request now.
                     switches += 1
