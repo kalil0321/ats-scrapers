@@ -23,17 +23,25 @@ A recruiting-marketing site on the employer's own domain is that domain
 pointed at SAP's ``*.jobs2web.com`` servers, which serve it by ``Host``. When
 the employer lets its certificate lapse, the feed is read from SAP's name for
 the site, whose certificate is checked instead.
+
+A recruiting-marketing feed holds every posting with its full text: a large
+employer's runs to hundreds of MB. It is written to a temporary file and
+parsed one ``<item>`` at a time.
 """
 
 from __future__ import annotations
 
 import asyncio
 import html
+import os
 import re
 import socket
+import tempfile
+from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from typing import TYPE_CHECKING, ClassVar
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 from xml.etree import ElementTree as ET
 
@@ -55,6 +63,7 @@ _MAX_REDIRECTS = 5
 # A retired site answers 410 at /deactivated-site/.
 _GONE_STATUSES = frozenset({410})
 _FEED_STATUSES = _REDIRECT_STATUSES | _GONE_STATUSES
+_FEED_CHUNK = 1 << 16
 # The legacy feed renders every posting in one response; large tenants take
 # close to a minute before the first byte.
 _LEGACY_FEED_TIMEOUT = 120.0
@@ -167,15 +176,22 @@ class SuccessFactorsScraper(BaseScraper):
                 feed_url=feed_url,
                 company_id=legacy_company_id,
             )
-        async with self.make_fetcher(
-            follow_redirects=False,
-            missing_host_not_found=True,
-        ) as fetch:
-            xml_text = await self._get_feed(fetch, feed_url)
-        return self._parse_feed(xml_text)
+        fd, name = tempfile.mkstemp(prefix="successfactors-", suffix=".xml")
+        os.close(fd)
+        path = Path(name)
+        try:
+            async with self.make_fetcher(
+                follow_redirects=False,
+                missing_host_not_found=True,
+            ) as fetch:
+                await self._get_feed(fetch, feed_url, path)
+            return self._parse_feed_file(path)
+        finally:
+            path.unlink(missing_ok=True)
 
-    async def _get_feed(self, fetch: Fetcher, url: str) -> str:
-        """Follow redirects that keep pointing at a feed.
+    async def _get_feed(self, fetch: Fetcher, url: str, path: Path) -> None:
+        """Write the feed to ``path``, following redirects that keep
+        pointing at a feed.
 
         A retired site redirects its feed to ``/deactivated-site/``, to the
         employer's homepage, or to another ATS.
@@ -183,13 +199,13 @@ class SuccessFactorsScraper(BaseScraper):
         # Custom domains whose certificate failed, and SAP's name for each.
         sap_hosts: dict[str, str] = {}
         for _ in range(_MAX_REDIRECTS + 1):
-            response = await _request_feed(fetch, url, sap_hosts)
+            response = await _request_feed(fetch, url, sap_hosts, path)
             if response.status_code in _GONE_STATUSES:
                 raise CompanyNotFoundError(
                     f"SuccessFactors site {self.company_slug} is deactivated"
                 )
             if response.status_code not in _REDIRECT_STATUSES:
-                return response.text
+                return
             location = next(
                 (
                     value
@@ -343,43 +359,106 @@ class SuccessFactorsScraper(BaseScraper):
         return jobs
 
     def _parse_feed(self, xml_text: str) -> list[Job]:
+        return self._parse_feed_with_fallback(
+            lambda: _text_chunks(xml_text), lambda: xml_text
+        )
+
+    def _parse_feed_file(self, path: Path) -> list[Job]:
+        return self._parse_feed_with_fallback(
+            lambda: _file_chunks(path),
+            lambda: path.read_text(encoding="utf-8", errors="replace"),
+        )
+
+    def _parse_feed_with_fallback(
+        self,
+        chunks: Callable[[], Iterable[bytes | str]],
+        whole_text: Callable[[], str],
+    ) -> list[Job]:
         try:
-            root = _parse_xml(xml_text)
+            try:
+                return self._parse_feed_chunks(chunks())
+            except ET.ParseError:
+                # Rare: the whole text is read to strip the invalid elements.
+                xml_text = whole_text()
+                sanitized = _INVALID_EMPTY_ELEMENT_RE.sub("", xml_text)
+                if sanitized == xml_text:
+                    raise
+                return self._parse_feed_chunks(_text_chunks(sanitized))
         except ET.ParseError as exc:
             raise ScraperError(
                 f"SuccessFactors returned malformed XML: {exc}"
             ) from exc
 
-        if root.tag.startswith(_WORKDAY_NAMESPACE):
-            raise CompanyNotFoundError(
-                f"{self.company_slug} now serves a Workday site"
-            )
-        # Some tenants front the feed with an HTML error page that parses
-        # as XML but isn't RSS. Catch that.
-        if root.tag.lower() != "rss" and root.find(".//channel") is None:
-            raise ScraperError(
-                f"SuccessFactors returned non-RSS XML for {self.company_slug} "
-                f"(root <{root.tag}>); tenant may not expose sitemal.xml"
-            )
-
-        company = self._derive_company_name(root)
+    def _parse_feed_chunks(self, chunks: Iterable[bytes | str]) -> list[Job]:
+        """Jobs of an RSS feed fed in pieces. Each ``<item>`` is dropped
+        from the tree once read, so the parse holds one item at a time."""
+        parser: ET.XMLPullParser[ET.Element] = ET.XMLPullParser(events=("start", "end"))
         host = urlparse(self._resolve_feed_url()).hostname or ""
-
+        open_elements: list[ET.Element] = []
+        root_tag: str | None = None
+        has_channel = False
+        company: str | None = None
+        # Jobs read before the channel title, which RSS does not force first.
+        untitled: list[Job] = []
         jobs: list[Job] = []
         seen: set[str] = set()
-        for item in root.iter("item"):
-            job = self._parse_item(item, company=company, host=host)
+
+        def events() -> Iterator[Any]:
+            for chunk in chunks:
+                parser.feed(chunk)
+                yield from parser.read_events()
+            parser.close()
+            yield from parser.read_events()
+
+        for event, element in events():
+            if event == "start":
+                if root_tag is None:
+                    root_tag = element.tag
+                    if root_tag.startswith(_WORKDAY_NAMESPACE):
+                        raise CompanyNotFoundError(
+                            f"{self.company_slug} now serves a Workday site"
+                        )
+                has_channel = has_channel or element.tag == "channel"
+                open_elements.append(element)
+                continue
+            open_elements.pop()
+            parent = open_elements[-1] if open_elements else None
+            if (
+                element.tag == "title"
+                and company is None
+                and parent is not None
+                and parent.tag == "channel"
+            ):
+                company = (element.text or "").strip() or None
+                continue
+            if element.tag != "item":
+                continue
+            job = self._parse_item(
+                element, company=company or self.company_slug, host=host
+            )
+            has_employer = bool(
+                _first_text(element.findtext("g:employer", namespaces=_GOOGLE_NS))
+            )
+            if parent is not None:
+                parent.remove(element)
             if job is None or job.ats_id in seen:
                 continue
             seen.add(job.ats_id)
             jobs.append(job)
-        return jobs
+            if company is None and not has_employer:
+                untitled.append(job)
 
-    def _derive_company_name(self, root: ET.Element) -> str:
-        title = root.findtext(".//channel/title")
-        if isinstance(title, str) and title.strip():
-            return title.strip()
-        return self.company_slug
+        # Some tenants front the feed with an HTML error page that parses
+        # as XML but isn't RSS. Catch that.
+        if root_tag is not None and root_tag.lower() != "rss" and not has_channel:
+            raise ScraperError(
+                f"SuccessFactors returned non-RSS XML for {self.company_slug} "
+                f"(root <{root_tag}>); tenant may not expose sitemal.xml"
+            )
+        if company is not None:
+            for job in untitled:
+                job.company = company
+        return jobs
 
     def _parse_item(
         self, item: ET.Element, *, company: str, host: str
@@ -649,14 +728,16 @@ async def _canonical_name(host: str) -> str | None:
 
 
 async def _request_feed(
-    fetch: Fetcher, url: str, sap_hosts: dict[str, str]
+    fetch: Fetcher, url: str, sap_hosts: dict[str, str], path: Path
 ) -> FetchResponse:
-    """GET ``url``, from SAP's name for its host once the host's certificate
-    failed; ``sap_hosts`` keeps the names found."""
+    """GET ``url`` into ``path``, from SAP's name for its host once the host's
+    certificate failed; ``sap_hosts`` keeps the names found."""
     host = urlparse(url).hostname or ""
     if host not in sap_hosts:
         try:
-            return await fetch.request("GET", url, handled=_FEED_STATUSES)
+            return await fetch.request(
+                "GET", url, handled=_FEED_STATUSES, into=path
+            )
         except (RetryExhaustedError, CompanyNotFoundError) as exc:
             sap_host = await _sap_host_after_certificate_failure(host, exc)
             if sap_host is None:
@@ -664,8 +745,19 @@ async def _request_feed(
             sap_hosts[host] = sap_host
     target = urlunparse(urlparse(url)._replace(netloc=sap_hosts[host]))
     return await fetch.request(
-        "GET", target, headers={"Host": host}, handled=_FEED_STATUSES
+        "GET", target, headers={"Host": host}, handled=_FEED_STATUSES, into=path
     )
+
+
+def _file_chunks(path: Path) -> Iterator[bytes]:
+    with path.open("rb") as fh:
+        while chunk := fh.read(_FEED_CHUNK):
+            yield chunk
+
+
+def _text_chunks(text: str) -> Iterator[str]:
+    for start in range(0, len(text), _FEED_CHUNK):
+        yield text[start : start + _FEED_CHUNK]
 
 
 def _parse_xml(xml_text: str) -> ET.Element:
