@@ -51,6 +51,7 @@ import ssl
 import threading
 import time
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from types import TracebackType
 from typing import Any, Literal, Self
 from urllib.parse import urlparse
@@ -307,8 +308,13 @@ class Fetcher:
         json: Any = None,
         handled: frozenset[int] | set[int] = frozenset(),
         gone: Callable[[FetchResponse], str | None] | None = None,
+        into: Path | None = None,
     ) -> FetchResponse:
         """Perform one logical request with retries and error mapping.
+
+        With ``into``, a successful response's body is written to that file
+        as it arrives, and ``text`` is empty: a document of hundreds of MB
+        never sits in memory whole.
 
         Status handling, in order:
 
@@ -342,7 +348,7 @@ class Fetcher:
         for attempt in range(1, retries + 1):
             try:
                 response = await self._perform(
-                    method, url, params=params, headers=headers, json=json
+                    method, url, params=params, headers=headers, json=json, into=into
                 )
             except ScraperError:
                 raise
@@ -402,6 +408,7 @@ class Fetcher:
                         json=json,
                         handled=handled,
                         gone=gone,
+                        into=into,
                     )
                 raise ScraperError(
                     f"{self.label}: {url} returned {status} — the load "
@@ -448,10 +455,15 @@ class Fetcher:
         params: dict[str, Any] | None,
         headers: dict[str, str] | None,
         json: Any,
+        into: Path | None = None,
     ) -> FetchResponse:
         if self.engine == "cloak":
             return await asyncio.to_thread(
-                self._cloak_request_sync, method, url, params, headers, json
+                self._cloak_request_sync, method, url, params, headers, json, into
+            )
+        if into is not None:
+            return await self._perform_into(
+                method, url, params=params, headers=headers, json=json, into=into
             )
         response = await self._httpx_client().request(
             method, url, params=params, headers=headers, json=json
@@ -464,6 +476,35 @@ class Fetcher:
             url=str(response.url),
         )
 
+    async def _perform_into(
+        self,
+        method: str,
+        url: str,
+        *,
+        params: dict[str, Any] | None,
+        headers: dict[str, str] | None,
+        json: Any,
+        into: Path,
+    ) -> FetchResponse:
+        async with self._httpx_client().stream(
+            method, url, params=params, headers=headers, json=json
+        ) as response:
+            text = ""
+            if 200 <= response.status_code < 300:
+                with into.open("wb") as fh:
+                    async for chunk in response.aiter_bytes():
+                        fh.write(chunk)
+            else:
+                await response.aread()
+                text = response.text
+            return FetchResponse(
+                response.status_code,
+                text,
+                dict(response.headers),
+                context=f"{self.label}: {url}",
+                url=str(response.url),
+            )
+
     def _cloak_request_sync(
         self,
         method: str,
@@ -471,6 +512,7 @@ class Fetcher:
         params: dict[str, Any] | None,
         headers: dict[str, str] | None,
         json: Any,
+        into: Path | None = None,
     ) -> FetchResponse:
         import httpcloak  # type: ignore[import-untyped]
 
@@ -498,9 +540,14 @@ class Fetcher:
             name: value if isinstance(value, str) else ", ".join(value)
             for name, value in (getattr(response, "headers", {}) or {}).items()
         }
+        text = response.text
+        if into is not None and 200 <= response.status_code < 300:
+            body = getattr(response, "content", None)
+            into.write_bytes(body if isinstance(body, bytes) else text.encode())
+            text = ""
         return FetchResponse(
             response.status_code,
-            response.text,
+            text,
             response_headers,
             context=f"{self.label}: {url}",
             url=str(final_url) if final_url else None,

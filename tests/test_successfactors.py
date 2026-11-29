@@ -7,10 +7,12 @@ These tests pin URL resolution, XML parsing, field extraction, and retry.
 from __future__ import annotations
 
 import csv
+import tracemalloc
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+from pytest_httpx import IteratorStream
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType
@@ -582,6 +584,42 @@ def test_description_truncated_to_10kb(httpx_mock) -> None:
     jobs = SuccessFactorsScraper("job.acme.com").fetch()
     assert jobs[0].description is not None
     assert len(jobs[0].description) <= 25_000
+
+
+
+def test_feed_is_parsed_without_holding_it_whole(httpx_mock) -> None:
+    """A large employer's feed runs to hundreds of MB: neither the body nor
+    the parsed tree may sit in memory whole."""
+    body = "<p>" + "Responsibilities and requirements. " * 400 + "</p>"
+    item = _item(gid="1", description=f"<![CDATA[{body}]]>")
+    chunks = [_rss([]).split("</channel>")[0].encode()]
+    chunks += [item.encode()] * 800
+    chunks.append(b"</channel></rss>")
+    feed_size = sum(map(len, chunks))
+    httpx_mock.add_response(url=FEED_URL, stream=IteratorStream(chunks))
+    tracemalloc.start()
+    try:
+        jobs = SuccessFactorsScraper("job.acme.com").fetch()
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert len(jobs) == 1
+    assert feed_size > 10_000_000
+    assert peak < feed_size / 10
+
+
+def test_channel_title_after_the_items_still_names_the_company(httpx_mock) -> None:
+    feed = _rss([_item()]).replace("<title>Acme</title>", "")
+    feed = feed.replace("</channel>", "<title>Acme</title></channel>")
+    httpx_mock.add_response(url=FEED_URL, text=feed)
+    job, = SuccessFactorsScraper("job.acme.com").fetch()
+    assert job.company == "Acme"
+
+
+def test_truncated_feed_raises_clean_error(httpx_mock) -> None:
+    httpx_mock.add_response(url=FEED_URL, text=_rss([_item()])[:-40])
+    with pytest.raises(ScraperError, match="malformed XML"):
+        SuccessFactorsScraper("job.acme.com").fetch()
 
 
 # --- Error handling ---------------------------------------------------------

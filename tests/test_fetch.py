@@ -11,6 +11,7 @@ from typing import Any
 
 import httpx
 import pytest
+from pytest_httpx import IteratorStream
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.fetch import (
@@ -336,6 +337,46 @@ async def test_malformed_json_raises_scraper_error(httpx_mock) -> None:
     assert isinstance(excinfo.value, ValueError)
     assert isinstance(excinfo.value, MalformedJSONError)
     assert URL in str(excinfo.value)
+
+
+
+# --- body written to a file -------------------------------------------------
+
+
+async def test_a_successful_body_goes_to_the_file(httpx_mock, tmp_path) -> None:
+    httpx_mock.add_response(
+        url=URL, stream=IteratorStream([b"<rss>", "é".encode(), b"</rss>"])
+    )
+    path = tmp_path / "feed.xml"
+    async with _fetcher() as fetch:
+        response = await fetch.request("GET", URL, into=path)
+    assert response.status_code == 200
+    assert response.text == ""
+    assert path.read_bytes() == "<rss>é</rss>".encode()
+
+
+async def test_an_unsuccessful_body_stays_in_text(httpx_mock, tmp_path) -> None:
+    httpx_mock.add_response(url=URL, status_code=503, text="busy")
+    httpx_mock.add_response(url=URL, status_code=410, text="gone")
+    path = tmp_path / "feed.xml"
+    async with _fetcher() as fetch:
+        response = await fetch.request("GET", URL, handled={410}, into=path)
+    assert (response.status_code, response.text) == (410, "gone")
+    assert not path.exists()
+
+
+async def test_the_cloak_engine_writes_a_successful_body_to_the_file(
+    monkeypatch, tmp_path
+) -> None:
+    calls: list[dict[str, Any]] = []
+    cloaked = _FakeCloakResponse(text="<rss/>")
+    cloaked.content = b"<rss/>"
+    _install_fake_httpcloak(monkeypatch, calls, cloaked)
+    path = tmp_path / "feed.xml"
+    async with _fetcher(engine="cloak") as fetch:
+        response = await fetch.request("GET", URL, into=path)
+    assert response.text == ""
+    assert path.read_bytes() == b"<rss/>"
 
 
 # --- escalation -------------------------------------------------------------
