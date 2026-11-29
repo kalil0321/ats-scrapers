@@ -574,10 +574,43 @@ class HostPacer:
         self._key = key or (lambda host: host)
         self._lock = threading.Lock()
         self._next_start: dict[str, float] = {}
+        # Requests of each group waiting for a start.
+        self._waiting: dict[str, int] = {}
+
+    def _group(self, url: str) -> str:
+        return self._key(urlparse(url).hostname or "")
+
+    def expected_wait(self, url: str) -> float:
+        """Seconds a request for ``url`` asking now would wait for its start:
+        the time to the next free one, plus an interval per request already
+        waiting. Takes no start."""
+        group = self._group(url)
+        with self._lock:
+            now = time.monotonic()
+            free = max(0.0, self._next_start.get(group, now) - now)
+            return free + self._waiting.get(group, 0) * self._interval
+
+    def hold(self, url: str, seconds: float) -> None:
+        """Start no request of ``url``'s group for ``seconds``, as when the
+        site refuses it for a while: every caller sharing the pacer waits."""
+        group = self._group(url)
+        with self._lock:
+            until = time.monotonic() + seconds
+            if self._next_start.get(group, 0.0) < until:
+                self._next_start[group] = until
+
+    def _queue(self, url: str, change: int) -> None:
+        group = self._group(url)
+        with self._lock:
+            waiting = self._waiting.get(group, 0) + change
+            if waiting:
+                self._waiting[group] = waiting
+            else:
+                self._waiting.pop(group, None)
 
     def _start_now(self, url: str) -> float:
         """Take a start for ``url``'s group if one is free: 0, else the seconds to wait."""
-        group = self._key(urlparse(url).hostname or "")
+        group = self._group(url)
         with self._lock:
             now = time.monotonic()
             next_start = self._next_start.get(group, now)
@@ -597,13 +630,29 @@ class HostPacer:
         deadline = None if timeout is None else time.monotonic() + timeout
         # A start is taken only once awake, so waiters held up by a busy loop
         # still start one interval apart.
-        while (delay := self._sleep_for(url, deadline, timeout)) > 0:
-            await asyncio.sleep(delay)
+        delay = self._sleep_for(url, deadline, timeout)
+        if delay <= 0:
+            return
+        self._queue(url, 1)
+        try:
+            while delay > 0:
+                await asyncio.sleep(delay)
+                delay = self._sleep_for(url, deadline, timeout)
+        finally:
+            self._queue(url, -1)
 
     def wait_sync(self, url: str, *, timeout: float | None = None) -> None:
         deadline = None if timeout is None else time.monotonic() + timeout
-        while (delay := self._sleep_for(url, deadline, timeout)) > 0:
-            time.sleep(delay)
+        delay = self._sleep_for(url, deadline, timeout)
+        if delay <= 0:
+            return
+        self._queue(url, 1)
+        try:
+            while delay > 0:
+                time.sleep(delay)
+                delay = self._sleep_for(url, deadline, timeout)
+        finally:
+            self._queue(url, -1)
 
 
 class _BorrowedTransport(httpx.AsyncBaseTransport, httpx.BaseTransport):
