@@ -6,7 +6,7 @@ from datetime import UTC, date, datetime
 import pytest
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
-from ats_scrapers.models import ATSType
+from ats_scrapers.models import ATSType, Job
 from ats_scrapers.resolve import resolve_careers_url
 from ats_scrapers.scrapers import PandapeScraper, pandape
 from ats_scrapers.scrapers.base import ScraperRegistry
@@ -532,7 +532,10 @@ def test_a_list_page_that_goes_missing_is_an_error_not_a_closed_company(httpx_mo
     ("status", "words"),
     [(429, "returned 429 after"), (502, "returned 502 after"), (403, "returned 403")],
 )
-def test_a_refused_vacancy_page_fails_the_read(httpx_mock, status: int, words: str) -> None:
+def test_a_refused_vacancy_page_fails_the_read(
+    httpx_mock, monkeypatch, status: int, words: str,
+) -> None:
+    monkeypatch.setattr(pandape, "REFUSAL_PAUSES", (0.0,))
     httpx_mock.add_response(url=LIST_URL, text=_list([_card(7, "Vendedor")]))
     httpx_mock.add_response(
         url="https://acme.pandape.infojobs.com.br/Detail/7", status_code=status, is_reusable=True,
@@ -540,6 +543,64 @@ def test_a_refused_vacancy_page_fails_the_read(httpx_mock, status: int, words: s
 
     with pytest.raises(ScraperError, match=words):
         PandapeScraper("acme").fetch()
+
+
+def _paused(monkeypatch) -> list[float]:
+    """Record the pauses taken instead of waiting them out."""
+    pauses: list[float] = []
+    sleep = pandape.asyncio.sleep
+
+    async def record(seconds: float) -> None:
+        pauses.append(seconds)
+        await sleep(0)
+
+    monkeypatch.setattr(pandape.asyncio, "sleep", record)
+    return pauses
+
+
+def test_a_vacancy_page_refused_for_a_while_is_read_after_a_pause(
+    httpx_mock, monkeypatch,
+) -> None:
+    pauses = _paused(monkeypatch)
+    httpx_mock.add_response(url=LIST_URL, text=_list([_card(7, "Vendedor")]))
+    detail = "https://acme.pandape.infojobs.com.br/Detail/7"
+    httpx_mock.add_response(url=detail, status_code=403)
+    httpx_mock.add_response(url=detail, status_code=403)
+    httpx_mock.add_response(url=detail, text=_posting())
+
+    job = PandapeScraper("acme").fetch()[0]
+
+    assert job.description == "Atender clientes.\xa0\nOrganizar a loja."
+    assert pauses == list(pandape.REFUSAL_PAUSES[:2])
+
+
+def test_a_vacancy_page_still_refused_after_every_pause_fails_the_read(
+    httpx_mock, monkeypatch,
+) -> None:
+    pauses = _paused(monkeypatch)
+    httpx_mock.add_response(url=LIST_URL, text=_list([_card(7, "Vendedor")]))
+    detail = "https://acme.pandape.infojobs.com.br/Detail/7"
+    httpx_mock.add_response(url=detail, status_code=403, is_reusable=True)
+
+    with pytest.raises(ScraperError, match="returned 403 after pausing 510s"):
+        PandapeScraper("acme").fetch()
+
+    assert pauses == list(pandape.REFUSAL_PAUSES)
+    assert len(httpx_mock.get_requests(url=detail)) == len(pandape.REFUSAL_PAUSES) + 1
+
+
+def test_a_refused_vacancy_page_is_read_again_when_its_description_is_asked_for(
+    httpx_mock, monkeypatch,
+) -> None:
+    _paused(monkeypatch)
+    detail = "https://acme.pandape.infojobs.com.br/Detail/7"
+    httpx_mock.add_response(url=detail, status_code=403)
+    httpx_mock.add_response(url=detail, text=_posting())
+    job = Job(
+        url=detail, title="Vendedor", company="Acme Brasil", ats_type=ATSType.PANDAPE, ats_id="7",
+    )
+
+    assert PandapeScraper("acme").get_description(job) == "Atender clientes.\xa0\nOrganizar a loja."
 
 
 @pytest.mark.parametrize(
