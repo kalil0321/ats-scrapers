@@ -14,11 +14,16 @@ read. A list that changes while its pages are read, or comes back shorter than
 the count the site announces, is read once more. A long list rarely stands
 still that long: the second reading may be a few vacancies short, one in five
 hundred, and fails beyond that.
+
+The site refuses vacancy pages (403) for a minute or two to an address that
+reads them fast, then serves them again: a refused vacancy page is asked for
+again after a pause.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import re
 from datetime import UTC, date, datetime, timedelta, timezone
@@ -53,10 +58,15 @@ PAGE_CONCURRENCY = 4
 DETAIL_CONCURRENCY = 4
 MAX_PAGES = 2_000
 MAX_LIST_ATTEMPTS = 2
+# Seconds a vacancy read waits after each 403 in a row before it asks again.
+REFUSAL_PAUSES = (30.0, 60.0, 120.0, 300.0)
+
+logger = logging.getLogger(__name__)
 
 # The site prints Brasília wall-clock time, which has kept one offset since 2019.
 _SITE_TIME = timezone(timedelta(hours=-3))
 _MISSING = frozenset({404})
+_REFUSED = 403
 _JOB_PATH = re.compile(r"^/Detail/(\d+)$")
 _PLACE = re.compile(r"^(?P<city>.+?)\s+-\s+(?P<region>[A-Z]{2})$")
 _LISTED_DATE = re.compile(r"^(\d{1,2})\s+([a-zç]{3})\.?$", re.IGNORECASE)
@@ -307,7 +317,22 @@ class PandapeScraper(BaseScraper):
             await fill_missing(jobs, lambda job: self._detail(fetch, job), DETAIL_CONCURRENCY)
 
     async def _detail(self, fetch: Fetcher, job: Job) -> None:
-        response = await fetch.request("GET", str(job.url), handled=_MISSING)
+        for pause in (*REFUSAL_PAUSES, None):
+            response = await fetch.request(
+                "GET", str(job.url), handled=_MISSING | {_REFUSED},
+            )
+            if response.status_code != _REFUSED:
+                break
+            if pause is None:
+                raise ScraperError(
+                    f"Pandapé ({self.company_slug}): {job.url} returned 403 "
+                    f"after pausing {sum(REFUSAL_PAUSES):.0f}s for the refusal to lift"
+                )
+            logger.warning(
+                "Pandapé (%s): %s returned 403; reading it again in %.0fs",
+                self.company_slug, job.url, pause,
+            )
+            await asyncio.sleep(pause)
         if response.status_code != 200:
             return
         posting = job_posting(response.text)
