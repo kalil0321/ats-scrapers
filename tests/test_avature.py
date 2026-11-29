@@ -1989,3 +1989,80 @@ def test_a_single_proxy_is_the_only_route(httpx_mock) -> None:
     assert scraper.proxy == "http://a.example"
     assert [route.proxy for route in scraper._routes] == ["http://a.example"]
     assert AvatureScraper("acme", proxies=["http://b.example", None]).proxy == "http://b.example"
+
+
+def test_a_direct_route_leaves_the_environment_proxy_out(monkeypatch, httpx_mock) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setenv("HTTPS_PROXY", "http://environment.example:8080")
+    trusted: dict[object, bool] = {}
+    real_async, real_sync = httpx.AsyncClient, httpx.Client
+
+    def async_client(*args, **kwargs):
+        trusted[("listing", kwargs.get("proxy"))] = kwargs.get("trust_env", True)
+        return real_async(*args, **kwargs)
+
+    def sync_client(*args, **kwargs):
+        trusted[("job", kwargs.get("proxy"))] = kwargs.get("trust_env", True)
+        return real_sync(*args, **kwargs)
+
+    monkeypatch.setattr(av.httpx, "AsyncClient", async_client)
+    monkeypatch.setattr(av.httpx, "Client", sync_client)
+    httpx_mock.add_response(url=_url("acme", 0), text=_rows(range(12)), is_reusable=True)
+    httpx_mock.add_response(url=_url("acme", 12), text="", is_reusable=True)
+    httpx_mock.add_response(status_code=404, is_reusable=True)
+    scraper = AvatureScraper("acme", proxies=[None, "http://a.example"], include_descriptions=False)
+
+    jobs = scraper.fetch()
+    scraper._reader = "httpx"
+    for job in jobs[:2]:
+        scraper._read_detail_sync(job, scraper._get_page_sync)
+
+    assert trusted == {
+        ("listing", None): False, ("listing", "http://a.example"): True,
+        ("job", None): False, ("job", "http://a.example"): True,
+    }
+    # A scraper given no routes keeps the environment's proxy.
+    assert AvatureScraper("acme")._routes[0].proxied
+
+
+def _cloak_answers(monkeypatch, *statuses: int) -> list[str | None]:
+    """httpcloak answering ``statuses`` in turn, recording each request's proxy."""
+    queue, proxies = list(statuses), []
+
+    def get(url: str, **kwargs):
+        proxies.append(kwargs.get("proxy"))
+        status = queue.pop(0) if len(queue) > 1 else queue[0]
+        return SimpleNamespace(status_code=status, text=ANCHOR_ONLY_PAGE, url=url)
+
+    monkeypatch.setitem(sys.modules, "httpcloak", SimpleNamespace(get=get, post=get))
+    return proxies
+
+
+def test_httpcloak_slice_refused_at_its_start_goes_through_another_route(monkeypatch) -> None:
+    proxies = _cloak_answers(monkeypatch, 406, 200)
+    scraper = AvatureScraper("acme", proxies=["http://a.example", "http://b.example"])
+
+    scraper._fetch_page_via_httpcloak_sync(
+        "https://acme.avature.net", 0, "https://acme.avature.net/careers/SearchJobs/?731=1",
+        first=False,
+    )
+
+    assert proxies == ["http://a.example", "http://b.example"]
+
+
+def test_httpcloak_page_refused_through_every_route_waits_for_the_rate_limit(
+    monkeypatch,
+) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setattr(av, "MAX_RETRIES", 3)
+    monkeypatch.setattr(av, "RATE_LIMIT_WAITS", (60.0, 240.0))
+    waits: list[float] = []
+    monkeypatch.setattr(av.time, "sleep", waits.append)
+    proxies = _cloak_answers(monkeypatch, 406, 406, 200)
+    scraper = AvatureScraper("acme", proxies=["http://a.example", "http://b.example"])
+
+    html_text, _ = scraper._fetch_page_via_httpcloak_sync("https://acme.avature.net", 12)
+
+    assert html_text == ANCHOR_ONLY_PAGE
+    assert waits == [60.0]
+    assert len(proxies) == 3

@@ -277,6 +277,8 @@ class _Route:
 
     proxy: str | None
     pacer: Any
+    # A ``None`` listed in ``proxies``: the environment's proxy does not apply.
+    direct: bool = False
     # ``time.monotonic()`` until which a route refused with 406 is passed over.
     rested_until: float = 0.0
     # Kept open for job pages.
@@ -286,6 +288,10 @@ class _Route:
     def expected_wait(self, url: str) -> float:
         estimate = getattr(self.pacer, "expected_wait", None)
         return estimate(url) if estimate is not None else 0.0
+
+    @property
+    def proxied(self) -> bool:
+        return bool(self.proxy) or (not self.direct and _environment_proxy())
 
 
 _BROWSER_HEADERS = {
@@ -360,7 +366,10 @@ class AvatureScraper(BaseScraper):
         self.cloud_browser = cloud_browser
         self.pacer = pacer
         self._routes = [
-            _Route(route, pacer if pacers is None else pacers[place])
+            _Route(
+                route, pacer if pacers is None else pacers[place],
+                direct=bool(proxies) and not route,
+            )
             for place, route in enumerate(routes)
         ]
         self._turns = itertools.count()
@@ -491,17 +500,21 @@ class AvatureScraper(BaseScraper):
             ) from exc
 
         sem = asyncio.Semaphore(LISTING_CONCURRENCY * len(self._routes))
+        first = True
 
         async def page(url: str, offset: int) -> tuple[str, str]:
+            nonlocal first
             async with sem:
                 try:
-                    return await asyncio.to_thread(
-                        self._fetch_page_via_httpcloak_sync, base, offset, url
+                    read = await asyncio.to_thread(
+                        self._fetch_page_via_httpcloak_sync, base, offset, url, first=first,
                     )
                 except _BlockedTenantError:
-                    if offset == 0:
-                        raise  # Never made it past page 0: escalate.
+                    if first:
+                        raise  # Never made it past the first page: escalate.
                     raise _ListingStoppedError() from None
+            first = False
+            return read
 
         async def options(endpoint: str, body: dict[str, Any]) -> Any:
             async with sem:
@@ -527,11 +540,14 @@ class AvatureScraper(BaseScraper):
         return all_jobs
 
     def _fetch_page_via_httpcloak_sync(
-        self, base: str, offset: int, url: str | None = None,
+        self, base: str, offset: int, url: str | None = None, *, first: bool | None = None,
     ) -> tuple[str, str]:
-        """``(html, final URL)`` of one listing page."""
+        """``(html, final URL)`` of one listing page. ``first`` is the board's
+        first request, by default the one at offset 0."""
         import httpcloak
 
+        if first is None:
+            first = offset == 0
         target = url or _search_url(base)
         attempt = switches = 0
         while True:
@@ -551,15 +567,15 @@ class AvatureScraper(BaseScraper):
                     f"Avature ({base}) httpcloak fetch failed at "
                     f"offset={offset}: {exc}"
                 ) from exc
-            if (
-                response.status_code == 406
-                and 0 < offset < OFFSET_CAP
-                and switches < len(self._routes) - 1
-                and self._rest(route)
-            ):
-                # Past the first page, 406 is the address's rate limit.
-                switches += 1
-                attempt -= 1
+            if response.status_code == 406 and not first and offset < OFFSET_CAP:
+                # Once the board has answered, 406 is the address's rate limit.
+                if switches < len(self._routes) - 1 and self._rest(route):
+                    switches += 1
+                    attempt -= 1
+                    continue
+                if attempt >= MAX_RETRIES:
+                    break
+                time.sleep(RATE_LIMIT_WAITS[min(attempt, len(RATE_LIMIT_WAITS)) - 1])
                 continue
             if not 500 <= response.status_code < 600 or attempt >= MAX_RETRIES:
                 break
@@ -632,6 +648,7 @@ class AvatureScraper(BaseScraper):
             if route.http is None:
                 client = httpx.Client(
                     timeout=self.timeout, follow_redirects=True, proxy=route.proxy,
+                    trust_env=not route.direct,
                 )
                 self._detail_finalizers.append(weakref.finalize(self, client.close))
                 route.http = client
@@ -679,6 +696,7 @@ class AvatureScraper(BaseScraper):
                 if id(route) not in clients:
                     client = httpx.AsyncClient(
                         timeout=self.timeout, follow_redirects=True, proxy=route.proxy,
+                        trust_env=not route.direct,
                     )
                     stack.push_async_callback(client.aclose)
                     clients[id(route)] = client
@@ -836,11 +854,7 @@ class AvatureScraper(BaseScraper):
             try:
                 response = await client_for(route).get(list_url, headers=_BROWSER_HEADERS)
             except httpx.HTTPError as exc:
-                if (
-                    _host_does_not_resolve(exc)
-                    and not route.proxy
-                    and not _environment_proxy()
-                ):
+                if _host_does_not_resolve(exc) and not route.proxied:
                     # Avature drops the DNS record of a closed tenant.
                     raise CompanyNotFoundError(
                         f"Avature site not found: {base} (host does not resolve)"
@@ -848,7 +862,7 @@ class AvatureScraper(BaseScraper):
                 if (
                     first
                     and attempt == 1
-                    and (route.proxy or _environment_proxy())
+                    and route.proxied
                     and await _host_is_gone(list_url)
                 ):
                     # A proxy reports a host without an address as its own
