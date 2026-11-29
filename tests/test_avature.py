@@ -2129,6 +2129,88 @@ def test_a_route_refused_partway_rests_for_every_board_on_its_pacer(httpx_mock) 
     assert {board._route_for(other).pacer for _ in range(4)} == {free}
 
 
+class HoldingPacer(RecordingPacer):
+    """A pacer that records the holds asked of it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.holds: list[float] = []
+
+    def expected_wait(self, url: str) -> float:
+        return 0.0
+
+    def hold(self, url: str, seconds: float) -> None:
+        self.holds.append(seconds)
+
+
+def test_a_page_refused_through_every_route_rests_each_one(httpx_mock, monkeypatch) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setattr(av, "MAX_RETRIES", 3)
+    monkeypatch.setattr(av, "RATE_LIMIT_WAITS", (60.0, 240.0))
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(av.asyncio, "sleep", sleep)
+    pacers = [HoldingPacer(), HoldingPacer()]
+    httpx_mock.add_response(url=_url("acme", 0), text=_rows(range(12)))
+    for _ in range(2):
+        httpx_mock.add_response(url=_url("acme", 12), status_code=406)
+    httpx_mock.add_response(url=_url("acme", 12), text=_rows(range(12, 20)))
+
+    read = AvatureScraper(
+        "acme", proxies=["http://a.example", "http://b.example"], pacers=pacers,
+        include_descriptions=False,
+    ).fetch()
+
+    assert _ids(read) == {str(i) for i in range(20)}
+    # The last route refused is held too, for the boards sharing its pacer.
+    assert [pacer.holds for pacer in pacers] == [[av.ROUTE_REST_SECONDS]] * 2
+    assert waits == [60.0]
+
+
+def test_an_httpcloak_page_refused_through_every_route_rests_each_one(monkeypatch) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setattr(av, "MAX_RETRIES", 3)
+    monkeypatch.setattr(av, "RATE_LIMIT_WAITS", (60.0, 240.0))
+    waits: list[float] = []
+    monkeypatch.setattr(av.time, "sleep", waits.append)
+    _cloak_answers(monkeypatch, 406, 406, 200)
+    pacers = [HoldingPacer(), HoldingPacer()]
+    scraper = AvatureScraper(
+        "acme", proxies=["http://a.example", "http://b.example"], pacers=pacers,
+    )
+
+    html_text, _ = scraper._fetch_page_via_httpcloak_sync("https://acme.avature.net", 12)
+
+    assert html_text == ANCHOR_ONLY_PAGE
+    assert [pacer.holds for pacer in pacers] == [[av.ROUTE_REST_SECONDS]] * 2
+    assert waits == [60.0]
+
+
+def test_a_single_route_refused_is_not_held(httpx_mock, monkeypatch) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setattr(av, "MAX_RETRIES", 3)
+    monkeypatch.setattr(av, "RATE_LIMIT_WAITS", (60.0, 240.0))
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(av.asyncio, "sleep", sleep)
+    pacer = HoldingPacer()
+    httpx_mock.add_response(url=_url("acme", 0), text=_rows(range(12)))
+    httpx_mock.add_response(url=_url("acme", 12), status_code=406)
+    httpx_mock.add_response(url=_url("acme", 12), text=_rows(range(12, 20)))
+
+    read = AvatureScraper("acme", pacer=pacer, include_descriptions=False).fetch()
+
+    assert _ids(read) == {str(i) for i in range(20)}
+    assert pacer.holds == []
+    assert waits == [60.0]
+
+
 def test_a_job_page_refused_rests_its_route_for_this_board_only(httpx_mock) -> None:
     from ats_scrapers.fetch import HostPacer
 

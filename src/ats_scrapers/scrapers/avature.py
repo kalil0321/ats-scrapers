@@ -443,6 +443,17 @@ class AvatureScraper(BaseScraper):
             hold(url, ROUTE_REST_SECONDS)
         return any(other.rested_until <= now for other in self._routes)
 
+    def _refused(self, route: _Route, url: str, switches: int) -> bool:
+        """Rest ``route`` after a listing refused for the rate limit; whether
+        to send the request again at once through another route.
+
+        A single route does not rest: the rate limit waits pace it.
+        """
+        if len(self._routes) < 2:
+            return False
+        free = self._rest(route, url)
+        return free and switches < len(self._routes) - 1
+
     async def afetch(self) -> list[Job]:
         base = self._resolve_base_url()
         company = _company_from_base(base) or self.company_slug
@@ -579,7 +590,7 @@ class AvatureScraper(BaseScraper):
                 ) from exc
             if response.status_code == 406 and not first and offset < OFFSET_CAP:
                 # Once the board has answered, 406 is the address's rate limit.
-                if switches < len(self._routes) - 1 and self._rest(route, target):
+                if self._refused(route, target, switches):
                     switches += 1
                     attempt -= 1
                     continue
@@ -895,11 +906,7 @@ class AvatureScraper(BaseScraper):
             if response.status_code == 406:
                 if offset >= OFFSET_CAP:
                     raise _OffsetCapError()
-                if (
-                    not first
-                    and switches < len(self._routes) - 1
-                    and self._rest(route, list_url)
-                ):
+                if not first and self._refused(route, list_url, switches):
                     # Once the board has answered, 406 is the rate limit of
                     # the address: another one sends the request now.
                     switches += 1
