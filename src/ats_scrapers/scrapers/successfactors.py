@@ -436,13 +436,16 @@ class SuccessFactorsScraper(BaseScraper):
             job = self._parse_item(
                 element, company=company or self.company_slug, host=host
             )
+            has_employer = bool(
+                _first_text(element.findtext("g:employer", namespaces=_GOOGLE_NS))
+            )
             if parent is not None:
                 parent.remove(element)
             if job is None or job.ats_id in seen:
                 continue
             seen.add(job.ats_id)
             jobs.append(job)
-            if company is None and job.company == self.company_slug:
+            if company is None and not has_employer:
                 untitled.append(job)
 
         # Some tenants front the feed with an HTML error page that parses

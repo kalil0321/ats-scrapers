@@ -6,6 +6,7 @@ import asyncio
 import socket
 import ssl
 import sys
+import threading
 import types
 from typing import Any
 
@@ -377,6 +378,31 @@ async def test_the_cloak_engine_writes_a_successful_body_to_the_file(
         response = await fetch.request("GET", URL, into=path)
     assert response.text == ""
     assert path.read_bytes() == b"<rss/>"
+
+
+async def test_a_cancelled_cloak_request_writes_no_file(monkeypatch, tmp_path) -> None:
+    sent, release = threading.Event(), threading.Event()
+    module = types.ModuleType("httpcloak")
+
+    def get(url: str, **kwargs: Any) -> _FakeCloakResponse:
+        sent.set()
+        release.wait(5)
+        cloaked = _FakeCloakResponse(text="<rss/>")
+        cloaked.content = b"<rss/>"
+        return cloaked
+
+    module.get = get  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "httpcloak", module)
+    path = tmp_path / "feed.xml"
+    async with _fetcher(engine="cloak") as fetch:
+        task = asyncio.create_task(fetch.request("GET", URL, into=path))
+        await asyncio.to_thread(sent.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    release.set()
+    await asyncio.sleep(0.2)
+    assert not path.exists()
 
 
 # --- escalation -------------------------------------------------------------

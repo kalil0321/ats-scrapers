@@ -313,8 +313,8 @@ class Fetcher:
         """Perform one logical request with retries and error mapping.
 
         With ``into``, a successful response's body is written to that file
-        as it arrives, and ``text`` is empty: a document of hundreds of MB
-        never sits in memory whole.
+        and ``text`` is empty. The httpx engine writes it as it arrives, so
+        a document of hundreds of MB never sits in memory whole.
 
         Status handling, in order:
 
@@ -458,9 +458,13 @@ class Fetcher:
         into: Path | None = None,
     ) -> FetchResponse:
         if self.engine == "cloak":
-            return await asyncio.to_thread(
-                self._cloak_request_sync, method, url, params, headers, json, into
+            cloaked, body = await asyncio.to_thread(
+                self._cloak_request_sync, method, url, params, headers, json, into is not None
             )
+            # Written here, not in the thread: a cancelled request writes nothing.
+            if into is not None and body is not None:
+                into.write_bytes(body)
+            return cloaked
         if into is not None:
             return await self._perform_into(
                 method, url, params=params, headers=headers, json=json, into=into
@@ -512,8 +516,10 @@ class Fetcher:
         params: dict[str, Any] | None,
         headers: dict[str, str] | None,
         json: Any,
-        into: Path | None = None,
-    ) -> FetchResponse:
+        keep_body: bool = False,
+    ) -> tuple[FetchResponse, bytes | None]:
+        """The response, and with ``keep_body`` the bytes of a successful
+        one, whose ``text`` is then empty."""
         import httpcloak  # type: ignore[import-untyped]
 
         merged_headers = {**self.headers, **(headers or {})}
@@ -540,18 +546,17 @@ class Fetcher:
             name: value if isinstance(value, str) else ", ".join(value)
             for name, value in (getattr(response, "headers", {}) or {}).items()
         }
-        text = response.text
-        if into is not None and 200 <= response.status_code < 300:
-            body = getattr(response, "content", None)
-            into.write_bytes(body if isinstance(body, bytes) else text.encode())
-            text = ""
+        body: bytes | None = None
+        if keep_body and 200 <= response.status_code < 300:
+            content = getattr(response, "content", None)
+            body = content if isinstance(content, bytes) else response.text.encode()
         return FetchResponse(
             response.status_code,
-            text,
+            "" if body is not None else response.text,
             response_headers,
             context=f"{self.label}: {url}",
             url=str(final_url) if final_url else None,
-        )
+        ), body
 
 
 class HostPacer:

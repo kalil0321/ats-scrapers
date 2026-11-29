@@ -616,6 +616,15 @@ def test_channel_title_after_the_items_still_names_the_company(httpx_mock) -> No
     assert job.company == "Acme"
 
 
+def test_channel_title_after_the_items_leaves_an_employer_alone(httpx_mock) -> None:
+    item = _item().replace("</item>", "<g:employer>acme</g:employer></item>")
+    feed = _rss([item], company="Acme Group").replace("<title>Acme Group</title>", "")
+    feed = feed.replace("</channel>", "<title>Acme Group</title></channel>")
+    httpx_mock.add_response(url=FEED_URL, text=feed)
+    job, = SuccessFactorsScraper("acme").fetch()
+    assert job.company == "acme"
+
+
 def test_truncated_feed_raises_clean_error(httpx_mock) -> None:
     httpx_mock.add_response(url=FEED_URL, text=_rss([_item()])[:-40])
     with pytest.raises(ScraperError, match="malformed XML"):
