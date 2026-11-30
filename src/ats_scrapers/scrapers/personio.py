@@ -8,10 +8,10 @@ Two listing endpoints work in practice:
 
 The listing returns title/department/office/schedule plus an
 ``employment_type`` label, but the ``description`` field is always
-empty on the public board. Full description body lives on each job's
-HTML detail page inside ``<div class="page_jobDescription...">`` —
-we fan out per-job HTML fetches with a small concurrent pool to fill
-descriptions.
+empty on the public board. The site's XML feed (``/xml``) carries every
+position's description sections in one request; a job missing from it
+falls back to its HTML detail page (``<div class="page_jobDescription...">``),
+read with a small concurrent pool.
 
 The `slug` argument can be either the bare slug or the full base URL.
 """
@@ -22,6 +22,7 @@ import asyncio
 import html as html_mod
 import json
 import re
+import xml.etree.ElementTree as ElementTree
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
@@ -38,6 +39,7 @@ if TYPE_CHECKING:
     from ats_scrapers.fetch import Fetcher
 
 ENDPOINTS = ("/search.json", "/api/careers/jobs/list/")
+FEED_PATH = "/xml"
 _LIST_KEYS = ("data", "jobs", "results", "items")
 DETAIL_CONCURRENCY = 8
 
@@ -143,6 +145,9 @@ class PersonioScraper(BaseScraper):
                     break
             if jobs:
                 if self.include_descriptions:
+                    texts = await self._feed_descriptions(fetch, base)
+                    for job in jobs:
+                        job.description = job.description or texts.get(job.ats_id or "")
                     sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
                     await asyncio.gather(*(
                         self._enrich_description(fetch, sem, j) for j in jobs
@@ -167,6 +172,19 @@ class PersonioScraper(BaseScraper):
                 return await self._fetch_description(fetch, job)
 
         return self._run_sync(run())
+
+    async def _feed_descriptions(self, fetch: Fetcher, base: str) -> dict[str, str]:
+        """Each position's description from the site's XML feed, by id.
+        Best-effort: a site without the feed reads detail pages."""
+        try:
+            response = await fetch.request(
+                "GET", f"{base}{FEED_PATH}", handled=_HANDLED_STATUSES,
+            )
+        except ScraperError:
+            return {}
+        if response.status_code != 200:
+            return {}
+        return _feed_descriptions(response.text)
 
     async def _fetch_description(self, fetch: Fetcher, job: Job) -> str | None:
         """Pull the description body out of the detail page's
@@ -273,6 +291,37 @@ def _extract_description(html: str) -> str | None:
     text = block.get_text(separator="\n", strip=True)
     text = html_mod.unescape(text)
     return re.sub(r"\n{3,}", "\n\n", text).strip() or None
+
+
+def _feed_descriptions(feed: str) -> dict[str, str]:
+    """``{position id: text}`` from a Personio XML feed: each description
+    section's name, then its text, as the detail page shows them."""
+    try:
+        # expat refuses entity expansion attacks since 2.4.1 (Python 3.11+).
+        root = ElementTree.fromstring(feed)
+    except ElementTree.ParseError:
+        return {}
+    texts: dict[str, str] = {}
+    for position in root.iter("position"):
+        position_id = (position.findtext("id") or "").strip()
+        parts = []
+        for section in position.iter("jobDescription"):
+            name = (section.findtext("name") or "").strip()
+            body = _html_text(section.findtext("value") or "")
+            if body:
+                parts.append(f"{name}\n{body}" if name else body)
+        if position_id and parts:
+            texts[position_id] = "\n\n".join(parts)[:25_000]
+    return texts
+
+
+def _html_text(fragment: str) -> str:
+    try:
+        from bs4 import BeautifulSoup
+    except ImportError:  # pragma: no cover
+        return _TAG_RE.sub(" ", fragment).strip()
+    text = BeautifulSoup(fragment, "html.parser").get_text(separator="\n", strip=True)
+    return re.sub(r"\n{3,}", "\n\n", html_mod.unescape(text)).strip()
 
 
 def _job_items(payload: Any) -> list[dict[str, Any]] | None:

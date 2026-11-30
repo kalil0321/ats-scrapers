@@ -398,6 +398,62 @@ def test_personio_empty_careers_api_envelope_is_empty(httpx_mock) -> None:
     assert PersonioScraper("acme").fetch() == []
 
 
+_PERSONIO_FEED = """<?xml version="1.0" encoding="UTF-8"?>
+<workzag-jobs>
+<position>
+  <id>1</id>
+  <name>Designer</name>
+  <jobDescriptions>
+    <jobDescription>
+      <name>Your mission</name>
+      <value><![CDATA[<p>Design things.</p>]]></value>
+    </jobDescription>
+    <jobDescription>
+      <name>Your profile</name>
+      <value><![CDATA[<ul><li>Taste</li><li>Craft</li></ul>]]></value>
+    </jobDescription>
+  </jobDescriptions>
+</position>
+</workzag-jobs>"""
+
+
+def test_personio_reads_descriptions_from_the_feed(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url="https://acme.jobs.personio.com/search.json",
+        json=[{"id": 1, "name": "Designer"}, {"id": 2, "name": "PM"}],
+    )
+    httpx_mock.add_response(url="https://acme.jobs.personio.com/xml", text=_PERSONIO_FEED)
+    httpx_mock.add_response(
+        url="https://acme.jobs.personio.com/job/2",
+        text='<div class="page_jobDescription_x1"><p>Plan the roadmap.</p></div>',
+    )
+
+    jobs = {job.ats_id: job for job in PersonioScraper("acme").fetch()}
+
+    assert jobs["1"].description == "Your mission\nDesign things.\n\nYour profile\nTaste\nCraft"
+    # Missing from the feed: read from its page.
+    assert jobs["2"].description == "Plan the roadmap."
+    assert [r.url.path for r in httpx_mock.get_requests() if r.url.path.startswith("/job/")] == ["/job/2"]
+
+
+@pytest.mark.parametrize(
+    "feed", [{"status_code": 404}, {"text": "<html>not a feed"}], ids=["missing", "broken"]
+)
+def test_personio_without_a_usable_feed_reads_each_page(httpx_mock, feed) -> None:
+    httpx_mock.add_response(
+        url="https://acme.jobs.personio.com/search.json", json=[{"id": 1, "name": "Designer"}]
+    )
+    httpx_mock.add_response(url="https://acme.jobs.personio.com/xml", **feed)
+    httpx_mock.add_response(
+        url="https://acme.jobs.personio.com/job/1",
+        text='<div class="page_jobDescription_x1"><p>Design things.</p></div>',
+    )
+
+    [job] = PersonioScraper("acme").fetch()
+
+    assert job.description == "Design things."
+
+
 def test_personio_accepts_full_url(httpx_mock) -> None:
     httpx_mock.add_response(
         url="https://custom.example.com/search.json",
