@@ -170,6 +170,7 @@ class iCIMSScraper(BaseScraper):  # noqa: N801  matches public iCIMS branding
             async with self.make_fetcher() as fetch:
                 sem = asyncio.Semaphore(1)
                 await self._enrich_detail(fetch, sem, copy)
+            self._adopt_detail(job, copy)
             return copy.description
 
         return self._run_sync(run())

@@ -157,8 +157,7 @@ class OracleScraper(BaseScraper):
             async with self.make_fetcher() as fetch:
                 sem = asyncio.Semaphore(1)
                 await self._enrich_detail(fetch, sem, detail_url, copy)
-            job.engagement_type = copy.engagement_type
-            job.raw = copy.raw
+            self._adopt_detail(job, copy)
             return copy.description
 
         return self._run_sync(run())

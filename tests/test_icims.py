@@ -426,6 +426,37 @@ def test_the_posting_replaces_the_search_card_summary(httpx_mock) -> None:
     )
 
 
+def test_a_job_described_later_matches_a_full_read(httpx_mock) -> None:
+    card = _job_card("100", "Engineer", description="Build rockets.")
+    posting = (
+        '<script type="application/ld+json">{"@type": "JobPosting", '
+        '"hiringOrganization": {"@type": "Organization", "name": "Acme Rockets"}, '
+        '"employmentType": "FULL_TIME", "datePosted": "2026-11-20T00:00:00Z", '
+        '"occupationalCategory": "Engineering", '
+        '"description": "<p>Build rockets, test them and fly them.</p>"}</script>'
+    )
+    for _ in range(2):
+        httpx_mock.add_response(url=_page_url("acme", 0), text=_page([card]))
+        httpx_mock.add_response(url=_page_url("acme", 1), text=_page([]))
+    httpx_mock.add_response(
+        url="https://careers-acme.icims.com/jobs/100/engineer/job?in_iframe=1",
+        text=posting,
+        is_reusable=True,
+    )
+    [full] = iCIMSScraper("acme").fetch()
+    scraper = iCIMSScraper("acme", include_descriptions=False)
+    [job] = scraper.fetch()
+
+    # A run that reads details later sets the card summary aside first.
+    job.description = None
+    job.description = scraper.get_description(job)
+
+    assert (full.company, full.department, full.employment_type) == (
+        "Acme Rockets", "Engineering", "FULL_TIME",
+    )
+    assert job.model_dump(exclude={"fetched_at"}) == full.model_dump(exclude={"fetched_at"})
+
+
 def test_a_card_summary_longer_than_the_posting_is_kept(httpx_mock) -> None:
     card = _job_card("100", "Engineer", description="Build space rockets for a living.")
     httpx_mock.add_response(url=_page_url("acme", 0), text=_page([card]))

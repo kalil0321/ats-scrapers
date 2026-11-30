@@ -163,6 +163,27 @@ def test_smartrecruiters_get_description_fetches_detail_api(httpx_mock) -> None:
     assert job.description is None
 
 
+def test_smartrecruiters_get_description_keeps_every_detail_field(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url="https://api.smartrecruiters.com/v1/companies/acme/postings/123",
+        json={
+            "jobAd": {"sections": {"jobDescription": {"text": "<p>Build APIs.</p>"}}},
+            "function": {"id": "engineering", "label": "Engineering"},
+            "applyUrl": "https://jobs.smartrecruiters.com/acme/123/apply",
+        },
+    )
+    job = _job(
+        ats_type=ATSType.SMARTRECRUITERS,
+        ats_id="123",
+        url="https://jobs.smartrecruiters.com/acme/123",
+    )
+
+    SmartRecruitersScraper("acme").get_description(job)
+
+    assert str(job.apply_url) == "https://jobs.smartrecruiters.com/acme/123/apply"
+    assert job.job_category is not None
+
+
 def test_breezy_get_description_fetches_detail_html(httpx_mock) -> None:
     httpx_mock.add_response(
         url=re.compile(r"^https://acme\.breezy\.hr/p/123"),
