@@ -186,7 +186,10 @@ class PaycomScraper(BaseScraper):
                     api_headers,
                     copy,
                 )
-            return enriched.description if enriched is not None else None
+            if enriched is None:
+                return None
+            self._adopt_detail(job, enriched)
+            return enriched.description
 
         return self._run_sync(run())
 

@@ -133,6 +133,18 @@ class BaseScraper(ABC):
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
             return pool.submit(asyncio.run, coro).result()
 
+    @staticmethod
+    def _adopt_detail(job: Job, read: Job) -> None:
+        """Copy onto ``job`` every field but the description that its detail
+        read set on ``read``, the copy it was read into: a job described later,
+        alone, ends up as a full read leaves it. The caller sets the text."""
+        for name in type(job).model_fields:
+            if name == "description":
+                continue
+            value = getattr(read, name)
+            if value != getattr(job, name):
+                setattr(job, name, value)
+
     def get_description(self, job: Job) -> str | None:
         """Fetch or return the best-known description for one job.
 

@@ -90,9 +90,7 @@ class SmartRecruitersScraper(BaseScraper):
             async with self.make_fetcher() as fetch:
                 sem = asyncio.Semaphore(1)
                 await self._enrich_detail(fetch, sem, copy)
-            job.job_category = copy.job_category
-            job.workplace_type = copy.workplace_type
-            job.locations = copy.locations
+            self._adopt_detail(job, copy)
             return copy.description
 
         return self._run_sync(run())

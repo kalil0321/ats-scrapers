@@ -207,6 +207,25 @@ def test_listing_only_mode_skips_details(httpx_mock) -> None:
     assert job.ats_id == f"{CLIENT_CODE}:466263"
 
 
+def test_a_job_described_later_matches_a_full_read(httpx_mock) -> None:
+    detail = (
+        "https://portal-applicant-tracking.us-cent.paycomonline.net"
+        "/api/ats/job-postings/466263"
+    )
+    _mock_listing(httpx_mock, [_preview(466263)])
+    httpx_mock.add_response(url=detail, json=_detail(466263))
+    [full] = PaycomScraper(TOKEN, company_name="Fallback").fetch()
+    _mock_listing(httpx_mock, [_preview(466263)])
+    scraper = PaycomScraper(TOKEN, company_name="Fallback", include_descriptions=False)
+    [job] = scraper.fetch()
+    httpx_mock.add_response(url=PORTAL_URL, text=_bootstrap())
+    httpx_mock.add_response(url=detail, json=_detail(466263))
+
+    job.description = scraper.get_description(job)
+
+    assert job.model_dump(exclude={"fetched_at"}) == full.model_dump(exclude={"fetched_at"})
+
+
 def test_paginates_until_reported_count(httpx_mock) -> None:
     first_page = [_preview(index) for index in range(1, 101)]
     final_page = [_preview(101)]
