@@ -1808,6 +1808,170 @@ def test_oracle_shortfall_is_logged(httpx_mock, monkeypatch, caplog) -> None:
     assert "announced 8 jobs, collected 5" in caplog.text
 
 
+def _oracle_places_index(httpx_mock, monkeypatch, places: list[str], window: int, listed: int = 1):
+    """Serve one job per entry of ``places`` (``"City, ST, Country"``), older
+    than 30 days, like Oracle: no rows past ``window``, a location facet that
+    lists its ``listed`` largest values, and a facet search by name."""
+    import re
+    from collections import Counter
+
+    import httpx
+
+    from ats_scrapers.scrapers import oracle
+
+    monkeypatch.setattr(oracle, "PAGE_LIMIT", 2)
+    monkeypatch.setattr(oracle, "RESULT_WINDOW", window)
+    jobs = [(f"j{n}", place) for n, place in enumerate(places)]
+    names = {
+        ", ".join(place.split(", ")[-level:])
+        for place in places for level in (1, 2, 3)
+    }
+    ids = {name: f"{len(name.split(', '))}{n}" for n, name in enumerate(sorted(names))}
+    requests: list[str] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        finder = request.url.params["finder"]
+        requests.append(finder)
+        offset = int(re.search(r"offset=(\d+)", finder).group(1))
+        limit = int(re.search(r"limit=(\d+)", finder).group(1))
+        hits = [] if "selectedPostingDatesFacet=30" in finder else jobs
+        for place_id in re.findall(r"selectedLocationsFacet=(\w+)", finder):
+            name = next(n for n, i in ids.items() if i == place_id)
+            hits = [(i, p) for i, p in hits if p == name or p.endswith(f", {name}")]
+        counts = Counter(
+            name for _, place in hits for name in names
+            if place == name or place.endswith(f", {name}")
+        )
+        facet = [{"Id": ids[n], "Name": n, "TotalCount": c} for n, c in counts.most_common(listed)]
+        if term := re.search(r"userTargetFacetInputTerm=([^,]+)", finder):
+            facet = [
+                {"Id": ids[n], "Name": n, "TotalCount": c}
+                for n, c in counts.items() if n.split(", ")[0] == term.group(1)
+            ]
+        rows = hits[offset:offset + limit] if offset + limit <= window else []
+        return httpx.Response(200, json={"items": [{
+            "TotalJobsCount": len(hits),
+            "locationsFacet": facet,
+            "requisitionList": [{"Id": i, "Title": "T", "PrimaryLocation": p} for i, p in rows],
+        }]})
+
+    httpx_mock.add_callback(reply, is_reusable=True)
+    return requests
+
+
+def _oracle_read():
+    return OracleScraper("https://acme.fa.us2.oraclecloud.com", include_descriptions=False).fetch()
+
+
+def test_oracle_older_jobs_past_the_window_are_read_by_region(httpx_mock, monkeypatch) -> None:
+    places = ["Austin, TX, US", "Tulsa, OK, US", "Mobile, AL, US"] * 4
+    requests = _oracle_places_index(httpx_mock, monkeypatch, places, window=6)
+
+    jobs = _oracle_read()
+
+    assert len(jobs) == 12
+    # The regions the facet does not list are found by searching it.
+    assert any("userTargetFacetInputTerm=OK" in finder for finder in requests)
+
+
+def test_oracle_a_region_only_past_the_window_is_read_from_the_facet(
+    httpx_mock, monkeypatch
+) -> None:
+    places = ["Austin, TX, US"] * 3 + ["Tulsa, OK, US"] * 3 + ["Mobile, AL, US"] * 4
+    _oracle_places_index(httpx_mock, monkeypatch, places, window=6, listed=2)
+
+    jobs = _oracle_read()
+
+    assert len(jobs) == 10
+
+
+def test_oracle_a_region_past_the_window_is_read_by_city(httpx_mock, monkeypatch) -> None:
+    places = ["Austin, TX, US", "Dallas, TX, US", "Waco, TX, US", "Tulsa, OK, US"] * 3
+    requests = _oracle_places_index(httpx_mock, monkeypatch, places, window=6)
+
+    jobs = _oracle_read()
+
+    assert len(jobs) == 12
+    assert {job.location for job in jobs} == set(places)
+    located = [finder for finder in requests if "selectedLocationsFacet=" in finder]
+    # A city part (ids from 3 in the index) sends its city alone, with the
+    # posting-date facet kept.
+    assert any("selectedLocationsFacet=3" in finder for finder in located)
+    assert all(finder.count("selectedLocationsFacet=") == 1 for finder in located)
+    assert all("selectedPostingDatesFacet=31" in finder for finder in located)
+
+
+def test_oracle_split_keeps_the_ids_and_urls_of_a_plain_read(httpx_mock, monkeypatch) -> None:
+    places = ["Austin, TX, US", "Tulsa, OK, US"] * 4
+    _oracle_places_index(httpx_mock, monkeypatch, places, window=4)
+
+    jobs = _oracle_read()
+
+    assert sorted(job.ats_id for job in jobs) == sorted(
+        f"acme.fa.us2.oraclecloud.com:j{n}" for n in range(8)
+    )
+    assert {str(job.url) for job in jobs} == {
+        f"https://acme.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/j{n}"
+        for n in range(8)
+    }
+
+
+def test_oracle_a_place_without_a_facet_is_a_logged_shortfall(
+    httpx_mock, monkeypatch, caplog
+) -> None:
+    places = ["Austin, TX, US", "Tulsa, OK, US"] * 4
+    _oracle_places_index(httpx_mock, monkeypatch, places, window=4)
+    from ats_scrapers.scrapers import oracle
+
+    monkeypatch.setattr(oracle, "_child_locations", lambda places, location: {"Nowhere, US"})
+
+    with caplog.at_level("WARNING", logger="ats_scrapers.scrapers.oracle"):
+        jobs = _oracle_read()
+
+    assert len(jobs) == 4
+    assert "no location facet for 'Nowhere, US'" in caplog.text
+    assert "announced 8 jobs, collected 4" in caplog.text
+
+
+def test_oracle_facet_names_with_loose_spacing_still_split(httpx_mock, monkeypatch) -> None:
+    import httpx
+
+    from ats_scrapers.scrapers import oracle
+
+    monkeypatch.setattr(oracle, "PAGE_LIMIT", 2)
+    monkeypatch.setattr(oracle, "RESULT_WINDOW", 2)
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        finder = request.url.params["finder"]
+        rows = {"selectedLocationsFacet=tx": ["a", "b"], "selectedLocationsFacet=ok": ["c"]}
+        hits = next((ids for key, ids in rows.items() if key in finder), ["a", "b", "c"])
+        if "selectedPostingDatesFacet=30" in finder:
+            hits = []
+        rows_out = hits[:2] if "offset=0" in finder else []
+        return httpx.Response(200, json={"items": [{
+            "TotalJobsCount": len(hits),
+            "locationsFacet": [
+                {"Id": "tx", "Name": " TX ,US", "TotalCount": 2},
+                {"Id": "ok", "Name": "OK,  US", "TotalCount": 1},
+            ],
+            "requisitionList": [{"Id": i, "Title": "T", "PrimaryLocation": "US"} for i in rows_out],
+        }]})
+
+    httpx_mock.add_callback(reply, is_reusable=True)
+
+    assert len(_oracle_read()) == 3
+
+
+def test_oracle_child_locations_take_the_first_level_that_splits() -> None:
+    from ats_scrapers.scrapers.oracle import _child_locations
+
+    places = {"Austin, TX, US", "Waco, TX, US", "Tulsa, OK, US", "US"}
+
+    assert _child_locations(places, None) == {"TX, US", "OK, US"}
+    assert _child_locations(places, "TX, US") == {"Austin, TX, US", "Waco, TX, US"}
+    assert _child_locations({"Austin, TX, US"}, "TX, US") == set()
+
+
 def test_smartrecruiters_job_function_requires_an_explicit_label() -> None:
     scraper = SmartRecruitersScraper("acme")
     posting = {"id": "123", "name": "Education Manager", "department": {"label": "Education"}}

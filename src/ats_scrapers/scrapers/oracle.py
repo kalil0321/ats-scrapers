@@ -58,6 +58,9 @@ RESULT_WINDOW = 10_000
 # ``postingDatesFacet`` ids: 30 is "less than 30 days", 31 "greater than 30
 # days". Together they hold every job once.
 POSTING_DATE_PARTS = ("30", "31")
+# Listing requests a site past the result window sends at once, while its
+# parts are read.
+LISTING_CONCURRENCY = 4
 SITE_RE = re.compile(r"site_number=([^&]+)")
 SITE_PATH_RE = re.compile(r"/sites/([^/?#]+)")
 DEFAULT_SITE = "CX_1"
@@ -155,6 +158,7 @@ class OracleScraper(BaseScraper):
         self._detail_http: httpx.Client | None = None
         self._detail_finalizer: weakref.finalize[[], OracleScraper] | None = None
         self._detail_lock = threading.Lock()
+        self._listing_gate = asyncio.Semaphore(LISTING_CONCURRENCY)
 
     def get_description(self, job: Job) -> str | None:
         """Read the posting's detail: its text, and the fields only the
@@ -263,6 +267,8 @@ class OracleScraper(BaseScraper):
         api = f"{base}/hcmRestApi/resources/latest/recruitingCEJobRequisitions"
 
         jobs: dict[str, Job] = {}
+        # Made in the loop that reads: a semaphore keeps the first loop it waits in.
+        self._listing_gate = asyncio.Semaphore(LISTING_CONCURRENCY)
         async with self.make_fetcher(missing_host_not_found=True) as fetch:
             total = await self._collect(fetch, api, base, site, jobs)
             if isinstance(total, int) and len(jobs) < total:
@@ -288,34 +294,103 @@ class OracleScraper(BaseScraper):
         base: str,
         site: str,
         jobs: dict[str, Job],
-        facet: str = "",
+        facets: tuple[str, ...] = (),
+        location: str | None = None,
     ) -> int | None:
-        """Read every listing matching ``facet`` into ``jobs``; return the
-        announced count."""
-        first = await self._fetch_page(fetch, api, site, offset=0, facet=facet)
+        """Read every listing matching ``facets`` into ``jobs``; return the
+        announced count.
+
+        Past the result window a query is read in parts: by posting date,
+        then by the locations one level below ``location`` (country, then
+        region, then city) that the postings read so far name."""
+        first = await self._fetch_page(fetch, api, site, offset=0, facets=facets)
         items, total = _unwrap(first)
         self._add_jobs(items, base, site, jobs)
         if not isinstance(total, int) or total <= len(items):
             return total
-        if total > RESULT_WINDOW and not facet:
+        if total > RESULT_WINDOW and not facets:
             for part in POSTING_DATE_PARTS:
                 await self._collect(
                     fetch, api, base, site, jobs,
-                    facet=f"selectedPostingDatesFacet={part}",
+                    facets=(f"selectedPostingDatesFacet={part}",),
                 )
             return total
+        places = _primary_locations(items)
         # Use `len(items)` as the actual page size (Oracle may return less
         # than the requested limit on the first page, e.g. 198 instead of 200).
         page_size = max(len(items), 1)
         for offset in range(page_size, min(total, RESULT_WINDOW), page_size):
             payload = await self._fetch_page(
-                fetch, api, site, offset=offset, facet=facet
+                fetch, api, site, offset=offset, facets=facets
             )
             page_items, _ = _unwrap(payload)
             if not page_items:
                 break
             self._add_jobs(page_items, base, site, jobs)
+            places |= _primary_locations(page_items)
+        if total > RESULT_WINDOW:
+            parts = await self._sublocations(fetch, api, site, first, places, location)
+            # A part's location replaces its parent's, which holds it: a
+            # repeated facet key is not documented.
+            kept = tuple(f for f in facets if not f.startswith("selectedLocationsFacet="))
+            await asyncio.gather(*(
+                self._collect(
+                    fetch, api, base, site, jobs,
+                    facets=(*kept, f"selectedLocationsFacet={place_id}"),
+                    location=name,
+                )
+                for place_id, name in parts
+            ))
         return total
+
+    async def _sublocations(
+        self,
+        fetch: Fetcher,
+        api: str,
+        site: str,
+        first: dict[str, Any],
+        places: set[str],
+        location: str | None,
+    ) -> list[tuple[str, str]]:
+        """``(facet id, name)`` of the locations below ``location`` that
+        ``places`` or the location facet name, at the first level holding
+        more than one. The facet lists only its ten largest values; the
+        others are found by searching it for their name."""
+        listed = {
+            _place_name(name): entry.get("Id")
+            for entry in _facet_values(first, "locationsFacet")
+            if isinstance(name := entry.get("Name"), str) and name.strip()
+        }
+        names = _child_locations(places | set(listed), location)
+
+        async def resolve(name: str) -> tuple[str, str] | None:
+            place_id = listed.get(name)
+            if place_id is None:
+                term = name.split(",", 1)[0].strip()
+                found = await self._fetch_page(
+                    fetch, api, site, offset=0, limit=1,
+                    facets=(
+                        "facetsList=LOCATIONS",
+                        "userTargetFacetName=LOCATIONS",
+                        f"userTargetFacetInputTerm={term}",
+                    ),
+                )
+                place_id = next(
+                    (
+                        entry.get("Id")
+                        for entry in _facet_values(found, "locationsFacet")
+                        if isinstance(entry.get("Name"), str)
+                        and _place_name(entry["Name"]) == name
+                    ),
+                    None,
+                )
+            if place_id is None:
+                logger.warning("Oracle (%s, site %s): no location facet for %r", api, site, name)
+                return None
+            return str(place_id), name
+
+        resolved = await asyncio.gather(*(resolve(name) for name in sorted(names)))
+        return [part for part in resolved if part is not None]
 
     def _add_jobs(
         self,
@@ -365,11 +440,15 @@ class OracleScraper(BaseScraper):
         site: str,
         *,
         offset: int,
-        facet: str = "",
+        facets: tuple[str, ...] = (),
+        limit: int | None = None,
     ) -> dict[str, Any]:
-        finder = f"findReqs;siteNumber={site},limit={PAGE_LIMIT},offset={offset}"
-        if facet:
-            finder += f",{facet}"
+        finder = ",".join((
+            f"findReqs;siteNumber={site}",
+            f"limit={limit or PAGE_LIMIT}",
+            f"offset={offset}",
+            *facets,
+        ))
         params = {
             "onlyData": "true",
             # Pagination params MUST live inside the `finder` string —
@@ -380,7 +459,8 @@ class OracleScraper(BaseScraper):
             # search-context metadata (facets, totalCount), not actual jobs.
             "expand": "requisitionList",
         }
-        return await fetch.get_json(api, params=params, gone=_subscription_suspended)
+        async with self._listing_gate:
+            return await fetch.get_json(api, params=params, gone=_subscription_suspended)
 
     def _parse_job(self, item: dict[str, Any], base: str, site: str) -> Job:
         source_id = str(item.get("Id") or item.get("RequisitionNumber") or "")
@@ -569,6 +649,45 @@ def _unwrap(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], int | None]:
     if not isinstance(reqs, list):
         return [], item0.get("TotalJobsCount")
     return reqs, item0.get("TotalJobsCount")
+
+
+def _primary_locations(items: list[dict[str, Any]]) -> set[str]:
+    return {
+        value.strip()
+        for item in items
+        if isinstance(value := item.get("PrimaryLocation"), str) and value.strip()
+    }
+
+
+def _place_name(name: str) -> str:
+    """``name`` with its parts trimmed, as ``_child_locations`` writes them."""
+    return ", ".join(part.strip() for part in name.split(","))
+
+
+def _child_locations(places: set[str], location: str | None) -> set[str]:
+    """The names one level below ``location`` (the whole name, ``"City, Region,
+    Country"``, ends with its parent's) that ``places`` hold, from the first
+    level with more than one. A query of one place is no split."""
+    depth = len(location.split(",")) if location else 0
+    deepest = max((len(place.split(",")) for place in places), default=0)
+    for level in range(depth + 1, deepest + 1):
+        names = set()
+        for place in places:
+            parts = [part.strip() for part in place.split(",")]
+            if len(parts) < level:
+                continue
+            name = ", ".join(parts[-level:])
+            if location is None or name.endswith(f", {location}"):
+                names.add(name)
+        if len(names) > 1:
+            return names
+    return set()
+
+
+def _facet_values(payload: dict[str, Any], facet: str) -> list[dict[str, Any]]:
+    items = payload.get("items") or []
+    values = items[0].get(facet) if items and isinstance(items[0], dict) else None
+    return [value for value in values or [] if isinstance(value, dict)]
 
 
 def _strip_html(text: str) -> str:
