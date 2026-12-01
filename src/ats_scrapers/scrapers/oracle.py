@@ -330,10 +330,13 @@ class OracleScraper(BaseScraper):
             places |= _primary_locations(page_items)
         if total > RESULT_WINDOW:
             parts = await self._sublocations(fetch, api, site, first, places, location)
+            # A part's location replaces its parent's, which holds it: a
+            # repeated facet key is not documented.
+            kept = tuple(f for f in facets if not f.startswith("selectedLocationsFacet="))
             await asyncio.gather(*(
                 self._collect(
                     fetch, api, base, site, jobs,
-                    facets=(*facets, f"selectedLocationsFacet={place_id}"),
+                    facets=(*kept, f"selectedLocationsFacet={place_id}"),
                     location=name,
                 )
                 for place_id, name in parts
@@ -354,7 +357,7 @@ class OracleScraper(BaseScraper):
         more than one. The facet lists only its ten largest values; the
         others are found by searching it for their name."""
         listed = {
-            name: entry.get("Id")
+            _place_name(name): entry.get("Id")
             for entry in _facet_values(first, "locationsFacet")
             if isinstance(name := entry.get("Name"), str) and name.strip()
         }
@@ -376,7 +379,8 @@ class OracleScraper(BaseScraper):
                     (
                         entry.get("Id")
                         for entry in _facet_values(found, "locationsFacet")
-                        if entry.get("Name") == name
+                        if isinstance(entry.get("Name"), str)
+                        and _place_name(entry["Name"]) == name
                     ),
                     None,
                 )
@@ -653,6 +657,11 @@ def _primary_locations(items: list[dict[str, Any]]) -> set[str]:
         for item in items
         if isinstance(value := item.get("PrimaryLocation"), str) and value.strip()
     }
+
+
+def _place_name(name: str) -> str:
+    """``name`` with its parts trimmed, as ``_child_locations`` writes them."""
+    return ", ".join(part.strip() for part in name.split(","))
 
 
 def _child_locations(places: set[str], location: str | None) -> set[str]:

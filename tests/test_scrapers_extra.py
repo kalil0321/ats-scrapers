@@ -1887,12 +1887,18 @@ def test_oracle_a_region_only_past_the_window_is_read_from_the_facet(
 
 def test_oracle_a_region_past_the_window_is_read_by_city(httpx_mock, monkeypatch) -> None:
     places = ["Austin, TX, US", "Dallas, TX, US", "Waco, TX, US", "Tulsa, OK, US"] * 3
-    _oracle_places_index(httpx_mock, monkeypatch, places, window=6)
+    requests = _oracle_places_index(httpx_mock, monkeypatch, places, window=6)
 
     jobs = _oracle_read()
 
     assert len(jobs) == 12
     assert {job.location for job in jobs} == set(places)
+    located = [finder for finder in requests if "selectedLocationsFacet=" in finder]
+    # A city part (ids from 3 in the index) sends its city alone, with the
+    # posting-date facet kept.
+    assert any("selectedLocationsFacet=3" in finder for finder in located)
+    assert all(finder.count("selectedLocationsFacet=") == 1 for finder in located)
+    assert all("selectedPostingDatesFacet=31" in finder for finder in located)
 
 
 def test_oracle_split_keeps_the_ids_and_urls_of_a_plain_read(httpx_mock, monkeypatch) -> None:
@@ -1925,6 +1931,35 @@ def test_oracle_a_place_without_a_facet_is_a_logged_shortfall(
     assert len(jobs) == 4
     assert "no location facet for 'Nowhere, US'" in caplog.text
     assert "announced 8 jobs, collected 4" in caplog.text
+
+
+def test_oracle_facet_names_with_loose_spacing_still_split(httpx_mock, monkeypatch) -> None:
+    import httpx
+
+    from ats_scrapers.scrapers import oracle
+
+    monkeypatch.setattr(oracle, "PAGE_LIMIT", 2)
+    monkeypatch.setattr(oracle, "RESULT_WINDOW", 2)
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        finder = request.url.params["finder"]
+        rows = {"selectedLocationsFacet=tx": ["a", "b"], "selectedLocationsFacet=ok": ["c"]}
+        hits = next((ids for key, ids in rows.items() if key in finder), ["a", "b", "c"])
+        if "selectedPostingDatesFacet=30" in finder:
+            hits = []
+        rows_out = hits[:2] if "offset=0" in finder else []
+        return httpx.Response(200, json={"items": [{
+            "TotalJobsCount": len(hits),
+            "locationsFacet": [
+                {"Id": "tx", "Name": " TX ,US", "TotalCount": 2},
+                {"Id": "ok", "Name": "OK,  US", "TotalCount": 1},
+            ],
+            "requisitionList": [{"Id": i, "Title": "T", "PrimaryLocation": "US"} for i in rows_out],
+        }]})
+
+    httpx_mock.add_callback(reply, is_reusable=True)
+
+    assert len(_oracle_read()) == 3
 
 
 def test_oracle_child_locations_take_the_first_level_that_splits() -> None:
