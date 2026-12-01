@@ -7,6 +7,7 @@ parsing regressions surface immediately.
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections import Counter
 
@@ -775,8 +776,10 @@ def test_unavailable_postings_leave_the_rest_of_the_batch_described(httpx_mock) 
     scraper = JobBankCAScraper("jobbankca")
     timed_out, refused, served = (scraper._parse_job(_article(job_id=i)) for i in "123")
     assert timed_out is not None and refused is not None and served is not None
-    httpx_mock.add_exception(httpx.ReadTimeout("timed out"), url=str(timed_out.url))
-    httpx_mock.add_response(url=str(refused.url), status_code=503)
+    httpx_mock.add_exception(
+        httpx.ReadTimeout("timed out"), url=str(timed_out.url), is_reusable=True,
+    )
+    httpx_mock.add_response(url=str(refused.url), status_code=503, is_reusable=True)
     httpx_mock.add_response(url=str(served.url), text=(
         '<div class="job-posting-details-body">'
         '<span property="description">Weld frames.</span></div>'
@@ -786,3 +789,254 @@ def test_unavailable_postings_leave_the_rest_of_the_batch_described(httpx_mock) 
 
     assert (timed_out.description, refused.description) == (None, None)
     assert served.description == "Weld frames."
+    # Each failed read was tried once more.
+    asked = Counter(str(request.url) for request in httpx_mock.get_requests())
+    assert asked == {str(timed_out.url): 2, str(refused.url): 2, str(served.url): 1}
+
+
+def test_a_partner_posting_without_text_keeps_its_link(httpx_mock) -> None:
+    scraper = JobBankCAScraper("jobbankca")
+    partner, native = (scraper._parse_job(_article(job_id=i)) for i in "12")
+    assert partner is not None and native is not None
+    link = '<a id="externalJobLink" href="https://ca.indeed.com/viewjob?jk=7a">View the full job posting</a>'
+    httpx_mock.add_response(url=str(partner.url), text=(
+        f'<div class="job-posting-details-body"><span property="description"></span>{link}</div>'
+    ))
+    httpx_mock.add_response(url=str(native.url), text=(
+        '<div class="job-posting-details-body">'
+        f'<span property="description">Weld frames.</span>{link}</div>'
+    ))
+
+    assert scraper.get_description(partner) is None
+    assert partner.raw["external_posting"] == "https://ca.indeed.com/viewjob?jk=7a"
+    # A posting with its own text needs no link.
+    assert scraper.get_description(native) == "Weld frames."
+    assert "external_posting" not in native.raw
+
+
+def test_postings_and_pages_are_spread_over_the_routes(monkeypatch) -> None:
+    import ats_scrapers.scrapers.jobbankca as jb
+
+    used: Counter[str | None] = Counter()
+
+    class Client:
+        def __init__(self, *, proxy=None, **_kw) -> None:
+            self.proxy = proxy
+
+        def close(self) -> None:
+            return None
+
+        def get(self, url, **_kw):
+            used[self.proxy] += 1
+            if self.proxy == "http://down":
+                raise httpx.ConnectError("refused")
+            return httpx.Response(200, text=(
+                '<div class="job-posting-details-body">'
+                '<span property="description">Weld frames.</span></div>'
+            ), request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(jb.httpx, "Client", Client)
+    scraper = JobBankCAScraper("jobbankca", proxies=[None, "http://down"])
+    jobs = [scraper._parse_job(_article(job_id=str(i))) for i in range(4)]
+
+    assert [scraper.get_description(job) for job in jobs] == ["Weld frames."] * 4
+    # The route that refused each read passed it to the other.
+    assert used[None] == 4 and used["http://down"] >= 1
+
+
+@pytest.mark.usefixtures("_two_per_page")
+def test_result_pages_move_off_a_failing_route(monkeypatch) -> None:
+    import ats_scrapers.scrapers.jobbankca as jb
+
+    pages = {1: _ids("1001", "1002", total="4"), 2: _ids("2001", "2002", total="4")}
+    used: Counter[str | None] = Counter()
+
+    class AsyncClient:
+        def __init__(self, *, proxy=None, **_kw) -> None:
+            self.proxy = proxy
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc) -> None:
+            return None
+
+        async def get(self, url, *, params, **_kw):
+            used[self.proxy] += 1
+            if self.proxy == "http://down":
+                raise httpx.ConnectError("refused")
+            return httpx.Response(200, text=pages[params["page"]])
+
+    monkeypatch.setattr(jb.httpx, "AsyncClient", AsyncClient)
+    jobs = JobBankCAScraper("any", proxies=[None, "http://down"]).fetch()
+
+    assert sorted(job.ats_id for job in jobs) == ["1001", "1002", "2001", "2002"]
+    assert used[None] == 2 and used["http://down"] >= 1
+
+
+def test_a_failed_posting_read_is_tried_on_another_route(monkeypatch) -> None:
+    import ats_scrapers.scrapers.jobbankca as jb
+
+    tried: list[tuple[str, str | None]] = []
+
+    class Client:
+        def __init__(self, *, proxy=None, **_kw) -> None:
+            self.proxy = proxy
+
+        def close(self) -> None:
+            return None
+
+        def get(self, url, **_kw):
+            tried.append((url, self.proxy))
+            if self.proxy == "http://down":
+                return httpx.Response(503, request=httpx.Request("GET", url))
+            return httpx.Response(200, text=(
+                '<div class="job-posting-details-body">'
+                '<span property="description">Weld frames.</span></div>'
+            ), request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(jb.httpx, "Client", Client)
+    scraper = JobBankCAScraper("jobbankca", proxies=["http://down", "http://up"])
+    jobs = [scraper._parse_job(_article(job_id=str(i))) for i in range(6)]
+
+    assert [scraper.get_description(job) for job in jobs] == ["Weld frames."] * 6
+    # A read refused on one route went to the other.
+    by_url: dict[str, list[str | None]] = {}
+    for url, proxy in tried:
+        by_url.setdefault(url, []).append(proxy)
+    assert set(map(tuple, by_url.values())) <= {("http://down", "http://up"), ("http://up",)}
+
+
+def test_least_busy_route_goes_round_and_avoids_the_failed_one() -> None:
+    import ats_scrapers.scrapers.jobbankca as jb
+
+    assert [jb._least_busy([0, 0, 0], turn, None) for turn in range(4)] == [0, 1, 2, 0]
+    assert jb._least_busy([0, 0, 0], 0, 0) == 1
+    assert jb._least_busy([2, 1, 0], 0, 2) == 1
+    # The one route is used even when it failed.
+    assert jb._least_busy([0], 0, 0) == 0
+
+
+def test_close_releases_the_posting_clients(httpx_mock) -> None:
+    scraper = JobBankCAScraper("jobbankca")
+    job = scraper._parse_job(_article(job_id="1"))
+    assert job is not None
+    httpx_mock.add_response(url=str(job.url), text=(
+        '<div class="job-posting-details-body">'
+        '<span property="description">Weld frames.</span></div>'
+    ))
+    scraper.get_description(job)
+    [client] = scraper._detail_clients.values()
+
+    scraper.close()
+
+    assert client.is_closed and not scraper._detail_clients
+
+
+@pytest.mark.parametrize(
+    ("proxies", "expected"),
+    [([None, "http://p"], [False, True]), (None, [True])],
+)
+def test_a_listed_direct_route_ignores_the_environment_s_proxy(
+    monkeypatch, proxies, expected,
+) -> None:
+    import ats_scrapers.scrapers.jobbankca as jb
+
+    seen: list[bool] = []
+
+    class Client:
+        def __init__(self, *, trust_env=True, **_kw) -> None:
+            seen.append(trust_env)
+
+        def close(self) -> None:
+            return None
+
+        def get(self, url, **_kw):
+            return httpx.Response(404, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(jb.httpx, "Client", Client)
+    scraper = JobBankCAScraper("jobbankca", proxies=proxies)
+    for i in range(len(expected)):
+        job = scraper._parse_job(_article(job_id=str(i)))
+        assert job is not None
+        scraper.get_description(job)
+
+    assert seen == expected
+
+
+def test_each_route_carries_two_posting_reads_at_once() -> None:
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    import ats_scrapers.scrapers.jobbankca as jb
+
+    lock = threading.Lock()
+    in_flight: dict[str | None, int] = {}
+    most: dict[str | None, int] = {}
+    release = threading.Event()
+
+    class Client:
+        def __init__(self, *, proxy=None, **_kw) -> None:
+            self.proxy = proxy
+
+        def close(self) -> None:
+            return None
+
+        def get(self, url, **_kw):
+            with lock:
+                in_flight[self.proxy] = in_flight.get(self.proxy, 0) + 1
+                most[self.proxy] = max(most.get(self.proxy, 0), in_flight[self.proxy])
+                if sum(in_flight.values()) == 4:
+                    release.set()
+            release.wait(5)
+            with lock:
+                in_flight[self.proxy] -= 1
+            return httpx.Response(200, text=(
+                '<div class="job-posting-details-body">'
+                '<span property="description">Weld frames.</span></div>'
+            ), request=httpx.Request("GET", url))
+
+    original = jb.httpx.Client
+    jb.httpx.Client = Client
+    try:
+        scraper = JobBankCAScraper("jobbankca", proxies=[None, "http://b"])
+        jobs = [scraper._parse_job(_article(job_id=str(i))) for i in range(8)]
+        with ThreadPoolExecutor(8) as pool:
+            texts = list(pool.map(scraper.get_description, jobs))
+    finally:
+        jb.httpx.Client = original
+
+    assert texts == ["Weld frames."] * 8
+    assert most == {None: 2, "http://b": 2}
+
+
+@pytest.mark.usefixtures("_two_per_page")
+def test_each_route_carries_two_result_pages_at_once(monkeypatch) -> None:
+    import ats_scrapers.scrapers.jobbankca as jb
+
+    pages = {n: _ids(f"{n}001", f"{n}002", total="20") for n in range(1, 11)}
+    in_flight: dict[str | None, int] = {}
+    most: dict[str | None, int] = {}
+
+    class AsyncClient:
+        def __init__(self, *, proxy=None, **_kw) -> None:
+            self.proxy = proxy
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc) -> None:
+            return None
+
+        async def get(self, url, *, params, **_kw):
+            in_flight[self.proxy] = in_flight.get(self.proxy, 0) + 1
+            most[self.proxy] = max(most.get(self.proxy, 0), in_flight[self.proxy])
+            await asyncio.sleep(0.01)
+            in_flight[self.proxy] -= 1
+            return httpx.Response(200, text=pages[params["page"]])
+
+    monkeypatch.setattr(jb.httpx, "AsyncClient", AsyncClient)
+    jobs = JobBankCAScraper("any", proxies=[None, "http://b"]).fetch()
+
+    assert len(jobs) == 20
+    assert most == {None: 2, "http://b": 2}
