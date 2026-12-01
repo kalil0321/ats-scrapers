@@ -715,7 +715,8 @@ def test_vacancies_described_on_their_own_share_one_open_client(httpx_mock, monk
         )
     scraper = PandapeScraper("acme")
 
-    assert scraper.get_description(_vacancy(7)) == scraper.get_description(_vacancy(8))
+    text = "Atender clientes.\xa0\nOrganizar a loja."
+    assert [scraper.get_description(_vacancy(job_id)) for job_id in (7, 8)] == [text, text]
     assert len(opened) == 1
 
 
