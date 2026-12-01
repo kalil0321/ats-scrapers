@@ -32,7 +32,8 @@ posting's page does: in the redesign (bucket A of the ``beta_bucket``
 cookie) as a JobPosting JSON-LD with the text, ``datePosted`` and
 ``validThrough``; in the classic layout as ``jd-body-richtext`` with no
 date. Postings an employer runs on its own career site (``<name>.jobs.cz``)
-render their text in the browser and get none. Salary parses from the
+render their text in the browser and get none; their page's address is
+kept in ``raw["career_site"]``. Salary parses from the
 Czech "X 000 – Y 000 Kč" / "X 000 Kč" Tag text.
 
 Single-source scraper: ``company_slug`` is informational and ignored.
@@ -45,6 +46,7 @@ import logging
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, ClassVar
+from urllib.parse import urlparse
 
 from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType, Job
@@ -66,6 +68,8 @@ MAX_CONCURRENCY = 4
 DETAIL_CONCURRENCY = 4
 # Sends a posting page to the redesign, whose page holds the JobPosting JSON-LD.
 _REDESIGN_COOKIE = "beta_bucket=5%3AA"
+# The board's own hosts; any other ``*.jobs.cz`` host is an employer's career site.
+_BOARD_HOSTS = frozenset({"jobs.cz", "www.jobs.cz", "beta.jobs.cz"})
 # ``validThrough`` reads like "2027-01-25T23:59:59.999+01:00T23:59".
 _ISO_TIME = re.compile(r"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?")
 # The listing pager silently clamps deep page numbers to the last
@@ -217,6 +221,8 @@ class JobsCzScraper(BaseScraper):
                     return
                 if response.status_code == 200:
                     _apply_detail(job, response.text)
+                    if not job.description and (site := _career_site(response.url)):
+                        job.raw = {**(job.raw or {}), "career_site": site}
 
             await fill_missing(jobs, enrich, DETAIL_CONCURRENCY)
 
@@ -390,6 +396,12 @@ def _apply_detail(job: Job, page: str) -> None:
         if node.attrs.get("data-test") == "jd-body-richtext":
             job.description = node.lines()[:25_000] or None
             return
+
+
+def _career_site(url: str | None) -> str | None:
+    """``url`` when it is a page of an employer's career site."""
+    host = (urlparse(url).hostname or "").lower() if url else ""
+    return url if host.endswith(".jobs.cz") and host not in _BOARD_HOSTS else None
 
 
 def _detail_time(value: object) -> datetime | None:

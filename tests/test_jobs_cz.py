@@ -544,6 +544,24 @@ def test_posting_without_a_readable_page_keeps_no_text(httpx_mock) -> None:
     jobs = JobsCzScraper("any", location_seeds=("praha",)).fetch()
 
     assert [(job.ats_id, job.description) for job in jobs] == [("detail-3", None), ("detail-4", None)]
+    # Only the page that was read names the career site that holds the text.
+    assert [(job.raw or {}).get("career_site") for job in jobs] == [
+        "https://acme.jobs.cz/detail-pozice?r=detail&id=3", None,
+    ]
+
+
+def test_posting_page_on_the_board_names_no_career_site(httpx_mock) -> None:
+    _listing_of(httpx_mock, "detail-5")
+    httpx_mock.add_response(
+        url="https://www.jobs.cz/rpd/detail-5/", status_code=302,
+        headers={"Location": "https://beta.jobs.cz/nabidka/5/"},
+    )
+    httpx_mock.add_response(url="https://beta.jobs.cz/nabidka/5/", text="<html></html>")
+
+    job, = JobsCzScraper("any", location_seeds=("praha",)).fetch()
+
+    assert job.description is None
+    assert "career_site" not in (job.raw or {})
 
 
 # --- live e2e ---------------------------------------------------------------
