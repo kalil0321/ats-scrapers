@@ -16,7 +16,7 @@ from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers import BuiltInScraper, ScraperRegistry
 
-_LISTING_RE = re.compile(r"^https://builtin\.com/jobs\?page=\d+$")
+_LISTING_RE = re.compile(r"^https://builtin\.com/jobs\?pageSize=25&page=\d+$")
 
 
 @pytest.fixture(autouse=True)
@@ -80,14 +80,14 @@ def test_parses_listing_with_html_entity_type_attr(httpx_mock) -> None:
     encoded '+'); the parser must handle that — naive ``\\+json`` regex
     misses it and silently returns 0 jobs."""
     httpx_mock.add_response(
-        url="https://builtin.com/jobs?page=1",
+        url="https://builtin.com/jobs?pageSize=25&page=1",
         text=_listing_html([
             _item(position=1, job_id=9278414, name="Actuarial Associate"),
             _item(position=2, job_id=9269374, name="Account Executive"),
         ], encoded_plus=True),
     )
     httpx_mock.add_response(
-        url=re.compile(r"^https://builtin\.com/jobs\?page=[2-9]$"),
+        url=re.compile(r"^https://builtin\.com/jobs\?pageSize=25&page=[2-9]$"),
         text=_empty_page(),
         is_reusable=True,
     )
@@ -108,11 +108,11 @@ def test_parses_listing_with_plain_plus_type_attr(httpx_mock) -> None:
     """Defensive: also accept the unencoded ``application/ld+json``
     spelling so the scraper survives a future Built In template change."""
     httpx_mock.add_response(
-        url="https://builtin.com/jobs?page=1",
+        url="https://builtin.com/jobs?pageSize=25&page=1",
         text=_listing_html([_item(position=1, job_id=1, name="Engineer")], encoded_plus=False),
     )
     httpx_mock.add_response(
-        url=re.compile(r"^https://builtin\.com/jobs\?page=[2-9]$"),
+        url=re.compile(r"^https://builtin\.com/jobs\?pageSize=25&page=[2-9]$"),
         text=_empty_page(), is_reusable=True,
     )
     assert len(_listing_only().fetch()) == 1
@@ -120,7 +120,7 @@ def test_parses_listing_with_plain_plus_type_attr(httpx_mock) -> None:
 
 def test_skips_items_with_missing_required_fields(httpx_mock) -> None:
     httpx_mock.add_response(
-        url="https://builtin.com/jobs?page=1",
+        url="https://builtin.com/jobs?pageSize=25&page=1",
         text=_listing_html([
             _item(position=1, job_id=1, name="Good"),
             {"@type": "ListItem", "position": 2, "name": "no url"},
@@ -131,7 +131,7 @@ def test_skips_items_with_missing_required_fields(httpx_mock) -> None:
         ]),
     )
     httpx_mock.add_response(
-        url=re.compile(r"^https://builtin\.com/jobs\?page=[2-9]$"),
+        url=re.compile(r"^https://builtin\.com/jobs\?pageSize=25&page=[2-9]$"),
         text=_empty_page(), is_reusable=True,
     )
     jobs = _listing_only().fetch()
@@ -143,17 +143,17 @@ def test_skips_items_with_missing_required_fields(httpx_mock) -> None:
 
 def test_paginates_until_three_consecutive_empty_pages(httpx_mock) -> None:
     httpx_mock.add_response(
-        url="https://builtin.com/jobs?page=1",
+        url="https://builtin.com/jobs?pageSize=25&page=1",
         text=_listing_html([_item(position=1, job_id=100, name="A")]),
     )
     httpx_mock.add_response(
-        url="https://builtin.com/jobs?page=2",
+        url="https://builtin.com/jobs?pageSize=25&page=2",
         text=_listing_html([_item(position=1, job_id=200, name="B")]),
     )
     # Pages 3, 4, 5 all return the same items as before (or empty) →
     # zero new ids → stop after 3 in a row.
     httpx_mock.add_response(
-        url=re.compile(r"^https://builtin\.com/jobs\?page=[3-9]$"),
+        url=re.compile(r"^https://builtin\.com/jobs\?pageSize=25&page=[3-9]$"),
         text=_empty_page(), is_reusable=True,
     )
     jobs = _listing_only(max_pages=20).fetch()
@@ -167,16 +167,16 @@ def test_waits_out_a_rate_limit_challenge(
     import ats_scrapers.scrapers.builtin as bi
     monkeypatch.setattr(bi, "MAX_RETRIES", 3)
     httpx_mock.add_response(
-        url="https://builtin.com/jobs?page=1",
+        url="https://builtin.com/jobs?pageSize=25&page=1",
         text=_listing_html([_item(position=1, job_id=100, name="A")]),
     )
-    httpx_mock.add_response(url="https://builtin.com/jobs?page=2", status_code=429)
+    httpx_mock.add_response(url="https://builtin.com/jobs?pageSize=25&page=2", status_code=429)
     httpx_mock.add_response(
-        url="https://builtin.com/jobs?page=2",
+        url="https://builtin.com/jobs?pageSize=25&page=2",
         text=_listing_html([_item(position=1, job_id=200, name="B")]),
     )
     httpx_mock.add_response(
-        url="https://builtin.com/jobs?page=3",
+        url="https://builtin.com/jobs?pageSize=25&page=3",
         text=_listing_html([_item(position=1, job_id=300, name="C")]),
     )
 
@@ -189,7 +189,7 @@ def test_max_pages_caps_pagination(httpx_mock) -> None:
     """Even with all-fresh content, ``max_pages`` is the hard ceiling."""
     for p in range(1, 6):
         httpx_mock.add_response(
-            url=f"https://builtin.com/jobs?page={p}",
+            url=f"https://builtin.com/jobs?pageSize=25&page={p}",
             text=_listing_html([_item(position=1, job_id=p * 100, name=f"Job {p}")]),
         )
     jobs = _listing_only(max_pages=5).fetch()
@@ -225,18 +225,18 @@ def _first_page(items: list[dict], **state: tuple[str, ...]) -> str:
 
 
 def _view(path: str, page: int) -> str:
-    return f"https://builtin.com/jobs/{path}?allLocations=true&page={page}"
+    return f"https://builtin.com/jobs/{path}?allLocations=true&pageSize=25&page={page}"
 
 
 def test_reads_every_filter_view_in_every_country(httpx_mock) -> None:
-    """The unfiltered listing stops at page 1,000 and holds US jobs only, so
+    """The unfiltered listing stops at its 10,000th job and holds US jobs only, so
     each remote / category / experience view is read too, for every country
     rather than the one the view would otherwise take from the caller's IP."""
     httpx_mock.add_response(
-        url="https://builtin.com/jobs?page=1",
+        url="https://builtin.com/jobs?pageSize=25&page=1",
         text=_first_page([_item(position=1, job_id=1, name="Newest")]),
     )
-    httpx_mock.add_response(url="https://builtin.com/jobs?page=2", text=_empty_page())
+    httpx_mock.add_response(url="https://builtin.com/jobs?pageSize=25&page=2", text=_empty_page())
     httpx_mock.add_response(
         url=_view("remote/sales/senior", 1),
         text=_listing_html([
@@ -262,7 +262,7 @@ def test_reads_every_filter_view_in_every_country(httpx_mock) -> None:
 
 def test_splits_a_view_still_full_at_the_last_page_by_company_size(httpx_mock) -> None:
     httpx_mock.add_response(
-        url="https://builtin.com/jobs?page=1",
+        url="https://builtin.com/jobs?pageSize=25&page=1",
         text=_first_page([], remotes=("office",)),
     )
     httpx_mock.add_response(
@@ -283,12 +283,44 @@ def test_splits_a_view_still_full_at_the_last_page_by_company_size(httpx_mock) -
     assert sorted(j.ats_id for j in jobs) == ["1", "2", "3"]
 
 
+def test_a_view_full_at_its_10000th_job_is_split(httpx_mock) -> None:
+    """Pages of 25 jobs: page 400 holds the 10,000th job, the last one served."""
+    httpx_mock.add_response(
+        url="https://builtin.com/jobs?pageSize=25&page=1",
+        text=_first_page([], remotes=("office",), sizes=("1-10",)),
+    )
+    httpx_mock.add_response(url="https://builtin.com/jobs?pageSize=25&page=2", text=_empty_page())
+
+    def full_view(request) -> object:
+        import httpx
+        page = int(request.url.params["page"])
+        assert request.url.params["pageSize"] == "25"
+        return httpx.Response(200, text=_listing_html(
+            [_item(position=1, job_id=page, name=f"Job {page}")]
+        ))
+
+    httpx_mock.add_callback(
+        full_view, url=re.compile(r"^https://builtin\.com/jobs/office/sales/senior\?"), is_reusable=True,
+    )
+    httpx_mock.add_response(
+        url=_view("office/sales/senior/1-10", 1),
+        text=_listing_html([_item(position=1, job_id=99_999, name="Small company")]),
+    )
+    httpx_mock.add_response(url=_view("office/sales/senior/1-10", 2), text=_empty_page())
+
+    jobs = _listing_only().fetch()
+
+    assert len(jobs) == 401
+    pages = [r for r in httpx_mock.get_requests() if "/senior?" in str(r.url)]
+    assert len(pages) == 400
+
+
 def test_reads_a_failed_view_page_again(httpx_mock) -> None:
     httpx_mock.add_response(
-        url="https://builtin.com/jobs?page=1",
+        url="https://builtin.com/jobs?pageSize=25&page=1",
         text=_first_page([], remotes=("office",)),
     )
-    httpx_mock.add_response(url="https://builtin.com/jobs?page=2", text=_empty_page())
+    httpx_mock.add_response(url="https://builtin.com/jobs?pageSize=25&page=2", text=_empty_page())
     httpx_mock.add_response(url=_view("office/sales/senior", 1), status_code=500)
     httpx_mock.add_response(
         url=_view("office/sales/senior", 1),
@@ -318,10 +350,10 @@ def test_a_direct_route_skips_the_environment_proxy(
 
     monkeypatch.setattr(httpx, "AsyncClient", client)
     httpx_mock.add_response(
-        url="https://builtin.com/jobs?page=1",
+        url="https://builtin.com/jobs?pageSize=25&page=1",
         text=_first_page([_item(position=1, job_id=1, name="Newest")], remotes=("office",)),
     )
-    httpx_mock.add_response(url="https://builtin.com/jobs?page=2", text=_empty_page())
+    httpx_mock.add_response(url="https://builtin.com/jobs?pageSize=25&page=2", text=_empty_page())
     httpx_mock.add_response(url=_view("office/sales/senior", 1), text=_empty_page())
 
     _listing_only(proxies=[None, "http://route-2:8080"]).fetch()
@@ -333,7 +365,7 @@ def test_a_direct_route_skips_the_environment_proxy(
 
 def test_time_budget_keeps_what_was_read(httpx_mock, caplog) -> None:
     httpx_mock.add_response(
-        url="https://builtin.com/jobs?page=1",
+        url="https://builtin.com/jobs?pageSize=25&page=1",
         text=_first_page([_item(position=1, job_id=1, name="Newest")]),
     )
 
@@ -397,9 +429,9 @@ def _card(
 
 def _one_page(httpx_mock, items: list[dict], cards: str) -> None:
     httpx_mock.add_response(
-        url="https://builtin.com/jobs?page=1", text=_listing_html(items, cards=cards),
+        url="https://builtin.com/jobs?pageSize=25&page=1", text=_listing_html(items, cards=cards),
     )
-    httpx_mock.add_response(url="https://builtin.com/jobs?page=2", text=_empty_page())
+    httpx_mock.add_response(url="https://builtin.com/jobs?pageSize=25&page=2", text=_empty_page())
 
 
 def test_card_gives_company_place_attendance_and_pay(httpx_mock) -> None:
@@ -644,7 +676,7 @@ def test_fetch_reads_every_job_page_after_the_listing(httpx_mock) -> None:
 
 def test_time_budget_leaves_job_pages_unread(httpx_mock, caplog) -> None:
     httpx_mock.add_response(
-        url="https://builtin.com/jobs?page=1",
+        url="https://builtin.com/jobs?pageSize=25&page=1",
         text=_listing_html([_item(position=1, job_id=1, name="Newest")]),
     )
 
@@ -706,9 +738,6 @@ def test_route_pool_spaces_the_next_read_from_the_last_retry(monkeypatch) -> Non
     assert slept == [8.0, pytest.approx(1 / bi.DETAIL_RATE)]
 
 
-# --- no paid enrichment -----------------------------------------------------
-
-
 def test_never_calls_firecrawl_even_when_env_key_exists(
     httpx_mock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -716,11 +745,11 @@ def test_never_calls_firecrawl_even_when_env_key_exists(
     paid enrichment."""
     monkeypatch.setenv("FIRECRAWL_API_KEY", "fc-leaked-key")
     httpx_mock.add_response(
-        url="https://builtin.com/jobs?page=1",
+        url="https://builtin.com/jobs?pageSize=25&page=1",
         text=_listing_html([_item(position=1, job_id=1, name="X")]),
     )
     httpx_mock.add_response(
-        url=re.compile(r"^https://builtin\.com/jobs\?page=[2-9]$"),
+        url=re.compile(r"^https://builtin\.com/jobs\?pageSize=25&page=[2-9]$"),
         text=_empty_page(), is_reusable=True,
     )
     jobs = _listing_only().fetch()

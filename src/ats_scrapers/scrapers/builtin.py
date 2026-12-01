@@ -2,7 +2,7 @@
 
 Built In is a tech-jobs board, US first, with postings in many other
 countries. Each listing page embeds a
-schema.org ``ItemList`` with its 10 to 25 jobs (title and URL) and a card
+schema.org ``ItemList`` with its jobs (title and URL) and a card
 per job with its company, places, attendance and pay, which we parse
 without any JS rendering. The ``ItemList`` description is a summary Built
 In writes, not the posting: the posting is the ``JobPosting`` JSON-LD of
@@ -10,9 +10,9 @@ the job's own page, read by :meth:`BuiltInScraper.get_description` (and
 for every job when ``include_descriptions`` is set), along with its
 posting date, structured places and pay.
 
-The listing stops at page 1,000, newest first, so the unfiltered
-``/jobs`` walk only reaches the newest ~12k US jobs of a far larger
-catalogue. The scraper also walks the board's own filter views, one per
+The listing serves 10 jobs a page unless asked for up to 25, and stops at
+its 10,000th job, newest first, so the unfiltered ``/jobs`` walk only
+reaches the newest 10k US jobs of a far larger catalogue. The scraper also walks the board's own filter views, one per
 remote preference, category and experience level, across every country;
 a view still full at its last page is split by company size. The filter
 options come from the listing's ``Builtin.jobBoardInit`` state. Deep
@@ -67,7 +67,10 @@ if TYPE_CHECKING:
 
 API_ROOT = "https://builtin.com"
 LISTING_PATH = "/jobs"
-DEFAULT_MAX_PAGES = 1000  # The listing serves no page past 1,000.
+# Jobs a listing page asks for: the most the listing serves on one page.
+PAGE_SIZE = 25
+# The listing serves no job past its 10,000th.
+DEFAULT_MAX_PAGES = 10_000 // PAGE_SIZE
 # A filter view without a place falls back to the country of the caller's IP.
 EVERY_COUNTRY = "allLocations=true"
 # One address reads about 0.7 pages a second under Cloudflare's limit: the
@@ -132,8 +135,8 @@ class BuiltInScraper(BaseScraper):
     Single-source: ``company_slug`` is ignored.
 
     Knobs:
-    - ``max_pages``: pagination cap of each view (default 1,000, the
-      last page the listing serves; 10 to 25 jobs per page).
+    - ``max_pages``: pagination cap of each view (default 400, the
+      last page the listing serves at 25 jobs a page).
     - ``proxies``: routes the views and job pages are spread over, one
       reader each; ``None`` is a direct connection, even with a proxy in
       the environment. Defaults to ``[proxy]``.
@@ -588,8 +591,8 @@ class _RoutePool:
 def _listing_url(path: str, page: int) -> str:
     """``/jobs`` defaults to the US; a filter view is read for every country."""
     if path == LISTING_PATH:
-        return f"{API_ROOT}{path}?page={page}"
-    return f"{API_ROOT}{path}?{EVERY_COUNTRY}&page={page}"
+        return f"{API_ROOT}{path}?pageSize={PAGE_SIZE}&page={page}"
+    return f"{API_ROOT}{path}?{EVERY_COUNTRY}&pageSize={PAGE_SIZE}&page={page}"
 
 
 def _board_facets(text: str) -> tuple[list[list[str]], list[str]] | None:
