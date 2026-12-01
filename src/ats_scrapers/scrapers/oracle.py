@@ -18,8 +18,10 @@ The companion detail endpoint
 full job description (``ExternalDescriptionStr``) plus the qualifications
 and responsibilities sections. A posting without any of those shows only
 the employer's sections (``CorporateDescriptionStr``,
-``OrganizationDescriptionStr``), which then stand in. Detail enrichment is
-best-effort so published rows carry descriptions when Oracle exposes them.
+``OrganizationDescriptionStr``), which then stand in. Detail enrichment in
+a full read is best-effort so published rows carry descriptions when Oracle
+exposes them. ``get_description`` reads one posting's detail through a
+connection it keeps, and raises when the detail cannot be read.
 
 Pass the full base URL (and optionally a site number) as the slug.
 """
@@ -29,11 +31,17 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import threading
+import time
+import weakref
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import urlparse
 
+import httpx
+
 from ats_scrapers.exceptions import ScraperError
+from ats_scrapers.fetch import borrowed_transport, proxy_url_from_env
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._engagement import engagement_from_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -54,6 +62,10 @@ SITE_RE = re.compile(r"site_number=([^&]+)")
 SITE_PATH_RE = re.compile(r"/sites/([^/?#]+)")
 DEFAULT_SITE = "CX_1"
 DETAIL_CONCURRENCY = 8
+DETAIL_ATTEMPTS = 3
+# A detail read holds a thread of the caller while it waits.
+DETAIL_MAX_DELAY = 30.0
+_RETRYABLE_STATUSES = frozenset({408, 429}) | frozenset(range(500, 600))
 
 _TAG_RE = re.compile(r"<[^>]+>")
 
@@ -140,27 +152,107 @@ class OracleScraper(BaseScraper):
             proxy=proxy,
         )
         self.company_name = company_name
+        self._detail_http: httpx.Client | None = None
+        self._detail_finalizer: weakref.finalize[[], OracleScraper] | None = None
+        self._detail_lock = threading.Lock()
 
     def get_description(self, job: Job) -> str | None:
+        """Read the posting's detail: its text, and the fields only the
+        detail carries.
+
+        Returns ``None`` for a posting without text or no longer posted, and
+        raises :class:`ScraperError` when the detail cannot be read.
+        """
         if job.description:
             return job.description
-        copy = job.model_copy()
         base, _site = _normalize_oracle_target(self.company_slug)
-        if not base.startswith(("http://", "https://")):
+        source_id = _oracle_source_id(job)
+        if not source_id or not base.startswith(("http://", "https://")):
             return None
-        detail_url = (
-            f"{base}/hcmRestApi/resources/latest/"
-            "recruitingCEJobRequisitionDetails"
+        detail = self._read_detail(_detail_url(base), source_id)
+        copy = job.model_copy()
+        if detail is not None:
+            _apply_detail(copy, detail)
+        self._adopt_detail(job, copy)
+        return copy.description
+
+    def close(self) -> None:
+        """Release the connections ``get_description`` keeps open."""
+        with self._detail_lock:
+            finalizer, self._detail_finalizer = self._detail_finalizer, None
+            self._detail_http = None
+        if finalizer is not None:
+            finalizer()
+
+    def _read_detail(self, url: str, source_id: str) -> dict[str, Any] | None:
+        failure = ""
+        delay = 0.0
+        for attempt in range(1, DETAIL_ATTEMPTS + 1):
+            if attempt > 1:
+                time.sleep(delay)
+            delay = min(1.5 * 2 ** (attempt - 1), DETAIL_MAX_DELAY)
+            try:
+                response = self._detail_client().get(url, params=_detail_params(source_id))
+            except httpx.TransportError as exc:
+                failure = type(exc).__name__
+                continue
+            except httpx.HTTPError as exc:
+                # A body that cannot be decoded, a redirect loop: not transient.
+                raise ScraperError(
+                    f"Oracle ({url}) could not read the detail of {source_id}: "
+                    f"{type(exc).__name__}: {exc}"
+                ) from exc
+            if response.status_code in _RETRYABLE_STATUSES:
+                failure = str(response.status_code)
+                retry_after = response.headers.get("Retry-After", "")
+                if retry_after.isdigit():
+                    delay = min(float(retry_after), DETAIL_MAX_DELAY)
+                continue
+            if response.status_code != 200:
+                raise ScraperError(
+                    f"Oracle ({url}) returned {response.status_code} for the detail of {source_id}"
+                )
+            try:
+                return _detail_record(response.json())
+            except ValueError as exc:
+                raise ScraperError(
+                    f"Oracle ({url}) answered the detail of {source_id} with an unreadable body"
+                ) from exc
+        raise ScraperError(
+            f"Oracle ({url}) could not give the detail of {source_id} in "
+            f"{DETAIL_ATTEMPTS} attempts (last: {failure})"
         )
 
-        async def run() -> str | None:
-            async with self.make_fetcher() as fetch:
-                sem = asyncio.Semaphore(1)
-                await self._enrich_detail(fetch, sem, detail_url, copy)
-            self._adopt_detail(job, copy)
-            return copy.description
-
-        return self._run_sync(run())
+    def _detail_client(self) -> httpx.Client:
+        """The client ``get_description`` reads with, kept open between calls:
+        a new one per posting costs more CPU than the request itself."""
+        with self._detail_lock:
+            if self._detail_http is None:
+                if self.transport is not None:
+                    if not isinstance(self.transport, httpx.BaseTransport):
+                        raise TypeError(
+                            "get_description sends synchronous requests: the "
+                            "transport must also be an httpx.BaseTransport"
+                        )
+                    client = httpx.Client(
+                        timeout=self.timeout,
+                        follow_redirects=True,
+                        headers=type(self).default_headers,
+                        transport=borrowed_transport(self.transport),
+                    )
+                else:
+                    proxy = self.proxy if self.proxy is not None else proxy_url_from_env()
+                    client = httpx.Client(
+                        timeout=self.timeout,
+                        follow_redirects=True,
+                        headers=type(self).default_headers,
+                        proxy=proxy or None,
+                        # An explicit "" is a direct route: HTTPS_PROXY and friends must not apply.
+                        trust_env=proxy != "",
+                    )
+                self._detail_finalizer = weakref.finalize(self, client.close)
+                self._detail_http = client
+            return self._detail_http
 
     async def afetch(self) -> list[Job]:
         base, site = _normalize_oracle_target(self.company_slug)
@@ -182,10 +274,7 @@ class OracleScraper(BaseScraper):
 
             if self.include_descriptions and all_jobs:
                 sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
-                detail_url = (
-                    f"{base}/hcmRestApi/resources/latest/"
-                    "recruitingCEJobRequisitionDetails"
-                )
+                detail_url = _detail_url(base)
                 await asyncio.gather(*(
                     self._enrich_detail(fetch, sem, detail_url, j)
                     for j in all_jobs
@@ -258,40 +347,16 @@ class OracleScraper(BaseScraper):
         async with sem:
             try:
                 response = await fetch.request(
-                    "GET",
-                    detail_url,
-                    params={"finder": f"ById;Id={source_id}", "onlyData": "true"},
+                    "GET", detail_url, params=_detail_params(source_id)
                 )
             except ScraperError:
                 return
         try:
-            data = response.json()
+            detail = _detail_record(response.json())
         except ValueError:
             return
-        items = data.get("items") or []
-        if not items or not isinstance(items[0], dict):
-            return
-        detail = items[0]
-        contract = detail.get("ContractType")
-        if isinstance(contract, str) and contract.strip():
-            job.raw = {**(job.raw or {}), "ContractType": contract}
-            job.engagement_type = engagement_from_label(contract)
-
-        # Concatenate the three external sections — description /
-        # qualifications / responsibilities — into a single plain-text
-        # body, capped at 25k chars.
-        parts = _sections(
-            detail,
-            "ExternalDescriptionStr",
-            "ExternalResponsibilitiesStr",
-            "ExternalQualificationsStr",
-        )
-        if not parts and not job.description:
-            # A posting without text of its own still shows the employer's
-            # "about us" and "about the team" sections on its page.
-            parts = _sections(detail, "CorporateDescriptionStr", "OrganizationDescriptionStr")
-        if parts:
-            job.description = "\n\n".join(dict.fromkeys(parts))[:25_000]
+        if detail is not None:
+            _apply_detail(job, detail)
 
     async def _fetch_page(
         self,
@@ -416,6 +481,46 @@ class OracleScraper(BaseScraper):
             fetched_at=datetime.now(UTC),
             raw=raw or None,
         )
+
+
+def _detail_url(base: str) -> str:
+    return f"{base}/hcmRestApi/resources/latest/recruitingCEJobRequisitionDetails"
+
+
+def _detail_params(source_id: str) -> dict[str, str]:
+    return {"finder": f"ById;Id={source_id}", "onlyData": "true"}
+
+
+def _detail_record(data: Any) -> dict[str, Any] | None:
+    """The requisition in a detail answer; ``None`` when it holds none (the
+    posting is no longer posted). ``ValueError`` for any other shape, which
+    says nothing about the posting."""
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list) or (items and not isinstance(items[0], dict)):
+        raise ValueError("the detail answer holds no requisition list")
+    return items[0] if items else None
+
+
+def _apply_detail(job: Job, detail: dict[str, Any]) -> None:
+    contract = detail.get("ContractType")
+    if isinstance(contract, str) and contract.strip():
+        job.raw = {**(job.raw or {}), "ContractType": contract}
+        job.engagement_type = engagement_from_label(contract)
+
+    # Concatenate the three external sections (description, responsibilities,
+    # qualifications) into a single plain-text body, capped at 25k chars.
+    parts = _sections(
+        detail,
+        "ExternalDescriptionStr",
+        "ExternalResponsibilitiesStr",
+        "ExternalQualificationsStr",
+    )
+    if not parts and not job.description:
+        # A posting without text of its own still shows the employer's
+        # "about us" and "about the team" sections on its page.
+        parts = _sections(detail, "CorporateDescriptionStr", "OrganizationDescriptionStr")
+    if parts:
+        job.description = "\n\n".join(dict.fromkeys(parts))[:25_000]
 
 
 def _sections(detail: dict[str, Any], *keys: str) -> list[str]:
