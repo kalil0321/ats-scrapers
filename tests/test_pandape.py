@@ -555,6 +555,7 @@ def _paused(monkeypatch) -> list[float]:
         await sleep(0)
 
     monkeypatch.setattr(pandape.asyncio, "sleep", record)
+    monkeypatch.setattr(pandape.time, "sleep", pauses.append)
     return pauses
 
 
@@ -690,3 +691,55 @@ def test_a_first_page_that_lists_nothing_but_announces_more_is_an_error(httpx_mo
 
     with pytest.raises(ScraperError, match="page 1 lists nothing although more is announced"):
         PandapeScraper("acme", include_descriptions=False).fetch()
+
+
+def _vacancy(job_id: int = 7) -> Job:
+    return Job(
+        url=f"https://acme.pandape.infojobs.com.br/Detail/{job_id}", title="Vendedor",
+        company="Acme Brasil", ats_type=ATSType.PANDAPE, ats_id=str(job_id),
+    )
+
+
+def test_vacancies_described_on_their_own_share_one_open_client(httpx_mock, monkeypatch) -> None:
+    opened: list[object] = []
+    client = pandape.httpx.Client
+
+    def counting(*args, **kwargs):
+        opened.append(kwargs)
+        return client(*args, **kwargs)
+
+    monkeypatch.setattr(pandape.httpx, "Client", counting)
+    for job_id in (7, 8):
+        httpx_mock.add_response(
+            url=f"https://acme.pandape.infojobs.com.br/Detail/{job_id}", text=_posting(),
+        )
+    scraper = PandapeScraper("acme")
+
+    assert scraper.get_description(_vacancy(7)) == scraper.get_description(_vacancy(8))
+    assert len(opened) == 1
+
+
+def test_a_vacancy_page_failing_for_a_moment_is_asked_for_again(httpx_mock, monkeypatch) -> None:
+    pauses = _paused(monkeypatch)
+    detail = "https://acme.pandape.infojobs.com.br/Detail/7"
+    httpx_mock.add_response(url=detail, status_code=503)
+    httpx_mock.add_response(url=detail, text=_posting())
+
+    assert PandapeScraper("acme").get_description(_vacancy()) == "Atender clientes.\xa0\nOrganizar a loja."
+    assert pauses == [pandape.DETAIL_RETRY_DELAY]
+
+
+def test_a_vacancy_page_that_keeps_failing_fails_its_description(httpx_mock, monkeypatch) -> None:
+    _paused(monkeypatch)
+    detail = "https://acme.pandape.infojobs.com.br/Detail/7"
+    httpx_mock.add_response(url=detail, status_code=503, is_reusable=True)
+
+    with pytest.raises(ScraperError, match="returned 503"):
+        PandapeScraper("acme").get_description(_vacancy())
+    assert len(httpx_mock.get_requests(url=detail)) == pandape.DETAIL_ATTEMPTS
+
+
+def test_a_vacancy_page_that_is_gone_gives_no_description(httpx_mock) -> None:
+    httpx_mock.add_response(url="https://acme.pandape.infojobs.com.br/Detail/7", status_code=404)
+
+    assert PandapeScraper("acme").get_description(_vacancy()) is None

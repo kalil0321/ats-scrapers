@@ -17,7 +17,8 @@ hundred, and fails beyond that.
 
 The site refuses vacancy pages (403) for a minute or two to an address that
 reads them fast, then serves them again: a refused vacancy page is asked for
-again after a pause.
+again after a pause. A vacancy described on its own (``get_description``) is
+read through a client the scraper keeps open between such reads.
 """
 
 from __future__ import annotations
@@ -26,8 +27,12 @@ import asyncio
 import logging
 import math
 import re
+import threading
+import time
 from datetime import UTC, date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, ClassVar
+
+import httpx
 
 from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import (
@@ -60,6 +65,9 @@ MAX_PAGES = 2_000
 MAX_LIST_ATTEMPTS = 2
 # Seconds a vacancy read waits after each 403 in a row before it asks again.
 REFUSAL_PAUSES = (30.0, 60.0, 120.0, 300.0)
+# A vacancy read on its own: tries for a moment's failure, and the first pause.
+DETAIL_ATTEMPTS = 3
+DETAIL_RETRY_DELAY = 1.5
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +75,7 @@ logger = logging.getLogger(__name__)
 _SITE_TIME = timezone(timedelta(hours=-3))
 _MISSING = frozenset({404})
 _REFUSED = 403
+_PASSING = frozenset({408, 429}) | frozenset(range(500, 600))
 _JOB_PATH = re.compile(r"^/Detail/(\d+)$")
 _PLACE = re.compile(r"^(?P<city>.+?)\s+-\s+(?P<region>[A-Z]{2})$")
 _LISTED_DATE = re.compile(r"^(\d{1,2})\s+([a-zç]{3})\.?$", re.IGNORECASE)
@@ -134,6 +143,8 @@ class PandapeScraper(BaseScraper):
             raise ScraperError("Pandapé requires a company's own career page")
         self._company = self.company_slug
         self._listed: dict[str, tuple[int, int]] = {}
+        self._client: httpx.Client | None = None
+        self._client_lock = threading.Lock()
 
     async def afetch(self) -> list[Job]:
         for attempt in range(1, MAX_LIST_ATTEMPTS + 1):
@@ -200,9 +211,57 @@ class PandapeScraper(BaseScraper):
         )
 
     def get_description(self, job: Job) -> str | None:
-        if not job.description:
+        if job.description:
+            return job.description
+        if self.transport is not None:
+            # The caller's transport carries the requests: the async reader.
             self._run_sync(self._describe([job]))
+            return job.description
+        response = self._vacancy_page(str(job.url))
+        if response.status_code == 200:
+            self._read_vacancy(job, response.text)
         return job.description
+
+    def _vacancy_page(self, url: str) -> httpx.Response:
+        """A vacancy page, refusals waited out as in :meth:`_detail`."""
+        for pause in (*REFUSAL_PAUSES, None):
+            response = self._get(url)
+            if response.status_code != _REFUSED:
+                break
+            if pause is None:
+                raise self._still_refused(url)
+            logger.warning(
+                "Pandapé (%s): %s returned 403; reading it again in %.0fs",
+                self.company_slug, url, pause,
+            )
+            time.sleep(pause)
+        if response.status_code != 200 and response.status_code not in _MISSING:
+            raise ScraperError(f"Pandapé ({self.company_slug}): {url} returned {response.status_code}")
+        return response
+
+    def _get(self, url: str) -> httpx.Response:
+        with self._client_lock:
+            if self._client is None:
+                self._client = httpx.Client(
+                    timeout=self.timeout,
+                    proxy=self.proxy,
+                    headers=type(self).default_headers,
+                    follow_redirects=True,
+                )
+            client = self._client
+        for attempt in range(1, DETAIL_ATTEMPTS + 1):
+            try:
+                response = client.get(url)
+            except httpx.HTTPError as error:
+                if attempt == DETAIL_ATTEMPTS:
+                    raise ScraperError(
+                        f"Pandapé ({self.company_slug}): {url} failed after {attempt} attempts: {error}"
+                    ) from error
+            else:
+                if response.status_code not in _PASSING or attempt == DETAIL_ATTEMPTS:
+                    return response
+            time.sleep(DETAIL_RETRY_DELAY * 2 ** (attempt - 1))
+        raise AssertionError("unreachable")
 
     def _parse_list(self, page_html: str) -> _Page:
         tree = parse_html(page_html)
@@ -324,21 +383,26 @@ class PandapeScraper(BaseScraper):
             if response.status_code != _REFUSED:
                 break
             if pause is None:
-                raise ScraperError(
-                    f"Pandapé ({self.company_slug}): {job.url} returned 403 "
-                    f"after pausing {sum(REFUSAL_PAUSES):.0f}s for the refusal to lift"
-                )
+                raise self._still_refused(str(job.url))
             logger.warning(
                 "Pandapé (%s): %s returned 403; reading it again in %.0fs",
                 self.company_slug, job.url, pause,
             )
             await asyncio.sleep(pause)
-        if response.status_code != 200:
-            return
-        posting = job_posting(response.text)
+        if response.status_code == 200:
+            self._read_vacancy(job, response.text)
+
+    def _still_refused(self, url: str) -> ScraperError:
+        return ScraperError(
+            f"Pandapé ({self.company_slug}): {url} returned 403 "
+            f"after pausing {sum(REFUSAL_PAUSES):.0f}s for the refusal to lift"
+        )
+
+    def _read_vacancy(self, job: Job, page: str) -> None:
+        posting = job_posting(page)
         if not posting:
             if job.ats_id:
-                job.description = _printed_text(response.text, job.ats_id)
+                job.description = _printed_text(page, job.ats_id)
             return
         job.description = body_text(posting.get("description"))[:25_000] or None
         organization = _organization(posting)
