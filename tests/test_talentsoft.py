@@ -759,6 +759,45 @@ def test_an_offer_page_laid_out_by_the_customer_still_gives_its_text(httpx_mock)
     assert job.salary_summary is None
 
 
+def test_offer_pages_are_read_without_the_session_cookie(httpx_mock) -> None:
+    """The site serves one request at a time per session."""
+    items = [_item(number) for number in range(1, 13)]
+
+    def list_reply(request: httpx.Request) -> httpx.Response:
+        page = int(request.url.params["page"])
+        chunk = items[(page - 1) * PAGE_SIZE : page * PAGE_SIZE]
+        return httpx.Response(
+            200,
+            headers={"Set-Cookie": "ASP.NET_SessionId=list; Path=/"},
+            text=_list_page(chunk, total=len(items), page=page, last=2),
+        )
+
+    httpx_mock.add_callback(list_reply, url=LIST_RE, is_reusable=True)
+    for number in range(1, 13):
+        httpx_mock.add_response(
+            url=f"{BASE}{_path(number)}",
+            headers={"Set-Cookie": "ASP.NET_SessionId=offer; Path=/"},
+            text=_offer_page("<p>Achète.</p>"),
+            is_reusable=True,
+        )
+    scraper = _scraper(include_descriptions=True)
+
+    jobs = scraper.fetch()
+    jobs[0].description = None
+    scraper.get_description(jobs[0])
+
+    requests = httpx_mock.get_requests()
+    offers = [r for r in requests if not r.url.path.endswith("liste-toutes-offres.aspx")]
+    assert [job.description for job in jobs] == ["Achète."] * 12
+    assert len(offers) == 13
+    assert all("cookie" not in request.headers for request in offers)
+    # The list keeps its own session from one page to the next.
+    assert [r.headers.get("cookie") for r in requests if r not in offers] == [
+        None,
+        "ASP.NET_SessionId=list",
+    ]
+
+
 def test_an_offer_page_that_fails_keeps_the_offer(httpx_mock) -> None:
     _serve(httpx_mock, [_item(1), _item(2, "Comptable")])
     httpx_mock.add_response(url=f"{BASE}{_path(1)}", status_code=500, is_reusable=True)

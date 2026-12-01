@@ -59,6 +59,10 @@ defines keep their element ids, and three are read by id: the contract
 ``fldlocation_location_geographicalareacollection``) and the pay
 (``fldjobdescription_salaryrange``).
 
+The site answers one request at a time per session: offer pages read at
+once on the session the list opened wait for each other. They are read
+without cookies, each on its own session.
+
 ``company_slug`` is the site label (``edf-recrute``) or any URL of the
 site. ``ats_id`` is ``{site}:{offer number}``.
 """
@@ -70,6 +74,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from http.cookiejar import DefaultCookiePolicy
 from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import urlparse
 
@@ -157,7 +162,8 @@ class TalentsoftScraper(BaseScraper):
     async def afetch(self) -> list[Job]:
         async with self.make_fetcher() as fetch:
             jobs = await self._walk(fetch)
-            if self.include_descriptions and jobs:
+        if self.include_descriptions and jobs:
+            async with self._offer_fetcher() as fetch:
                 sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
                 await asyncio.gather(
                     *(self._enrich(fetch, sem, job) for job in jobs)
@@ -169,11 +175,18 @@ class TalentsoftScraper(BaseScraper):
             return job.description
 
         async def run() -> str | None:
-            async with self.make_fetcher() as fetch:
+            async with self._offer_fetcher() as fetch:
                 await self._enrich(fetch, asyncio.Semaphore(1), job)
             return job.description
 
         return self._run_sync(run())
+
+    def _offer_fetcher(self) -> Fetcher:
+        """A fetcher that keeps no cookie, so no session holds its requests
+        back."""
+        fetch = self.make_fetcher()
+        fetch.cookies.jar.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+        return fetch
 
     async def _walk(self, fetch: Fetcher) -> list[Job]:
         try:
