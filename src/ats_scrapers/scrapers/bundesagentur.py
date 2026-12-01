@@ -714,11 +714,13 @@ class BundesagenturScraper(BaseScraper):
         if not job.ats_id:
             return
         if self._pacers is not None:
-            # Paced and routed like ``get_description``.
-            try:
-                paced = await asyncio.to_thread(self._read_detail, job.ats_id)
-            except ScraperError:
-                return
+            # Paced and routed like ``get_description``, and bounded like
+            # the listing's requests.
+            async with sem:
+                try:
+                    paced = await asyncio.to_thread(self._read_detail, job.ats_id)
+                except ScraperError:
+                    return
             if paced is not None:
                 _apply_detail(job, paced)
             return
