@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
+from ats_scrapers.exceptions import CompanyNotFoundError, PostingClosedError, ScraperError
 from ats_scrapers.models import ATSType
 from ats_scrapers.scrapers import ScraperRegistry, ZohoRecruitScraper
 from ats_scrapers.scrapers.zoho_recruit import LIST_CAP
@@ -130,6 +130,93 @@ def test_a_job_closed_since_the_list_was_read_is_dropped(httpx_mock, response: d
     assert ZohoRecruitScraper(PORTAL).fetch() == []
 
 
+def _sorry_page(heading: str, notice: str) -> str:
+    """The page Zoho shows in place of a job, as served on 1 Dec 2026."""
+    return (
+        '<html><head><title>Acme</title><style>.sorry-block { padding: 40px; }</style></head>'
+        f'<body><div class="sorry-block"><h2>{heading}</h2>\n<h4>{notice}</h4>\n'
+        "<p>For more details, please contact the website administrator.</p>\n"
+        "<p style=\"padding-top: 20px;\"><a class=\"primarybtn\" href='https://acme.example'>Go home</a>"
+        "</div></body></html>"
+    )
+
+
+CLOSED_NOTICES = [
+    ("Sorry,", "This job posting is no longer available."),
+    ("Excusez-nous !,", "Cette offre d\u2019emploi n\u2019est plus disponible."),
+    ("Lo sentimos.,", "Este anuncio de empleo ya no est\u00e1 disponible."),
+    ("Sinto muito,", "A postagem desta vaga n\u00e3o est\u00e1 mais dispon\u00edvel."),
+    ("Lamento,", "Esta vaga de emprego j\u00e1 n\u00e3o est\u00e1 dispon\u00edvel."),
+    ("Verzeihung,", "Dieses Jobangebot ist nicht mehr verf\u00fcgbar."),
+]
+
+
+@pytest.mark.parametrize(("heading", "notice"), CLOSED_NOTICES)
+def test_a_job_whose_page_says_it_is_no_longer_available_is_dropped(
+    httpx_mock, heading: str, notice: str,
+) -> None:
+    httpx_mock.add_response(
+        url=PORTAL, text=_portal_page([_job(Job_Description=None), _job("9002")])
+    )
+    httpx_mock.add_response(url=f"{PORTAL}/9001", text=_sorry_page(heading, notice))
+
+    assert [job.ats_id for job in ZohoRecruitScraper(PORTAL).fetch()] == ["9002"]
+
+
+@pytest.mark.parametrize(("heading", "notice"), CLOSED_NOTICES[:1])
+def test_get_description_raises_for_a_job_no_longer_available(
+    httpx_mock, heading: str, notice: str,
+) -> None:
+    httpx_mock.add_response(url=PORTAL, text=_portal_page([_job(Job_Description=None)]))
+    httpx_mock.add_response(url=f"{PORTAL}/9001", text=_sorry_page(heading, notice))
+    scraper = ZohoRecruitScraper(PORTAL, include_descriptions=False)
+    [job] = scraper.fetch()
+
+    with pytest.raises(PostingClosedError):
+        scraper.get_description(job)
+
+
+def test_the_notice_is_read_from_the_block_whatever_its_markup(httpx_mock) -> None:
+    page = (
+        "<html><body><DIV id='notice' class='box sorry-block wide'>"
+        "<h2>Sorry,</h2>\n<H4 class=\"msg\"> This job posting is <b>no longer</b>\n available. </H4>"
+        "</DIV></body></html>"
+    )
+    httpx_mock.add_response(url=PORTAL, text=_portal_page([_job(Job_Description=None)]))
+    httpx_mock.add_response(url=f"{PORTAL}/9001", text=page)
+
+    assert ZohoRecruitScraper(PORTAL).fetch() == []
+
+
+def test_the_closed_error_is_exported() -> None:
+    import ats_scrapers
+
+    assert ats_scrapers.PostingClosedError is PostingClosedError
+    assert "PostingClosedError" in ats_scrapers.__all__
+
+
+def test_another_notice_keeps_the_job(httpx_mock, caplog) -> None:
+    httpx_mock.add_response(url=PORTAL, text=_portal_page([_job(Job_Description=None)]))
+    httpx_mock.add_response(
+        url=f"{PORTAL}/9001", text=_sorry_page("Sorry,", "This page is temporarily unavailable.")
+    )
+
+    [job] = ZohoRecruitScraper(PORTAL).fetch()
+
+    assert job.description is None
+    assert "temporarily unavailable" in caplog.text
+
+
+def test_a_live_job_page_that_mentions_the_notice_is_kept(httpx_mock) -> None:
+    text = "<p>If this job posting is no longer available, apply to the next one.</p>"
+    httpx_mock.add_response(url=PORTAL, text=_portal_page([_job(Job_Description=None)]))
+    httpx_mock.add_response(url=f"{PORTAL}/9001", text=_job_page(_job(Job_Description=text)))
+
+    [job] = ZohoRecruitScraper(PORTAL).fetch()
+
+    assert "no longer available" in (job.description or "")
+
+
 def test_descriptions_can_be_left_out(httpx_mock) -> None:
     httpx_mock.add_response(
         url=PORTAL, text=_portal_page([_job(Job_Description=None)])
@@ -152,6 +239,34 @@ def test_get_description_reads_the_job_page(httpx_mock) -> None:
     [job] = scraper.fetch()
 
     assert scraper.get_description(job) == "Text"
+
+
+def test_the_list_text_is_kept_without_job_pages(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url=PORTAL,
+        text=_portal_page([_job(), _job("9002", Job_Description=None)]),
+    )
+
+    jobs = ZohoRecruitScraper(PORTAL, include_descriptions=False).fetch()
+
+    assert [job.description for job in jobs] == ["Run the site.", None]
+    assert len(httpx_mock.get_requests()) == 1
+
+
+def test_get_description_also_reads_the_opening_date(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url=PORTAL,
+        text=_portal_page([_job(Job_Description=None, Date_Opened=None)]),
+    )
+    httpx_mock.add_response(
+        url=f"{PORTAL}/9001",
+        text=_job_page(_job(Job_Description="<p>Text</p>", Date_Opened="2026-11-12")),
+    )
+    scraper = ZohoRecruitScraper(PORTAL, include_descriptions=False)
+    [job] = scraper.fetch()
+
+    assert scraper.get_description(job) == "Text"
+    assert job.posted_at == datetime(2026, 11, 12, tzinfo=UTC)
 
 
 @pytest.mark.parametrize(
