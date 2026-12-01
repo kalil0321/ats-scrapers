@@ -47,6 +47,11 @@ Three quirks to handle:
     newest 2 000 are read first, which also picks up recent postings
     without a date.
 
+``proxies`` spreads the search and the detail requests over several routes,
+each with its own pacing and pauses: a block on one address holds only that
+address. A route refused at its first search request leaves the search while
+another route is still open.
+
 Single-source scraper: ``company_slug`` is informational and ignored.
 """
 
@@ -54,6 +59,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import logging
 import re
 import threading
@@ -72,7 +78,7 @@ from ats_scrapers.scrapers._posting_detail import body_text, fill_missing, job_p
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine
+    from collections.abc import Callable, Coroutine, Sequence
     from typing import Any
 
     from ats_scrapers.models import EngagementType
@@ -117,6 +123,10 @@ MAX_DATE_WINDOWS = 1_000
 BLOCK_PAUSES = (30.0, 60.0, 120.0, 300.0, 300.0)
 # Search requests per second after the first block, the second, and any later.
 PACED_RATES = (2.0, 1.0, 0.5)
+# Requests per second each route starts at when they are spread over several:
+# an address held to it read the search and every detail of a night's run
+# without a block.
+SPREAD_RATE = 1.0
 
 
 class _BlockedError(Exception):
@@ -133,9 +143,11 @@ class _Throttle:
     threads may share one: callers read descriptions from threads.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, interval: float = 0.0) -> None:
         self.answered = False
-        self.interval = 0.0
+        # Refused with no request answered since: the route goes last.
+        self.refused_outright = False
+        self.interval = interval
         # A detail block outlasted every pause: no more detail requests.
         self.closed = False
         self._lock = threading.Lock()
@@ -164,11 +176,17 @@ class _Throttle:
     def passed(self, sent_at: float) -> None:
         with self._lock:
             self.answered = True
+            self.refused_outright = False
             if sent_at >= self._paused_at:
                 self._refusals = 0
 
     def paused_since(self, sent_at: float) -> bool:
         return sent_at < self._paused_at
+
+    def ready_at(self) -> float:
+        """When the next request over this route may start."""
+        with self._lock:
+            return max(self._resume_at, self._next_start)
 
     @property
     def spent(self) -> bool:
@@ -192,7 +210,8 @@ class _Throttle:
     def _pause(self) -> float:
         if not self._refusals:
             self._blocks += 1
-            self.interval = 1 / PACED_RATES[min(self._blocks, len(PACED_RATES)) - 1]
+            paced = 1 / PACED_RATES[min(self._blocks, len(PACED_RATES)) - 1]
+            self.interval = max(self.interval, paced)
         seconds = BLOCK_PAUSES[self._refusals]
         self._refusals += 1
         self._paused_at = time.monotonic()
@@ -200,16 +219,20 @@ class _Throttle:
         return seconds
 
 
-class _Search:
-    """The client, concurrency and throttle shared by the search requests of one fetch."""
+class _Lane:
+    """One route of a fetch's search: its client, throttle and requests."""
 
-    def __init__(self, fetcher: Fetcher, *, via_proxy: bool, throttle: _Throttle) -> None:
+    def __init__(self, fetcher: Fetcher, throttle: _Throttle, index: int) -> None:
         self.fetcher = fetcher
-        self.via_proxy = via_proxy
         self.throttle = throttle
-        # Whether this fetch's search has been answered: the throttle outlives it.
+        self.index = index
+        # Whether this fetch's search has been answered over this route: the
+        # throttle outlives the fetch.
         self.answered = False
+        self.dropped = False
         self.reopen = False
+        # Requests sent or waiting to be sent over this route.
+        self.load = 0
         self._sem = asyncio.Semaphore(MAX_CONCURRENCY)
         self._reopening = asyncio.Lock()
         self._in_flight = 0
@@ -218,30 +241,81 @@ class _Search:
 
     async def send(self, query: dict[str, Any]) -> tuple[float, FetchResponse]:
         """Send one search request in its turn; return its start time and response."""
-        async with self._sem:
-            async with self._reopening:
-                if self.reopen:
-                    # Closing the client cuts requests still in flight, and the
-                    # Fetcher would resend those at once, inside the pause.
-                    await self._idle.wait()
-                    await self.fetcher.aclose()
-                    self.reopen = False
-            sent_at = await self.throttle.wait()
-            self._in_flight += 1
-            self._idle.clear()
-            try:
-                response = await self.fetcher.request(
-                    "GET",
-                    API_URL,
-                    params=query,
-                    headers={"Accept": "application/json"},
-                    handled={403, 422},
-                )
-            finally:
-                self._in_flight -= 1
-                if not self._in_flight:
-                    self._idle.set()
+        self.load += 1
+        try:
+            async with self._sem:
+                async with self._reopening:
+                    if self.reopen:
+                        # Closing the client cuts requests still in flight, and the
+                        # Fetcher would resend those at once, inside the pause.
+                        await self._idle.wait()
+                        await self.fetcher.aclose()
+                        self.reopen = False
+                sent_at = await self.throttle.wait()
+                self._in_flight += 1
+                self._idle.clear()
+                try:
+                    response = await self.fetcher.request(
+                        "GET",
+                        API_URL,
+                        params=query,
+                        headers={"Accept": "application/json"},
+                        handled={403, 422},
+                    )
+                finally:
+                    self._in_flight -= 1
+                    if not self._in_flight:
+                        self._idle.set()
+        finally:
+            self.load -= 1
         return sent_at, response
+
+
+class _Search:
+    """The routes the search requests of one fetch are spread over."""
+
+    def __init__(self, lanes: list[_Lane], *, via_proxy: bool) -> None:
+        self.lanes = lanes
+        self.via_proxy = via_proxy
+        # Whether this fetch's search has been answered over any route.
+        self.answered = False
+        # The route that answered each query's first page reads its other
+        # pages: two routes can list the same search in different orders,
+        # so pages from both would skip some postings and repeat others.
+        self.pinned: dict[tuple[tuple[str, str], ...], _Lane] = {}
+        self._turns = itertools.count()
+
+    @property
+    def spread(self) -> bool:
+        return len(self.lanes) > 1
+
+    def open_lanes(self) -> list[_Lane]:
+        return [lane for lane in self.lanes if not lane.dropped]
+
+    def drop(self, lane: _Lane, reason: str) -> None:
+        if not lane.dropped:
+            lane.dropped = True
+            log.warning(
+                "jobs.ch: route %d of %d leaves the search: %s",
+                lane.index + 1, len(self.lanes), reason,
+            )
+
+    async def send(
+        self, query: dict[str, Any], *, prefer: _Lane | None = None,
+    ) -> tuple[_Lane, float, FetchResponse]:
+        """Send one search request over ``prefer`` while it is open, else
+        over the open route that can send it first."""
+        lane = prefer
+        if lane is None or lane.dropped:
+            lanes = self.open_lanes()
+            shift = next(self._turns) % len(lanes)
+            now = time.monotonic()
+            lane = min(
+                lanes[shift:] + lanes[:shift],
+                key=lambda lane: (max(lane.throttle.ready_at(), now), lane.load),
+            )
+        sent_at, response = await lane.send(query)
+        return lane, sent_at, response
 
 
 async def _gather(coros: list[Coroutine[Any, Any, None]]) -> None:
@@ -279,6 +353,7 @@ class JobsChScraper(BaseScraper):
         proxy: str | None = None,
         max_pages: int = DEFAULT_MAX_PAGES,
         query_seeds: tuple[str, ...] | None = None,
+        proxies: Sequence[str | None] | None = None,
     ) -> None:
         super().__init__(
             company_slug,
@@ -294,12 +369,18 @@ class JobsChScraper(BaseScraper):
         self._detail_route: str | None = self.proxy
         self._throttles: dict[str | None, _Throttle] = {}
         self._throttles_lock = threading.Lock()
+        # Routes the requests are spread over; ``""`` is a direct connection,
+        # never the environment's proxy.
+        self.routes: list[str | None] | None = (
+            list(dict.fromkeys(route or "" for route in proxies)) if proxies else None
+        )
+        self._detail_turns = itertools.count()
 
     def _throttle(self, route: str | None) -> _Throttle:
         """The throttle every request over ``route`` shares, search and detail."""
         with self._throttles_lock:
             if route not in self._throttles:
-                self._throttles[route] = _Throttle()
+                self._throttles[route] = _Throttle(1 / SPREAD_RATE if self.routes else 0.0)
             return self._throttles[route]
 
     def get_description(self, job: Job) -> str | None:
@@ -313,11 +394,13 @@ class JobsChScraper(BaseScraper):
         with self._throttles_lock:
             for throttle in self._throttles.values():
                 throttle.closed = False
+        if self.routes:
+            return await self._fetch_all(self.routes, via_proxy=True)
         # Probe IP routing on the empty query: if the datacenter IP is
         # 403-blocked, the same probe-then-proxy escalation runs once,
         # and every subsequent seed reuses the resulting proxy_url.
         try:
-            return await self._fetch_all(proxy_url=None)
+            return await self._fetch_all([self.proxy], via_proxy=False)
         except _BlockedError:
             pass
 
@@ -333,15 +416,16 @@ class JobsChScraper(BaseScraper):
             "jobs.ch: direct request 403'd — retrying via PROXY "
             "residential fallback."
         )
-        return await self._fetch_all(proxy_url=proxy_url)
+        return await self._fetch_all([proxy_url], via_proxy=True)
 
-    async def _fetch_all(self, *, proxy_url: str | None) -> list[Job]:
+    async def _fetch_all(self, routes: list[str | None], *, via_proxy: bool) -> list[Job]:
         """Read the unfiltered search, then every publication-date window,
         then each keyword seed, deduping by ``job_id``.
 
         Without the proxy, a 403 on the first request, or a block that
         outlasts every pause, escalates to the caller (proxy fallback).
         Through the proxy, a block that outlasts every pause fails the fetch.
+        Over several routes, it fails once no route is left.
         """
         seen: set[str] = set()
         all_jobs: list[Job] = []
@@ -354,23 +438,25 @@ class JobsChScraper(BaseScraper):
                 seen.add(job.ats_id)
                 all_jobs.append(job)
 
-        fetcher = self.make_fetcher(proxy=proxy_url)
-        # ``proxy_url=None`` means the direct-IP probe — it must NOT
-        # fall back to the env proxy (the Fetcher's default when proxy
-        # is None), because the residential proxy is reserved for the
-        # explicit 403 escalation path in :meth:`afetch`.
-        fetcher.proxy = proxy_url if proxy_url is not None else self.proxy
-
-        async with fetcher:
-            search = _Search(
-                fetcher, via_proxy=proxy_url is not None, throttle=self._throttle(fetcher.proxy),
-            )
+        async with contextlib.AsyncExitStack() as stack:
+            lanes: list[_Lane] = []
+            for index, route in enumerate(routes):
+                fetcher = self.make_fetcher(proxy=route)
+                # A ``None`` route is the direct-IP probe: it must not fall back
+                # to the env proxy (the Fetcher's default), which is kept for
+                # the explicit 403 escalation in :meth:`afetch`.
+                fetcher.proxy = route
+                await stack.enter_async_context(fetcher)
+                lanes.append(_Lane(fetcher, self._throttle(route), index))
+            search = _Search(lanes, via_proxy=via_proxy)
             first = await self._fetch_page(search, start=0)
             total = int(first.get("total_hits") or 0)
-            await self._drain(search, {}, first, absorb)
-            log.info("jobs.ch: unfiltered search → %d of %d rows", len(all_jobs), total)
 
-            if total > MAX_USABLE_OFFSET:
+            async def unfiltered() -> None:
+                await self._drain(search, {}, first, absorb)
+                log.info("jobs.ch: unfiltered search → %d of %d rows", len(all_jobs), total)
+
+            async def dated() -> None:
                 latest = datetime.now(UTC).replace(tzinfo=None) + timedelta(days=2)
                 await self._check_date_filter(search, latest)
                 self._windows = 0
@@ -381,13 +467,22 @@ class JobsChScraper(BaseScraper):
                     "jobs.ch: date windows → %d unique rows of %d", len(all_jobs), total,
                 )
 
+            if total <= MAX_USABLE_OFFSET:
+                await unfiltered()
+            elif search.spread:
+                # Each search keeps to one route: the others read the windows.
+                await _gather([unfiltered(), dated()])
+            else:
+                await unfiltered()
+                await dated()
+
             for seed in self.query_seeds:
                 params = {"query": seed}
                 first = await self._fetch_page(search, start=0, params=params)
                 await self._drain(search, params, first, absorb)
                 log.info("jobs.ch: query=%s → total %d unique rows", seed, len(all_jobs))
 
-        self._detail_route = proxy_url if proxy_url is not None else self.proxy
+        self._detail_route = routes[0]
         if self.include_descriptions and all_jobs:
             await self._enrich_descriptions(all_jobs)
         return all_jobs
@@ -470,23 +565,25 @@ class JobsChScraper(BaseScraper):
         Refused on every route, by one that answered before, the job waits for
         that route's block to lift and is asked again.
         """
-        routes = list(dict.fromkeys([self._detail_route, self.proxy, proxy_url_from_env()]))
+        routes = self.routes or list(
+            dict.fromkeys([self._detail_route, self.proxy, proxy_url_from_env()])
+        )
         clients: dict[str | None, httpx.AsyncClient] = {}
 
         async with contextlib.AsyncExitStack() as stack:
             def client(route: str | None) -> httpx.AsyncClient:
                 if route not in clients:
                     clients[route] = httpx.AsyncClient(
-                        timeout=self.timeout, follow_redirects=True, proxy=route,
+                        timeout=self.timeout, follow_redirects=True,
+                        proxy=route or None, trust_env=route != "",
                     )
                     stack.push_async_callback(clients[route].aclose)
                 return clients[route]
 
             async def enrich(job: Job) -> None:
                 while True:
-                    first = self._detail_route
                     blocked: tuple[_Throttle, float] | None = None
-                    for route in [first, *(r for r in routes if r != first)]:
+                    for route in self._detail_order(routes):
                         throttle = self._throttle(route)
                         if throttle.closed:
                             continue
@@ -497,6 +594,8 @@ class JobsChScraper(BaseScraper):
                             throttle.passed(sent_at)
                             self._detail_route = route
                             return
+                        if outcome == "refused" and not throttle.answered:
+                            throttle.refused_outright = True
                         if outcome == "refused" and throttle.answered and blocked is None:
                             blocked = (throttle, sent_at)
                     if blocked is None:
@@ -517,6 +616,26 @@ class JobsChScraper(BaseScraper):
                         )
 
             await fill_missing(jobs, enrich, DETAIL_CONCURRENCY)
+
+    def _detail_order(self, routes: list[str | None]) -> list[str | None]:
+        """The routes in the order a posting tries them.
+
+        One route: the one that last answered goes first. Spread over
+        ``proxies``: the one that can send first leads, and the routes refused
+        outright go last.
+        """
+        if not self.routes:
+            first = self._detail_route
+            return [first, *(r for r in routes if r != first)]
+        shift = next(self._detail_turns) % len(routes)
+        now = time.monotonic()
+        return sorted(
+            routes[shift:] + routes[:shift],
+            key=lambda route: (
+                self._throttle(route).refused_outright,
+                max(self._throttle(route).ready_at(), now),
+            ),
+        )
 
     async def _enrich_description(
         self, client: httpx.AsyncClient, throttle: _Throttle, job: Job,
@@ -569,16 +688,26 @@ class JobsChScraper(BaseScraper):
         params: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         query: dict[str, Any] = {"start": start, "rows": PER_PAGE, **(params or {})}
-        throttle = search.throttle
+        pin = tuple(sorted((params or {}).items()))
         # The shared Fetcher owns retries/backoff for 429/5xx and
         # network errors. 403 (address blocked) and 422 (past the
         # deep-pagination cap) are provider quirks handled here.
         while True:
-            sent_at, response = await search.send(query)
+            lane, sent_at, response = await search.send(
+                query, prefer=search.pinned.get(pin) if start else None,
+            )
+            throttle = lane.throttle
             if response.status_code != 403:
                 throttle.passed(sent_at)
-                search.answered = True
+                lane.answered = search.answered = True
+                if not start:
+                    search.pinned[pin] = lane
                 break
+            if search.spread and not lane.answered and len(search.open_lanes()) > 1:
+                # Refused outright: the other routes read on.
+                throttle.refused_outright = True
+                search.drop(lane, f"403 at its first search request (start={start})")
+                continue
             if not search.via_proxy and not search.answered:
                 # The address is refused outright (datacenter IPs).
                 raise _BlockedError(f"jobs.ch returned 403 at start={start}")
@@ -589,16 +718,20 @@ class JobsChScraper(BaseScraper):
                     f"jobs.ch returned 403 at start={start} {params or {}} "
                     f"after pausing {sum(BLOCK_PAUSES):.0f}s for the block to lift"
                 )
+                if len(search.open_lanes()) > 1:
+                    search.drop(lane, message)
+                    continue
                 if search.via_proxy:
                     raise ScraperError(message)
                 raise _BlockedError(message)
             pause = throttle.pause()
             log.warning(
-                "jobs.ch: 403 at start=%d %s; pausing every search request for %.0fs",
-                start, params or {}, pause,
+                "jobs.ch: 403 at start=%d %s on route %d of %d; pausing its search "
+                "requests for %.0fs",
+                start, params or {}, lane.index + 1, len(search.lanes), pause,
             )
             # A rotating proxy hands new connections a new exit address.
-            search.reopen = True
+            lane.reopen = True
         if response.status_code == 422:
             if start == 0:
                 # The first page of a search is never past the cap: the

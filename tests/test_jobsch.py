@@ -301,6 +301,7 @@ def _no_block_pauses(monkeypatch) -> None:
 
     monkeypatch.setattr(jobsch, "BLOCK_PAUSES", (0.0,) * 5)
     monkeypatch.setattr(jobsch, "PACED_RATES", (1e6,))
+    monkeypatch.setattr(jobsch, "SPREAD_RATE", 1e6)
     monkeypatch.delenv("ATS_SCRAPERS_PROXY", raising=False)
     monkeypatch.delenv("PROXY", raising=False)
 
@@ -904,3 +905,212 @@ def test_a_later_fetch_refused_directly_falls_back_to_the_proxy_at_once(
     assert len(scraper.fetch()) == 1
     routes = [r.headers["X-Route"] for r in httpx_mock.get_requests(url=_API_RE)]
     assert routes == ["direct", "direct", "proxy"]
+
+
+# --- routes spread over proxies ---------------------------------------------
+
+_SPREAD = ("http://a.example:1", "http://b.example:1", "http://c.example:1")
+
+
+@pytest.fixture
+def _tagged_routes(monkeypatch) -> None:
+    """Tag each search and detail request with the route it takes."""
+    from ats_scrapers.scrapers import jobsch
+
+    make_fetcher = JobsChScraper.make_fetcher
+
+    def tagged(self, **overrides: Any):
+        headers = {**JobsChScraper.default_headers, "X-Route": overrides.get("proxy") or "direct"}
+        return make_fetcher(self, headers=headers, **overrides)
+
+    class Tagged(httpx.AsyncClient):
+        def __init__(self, *, proxy: str | None = None, **kwargs: Any) -> None:
+            super().__init__(proxy=proxy, **kwargs)
+            self.headers["X-Route"] = proxy or "direct"
+
+    monkeypatch.setattr(JobsChScraper, "make_fetcher", tagged)
+    monkeypatch.setattr(jobsch, "httpx", SimpleNamespace(**{**vars(httpx), "AsyncClient": Tagged}))
+
+
+def _search_routes(httpx_mock) -> list[str]:
+    return [r.headers["X-Route"] for r in httpx_mock.get_requests(url=_API_RE)]
+
+
+def _by_route(serve, refuse):
+    """Answer 403 when ``refuse(route, count)`` holds, ``count`` being the
+    requests that route was sent before, else ``serve``."""
+    asked: dict[str, int] = {}
+    lock = threading.Lock()
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        route = request.headers["X-Route"]
+        with lock:
+            count = asked.get(route, 0)
+            asked[route] = count + 1
+        if refuse(route, count):
+            return httpx.Response(403, text="<html>blocked</html>")
+        return serve(request)
+
+    return respond
+
+
+def test_search_is_spread_over_every_route(httpx_mock, _tagged_routes) -> None:
+    httpx_mock.add_callback(_fake_search(_dated_docs(4_500)), url=_API_RE, is_reusable=True)
+
+    jobs = JobsChScraper("any", include_descriptions=False, proxies=_SPREAD).fetch()
+
+    assert len(jobs) == 4_500
+    routes = _search_routes(httpx_mock)
+    assert {route: routes.count(route) > 20 for route in _SPREAD} == dict.fromkeys(_SPREAD, True)
+
+
+def test_route_refused_at_its_first_search_request_leaves_the_search(
+    httpx_mock, _tagged_routes,
+) -> None:
+    refused = _SPREAD[1]
+    respond = _by_route(_fake_search(_dated_docs(4_500)), lambda route, _: route == refused)
+    httpx_mock.add_callback(respond, url=_API_RE, is_reusable=True)
+
+    jobs = JobsChScraper("any", include_descriptions=False, proxies=_SPREAD).fetch()
+
+    assert len(jobs) == 4_500
+    assert _search_routes(httpx_mock).count(refused) == 1
+
+
+def test_block_on_one_route_holds_only_that_route(httpx_mock, _tagged_routes, monkeypatch) -> None:
+    from ats_scrapers.scrapers import jobsch
+
+    monkeypatch.setattr(jobsch, "BLOCK_PAUSES", (0.5,))
+    blocked = _SPREAD[0]
+    serve = _fake_search(_dated_docs(4_500))
+    sent: list[tuple[str, float]] = []
+    refused_at: list[float] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        route = request.headers["X-Route"]
+        sent.append((route, time.monotonic()))
+        dated = "publication-date-from" in str(request.url)
+        if route == blocked and dated and not refused_at and len(sent) > 20:
+            refused_at.append(time.monotonic())
+            return httpx.Response(403, text="<html>blocked</html>")
+        return serve(request)
+
+    httpx_mock.add_callback(respond, url=_API_RE, is_reusable=True)
+
+    jobs = JobsChScraper("any", include_descriptions=False, proxies=_SPREAD).fetch()
+
+    assert len(jobs) == 4_500
+    during = [route for route, at in sent if refused_at[0] < at < refused_at[0] + 0.4]
+    assert during
+    assert blocked not in during
+
+
+def test_search_over_routes_fails_once_every_route_outlasts_its_pauses(
+    httpx_mock, _tagged_routes,
+) -> None:
+    respond = _by_route(_fake_search(_dated_docs(4_500)), lambda _, count: count >= 2)
+    httpx_mock.add_callback(respond, url=_API_RE, is_reusable=True)
+
+    with pytest.raises(ScraperError, match="for the block to lift"):
+        JobsChScraper("any", include_descriptions=False, proxies=_SPREAD).fetch()
+
+
+def test_last_route_refused_at_its_first_request_waits_the_block_out(
+    httpx_mock, _tagged_routes,
+) -> None:
+    """Every route refused at first: the last one open waits out its block."""
+    respond = _by_route(_fake_search(_dated_docs(100)), lambda route, count: count < 2)
+    httpx_mock.add_callback(respond, url=_API_RE, is_reusable=True)
+
+    jobs = JobsChScraper("any", include_descriptions=False, proxies=_SPREAD).fetch()
+
+    assert len(jobs) == 100
+
+
+def test_a_direct_route_never_takes_the_environment_proxy(
+    httpx_mock, _tagged_routes, _proxy_env,
+) -> None:
+    httpx_mock.add_callback(_fake_search(_dated_docs(4_500)), url=_API_RE, is_reusable=True)
+
+    jobs = JobsChScraper("any", include_descriptions=False, proxies=[None, _SPREAD[0]]).fetch()
+
+    assert len(jobs) == 4_500
+    assert set(_search_routes(httpx_mock)) == {"direct", _SPREAD[0]}
+
+
+def test_details_are_spread_over_the_routes_not_refused(httpx_mock, _tagged_routes) -> None:
+    docs = [_doc(job_id=f"block-{i}", title=f"Job {i}") for i in range(30)]
+    refused = _SPREAD[2]
+    httpx_mock.add_response(url=_API_RE, json=_page(docs, 30), is_reusable=True)
+
+    def detail(request: httpx.Request) -> httpx.Response:
+        if request.headers["X-Route"] == refused:
+            return httpx.Response(403, text="<html>blocked</html>")
+        return httpx.Response(200, json={
+            "job_id": request.url.path.split("/")[-1], "template_text": "<p>Full posting.</p>",
+        })
+
+    httpx_mock.add_callback(detail, url=_BLOCK_DETAIL, is_reusable=True)
+    scraper = JobsChScraper("any", include_descriptions=False, proxies=_SPREAD)
+    jobs = scraper.fetch()
+
+    with ThreadPoolExecutor(3) as pool:
+        texts = list(pool.map(scraper.get_description, jobs))
+
+    assert texts == ["Full posting."] * 30
+    routes = _detail_routes(httpx_mock)
+    # A route refused before it answered goes last from then on.
+    assert routes.count(refused) <= 3
+    assert min(routes.count(route) for route in _SPREAD[:2]) >= 10
+
+
+def test_detail_refused_on_one_spread_route_is_read_on_another(httpx_mock, _tagged_routes) -> None:
+    docs = [_doc(job_id="block-0", title="Job 0")]
+    httpx_mock.add_response(url=_API_RE, json=_page(docs, 1), is_reusable=True)
+    scraper = JobsChScraper("any", include_descriptions=False, proxies=_SPREAD)
+    job, = scraper.fetch()
+    for route in _SPREAD:
+        scraper._throttle(route).answered = True
+
+    def detail(request: httpx.Request) -> httpx.Response:
+        if request.headers["X-Route"] != _SPREAD[1]:
+            return httpx.Response(403, text="<html>blocked</html>")
+        return httpx.Response(200, json={"job_id": "block-0", "template_text": "<p>Read.</p>"})
+
+    httpx_mock.add_callback(detail, url=_BLOCK_DETAIL, is_reusable=True)
+
+    assert scraper.get_description(job) == "Read."
+
+
+def test_pages_of_one_search_go_through_the_route_of_its_first_page(
+    httpx_mock, _tagged_routes,
+) -> None:
+    """Two routes can list one search in different orders: paging it over both
+    would skip postings and repeat others."""
+    httpx_mock.add_callback(_fake_search(_dated_docs(4_500)), url=_API_RE, is_reusable=True)
+
+    JobsChScraper("any", include_descriptions=False, proxies=_SPREAD).fetch()
+
+    routes: dict[str, set[str]] = {}
+    for request in httpx_mock.get_requests(url=_API_RE):
+        params = {k: v for k, v in request.url.params.items() if k not in ("start", "rows")}
+        routes.setdefault(str(sorted(params.items())), set()).add(request.headers["X-Route"])
+    assert len(routes) > 3
+    assert all(len(used) == 1 for used in routes.values())
+    assert len(set().union(*routes.values())) == len(_SPREAD)
+
+
+def test_spread_routes_start_paced_and_a_block_never_speeds_them_up(monkeypatch) -> None:
+    from ats_scrapers.scrapers import jobsch
+
+    monkeypatch.setattr(jobsch, "SPREAD_RATE", 1.0)
+    monkeypatch.setattr(jobsch, "PACED_RATES", (2.0, 0.5))
+    spread = JobsChScraper("any", proxies=_SPREAD)._throttle(_SPREAD[0])
+    alone = JobsChScraper("any")._throttle(None)
+
+    assert (spread.interval, alone.interval) == (1.0, 0.0)
+    spread.pause()
+    assert spread.interval == 1.0
+    spread.passed(sent_at=float("inf"))
+    spread.pause()
+    assert spread.interval == 2.0
