@@ -9,9 +9,11 @@ from __future__ import annotations
 import asyncio
 import json
 
+import httpx
 import pytest
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
+from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers import (
     GemScraper,
     OracleScraper,
@@ -1392,6 +1394,159 @@ def test_oracle_same_text_in_both_employer_sections_is_kept_once(httpx_mock) -> 
     [job] = OracleScraper("https://acme.fa.us2.oraclecloud.com").fetch()
 
     assert job.description == "Acme runs 13 hospitals."
+
+
+_ORACLE_DETAIL_URL = (
+    "https://acme.fa.us2.oraclecloud.com/hcmRestApi/resources/latest/"
+    "recruitingCEJobRequisitionDetails?finder=ById%3BId%3D{id}&onlyData=true"
+)
+
+
+def _oracle_listed(source_id: str = "001") -> Job:
+    return Job(
+        url=f"https://acme.fa.us2.oraclecloud.com/job/{source_id}",
+        title="Consultant",
+        company="Acme",
+        ats_type=ATSType.ORACLE,
+        ats_id=f"acme.fa.us2.oraclecloud.com:{source_id}",
+        raw={"oracle_id": source_id},
+    )
+
+
+def test_oracle_get_description_reads_the_posting_and_its_fields(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url=_ORACLE_DETAIL_URL.format(id="001"),
+        json={"items": [{
+            "ExternalDescriptionStr": "<p>Run the ward.</p>",
+            "ContractType": "Fixed term",
+        }]},
+    )
+    job = _oracle_listed()
+
+    text = OracleScraper("https://acme.fa.us2.oraclecloud.com").get_description(job)
+
+    assert text == "Run the ward."
+    assert job.description is None
+    assert job.raw["ContractType"] == "Fixed term"
+
+
+def test_oracle_get_description_gives_the_employer_sections(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url=_ORACLE_DETAIL_URL.format(id="001"), json={"items": [_EMPLOYER_ONLY_DETAIL]}
+    )
+
+    text = OracleScraper("https://acme.fa.us2.oraclecloud.com").get_description(_oracle_listed())
+
+    assert text == "Acme runs 13 hospitals.\n\nThe clinical team."
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"items": [{"ExternalDescriptionStr": "<p></p>", "CorporateDescriptionStr": ""}]},
+        {"items": []},
+    ],
+    ids=["without-text", "no-longer-posted"],
+)
+def test_oracle_get_description_without_text_is_none(httpx_mock, payload) -> None:
+    httpx_mock.add_response(url=_ORACLE_DETAIL_URL.format(id="001"), json=payload)
+
+    scraper = OracleScraper("https://acme.fa.us2.oraclecloud.com")
+
+    assert scraper.get_description(_oracle_listed()) is None
+
+
+def test_oracle_get_description_raises_when_the_detail_cannot_be_read(
+    httpx_mock, monkeypatch
+) -> None:
+    """A failed read is not a posting without text: the caller must be able
+    to tell them apart."""
+    sleeps: list[float] = []
+    monkeypatch.setattr("ats_scrapers.scrapers.oracle.time.sleep", sleeps.append)
+    httpx_mock.add_response(
+        url=_ORACLE_DETAIL_URL.format(id="001"), status_code=503, headers={"Retry-After": "4"}
+    )
+    httpx_mock.add_response(url=_ORACLE_DETAIL_URL.format(id="001"), status_code=429)
+    httpx_mock.add_exception(httpx.ConnectError("refused"), url=_ORACLE_DETAIL_URL.format(id="001"))
+
+    with pytest.raises(ScraperError, match="3 attempts"):
+        OracleScraper("https://acme.fa.us2.oraclecloud.com").get_description(_oracle_listed())
+    assert sleeps == [4.0, 3.0]
+
+
+def test_oracle_get_description_waits_at_most_30_seconds(httpx_mock, monkeypatch) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr("ats_scrapers.scrapers.oracle.time.sleep", sleeps.append)
+    httpx_mock.add_response(
+        url=_ORACLE_DETAIL_URL.format(id="001"), status_code=429, headers={"Retry-After": "3600"}
+    )
+    httpx_mock.add_response(url=_ORACLE_DETAIL_URL.format(id="001"), json={"items": []})
+
+    OracleScraper("https://acme.fa.us2.oraclecloud.com").get_description(_oracle_listed())
+
+    assert sleeps == [30.0]
+
+
+def test_oracle_get_description_retries_a_transient_failure(httpx_mock, monkeypatch) -> None:
+    monkeypatch.setattr("ats_scrapers.scrapers.oracle.time.sleep", lambda _: None)
+    httpx_mock.add_exception(httpx.ReadTimeout("slow"), url=_ORACLE_DETAIL_URL.format(id="001"))
+    httpx_mock.add_response(
+        url=_ORACLE_DETAIL_URL.format(id="001"),
+        json={"items": [{"ExternalDescriptionStr": "Run the ward."}]},
+    )
+
+    text = OracleScraper("https://acme.fa.us2.oraclecloud.com").get_description(_oracle_listed())
+
+    assert text == "Run the ward."
+
+
+@pytest.mark.parametrize("status", [400, 403])
+def test_oracle_get_description_raises_on_a_refused_detail(httpx_mock, status) -> None:
+    httpx_mock.add_response(url=_ORACLE_DETAIL_URL.format(id="001"), status_code=status)
+
+    with pytest.raises(ScraperError, match=f"returned {status}"):
+        OracleScraper("https://acme.fa.us2.oraclecloud.com").get_description(_oracle_listed())
+    assert len(httpx_mock.get_requests()) == 1
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{"text": "<html>Maintenance</html>"}, {"json": {"title": "Error"}}],
+    ids=["not-json", "no-items"],
+)
+def test_oracle_get_description_raises_on_an_unreadable_answer(httpx_mock, body) -> None:
+    httpx_mock.add_response(url=_ORACLE_DETAIL_URL.format(id="001"), **body)
+
+    with pytest.raises(ScraperError, match="unreadable body"):
+        OracleScraper("https://acme.fa.us2.oraclecloud.com").get_description(_oracle_listed())
+
+
+def test_oracle_details_share_a_kept_connection(httpx_mock) -> None:
+    for source_id in ("001", "002"):
+        httpx_mock.add_response(
+            url=_ORACLE_DETAIL_URL.format(id=source_id),
+            json={"items": [{"ExternalDescriptionStr": "Text."}]},
+        )
+    scraper = OracleScraper("https://acme.fa.us2.oraclecloud.com")
+
+    scraper.get_description(_oracle_listed("001"))
+    client = scraper._detail_client()
+    scraper.get_description(_oracle_listed("002"))
+
+    assert scraper._detail_client() is client
+    scraper.close()
+    assert client.is_closed
+
+
+def test_oracle_direct_detail_route_ignores_the_environment_proxy(monkeypatch) -> None:
+    monkeypatch.setenv("HTTPS_PROXY", "http://env.example:3128")
+    scraper = OracleScraper("https://acme.fa.us2.oraclecloud.com", proxy="")
+    url = httpx.URL("https://acme.fa.us2.oraclecloud.com/hcmRestApi/resources/latest/x")
+
+    client = scraper._detail_client()
+
+    assert client._transport_for_url(url) is client._transport
+    scraper.close()
 
 
 def test_oracle_retired_pod_is_not_found(httpx_mock) -> None:
