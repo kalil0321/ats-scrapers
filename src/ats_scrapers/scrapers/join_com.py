@@ -97,8 +97,9 @@ _TAG_RE = re.compile(r"<[^>]+>")
 # counts entries the search index lists without a job, so unfiltered it is
 # never below what ``publicJobs`` gives.
 _LISTED_TOTAL_RE = re.compile(
-    r'"jobs":\{"items":\[(?:(?!"pagination").)*?\],"pagination":\{[^{}]*"total":(\d+)\},'
-    r'"filters":(\{\}?)'
+    r'"jobs"\s*:\s*\{\s*"items"\s*:\s*\[(?:(?!"pagination").)*?\]\s*,\s*"pagination"\s*:\s*'
+    r'\{[^{}]*"total"\s*:\s*(\d+)\s*\}\s*,\s*"filters"\s*:\s*(\{\s*\}?)',
+    re.DOTALL,
 )
 
 
@@ -510,8 +511,9 @@ def _parse_iso(value: str | None) -> datetime | None:
 
 def _listed_total(body: str) -> int | None:
     """The number of jobs the company page's search counts, or None unless
-    the page has exactly one search and it is unfiltered."""
-    searches = _LISTED_TOTAL_RE.findall(body)
-    if len(searches) != 1 or searches[0][1] != "{}":
+    the page holds one search (copies of it aside) and it is unfiltered."""
+    searches = {(int(total), filters.replace(" ", "")) for total, filters in _LISTED_TOTAL_RE.findall(body)}
+    if len(searches) != 1:
         return None
-    return int(searches[0][0])
+    [(total, filters)] = searches
+    return total if filters == "{}" else None

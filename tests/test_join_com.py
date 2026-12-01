@@ -339,3 +339,40 @@ def test_join_com_filtered_search_does_not_borrow_a_later_total(httpx_mock) -> N
     httpx_mock.add_response(method="POST", url=GRAPHQL, json=_listing([_item(100)]))
 
     assert [job.ats_id for job in _scraper().fetch()] == ["100"]
+
+
+def test_join_com_company_whose_page_counts_an_unlisted_job_is_queried(httpx_mock) -> None:
+    # The search index can count an entry it lists without its job.
+    httpx_mock.add_response(
+        url="https://join.com/companies/acme",
+        text=(
+            '<html><script>{"jobs":{"items":[],"pagination":{"page":1,"total":1},'
+            '"filters":{}},"company":{"id":42,"name":"Acme GmbH","domain":"acme"}}'
+            "</script></html>"
+        ),
+    )
+    httpx_mock.add_response(method="POST", url=GRAPHQL, json=_listing([], page_count=0))
+
+    assert _scraper().fetch() == []
+    assert len(httpx_mock.get_requests(method="POST", url=GRAPHQL)) == 1
+
+
+def test_join_com_page_embedding_its_search_twice_counts_it_once(httpx_mock) -> None:
+    search = '{"jobs":{"items":[],"pagination":{"page":1,"total":0},"filters":{}}}'
+    httpx_mock.add_response(
+        url="https://join.com/companies/acme",
+        text=(
+            f"<html><script>{search}</script><script>{search}</script><script>"
+            '{"company":{"id":42,"name":"Acme GmbH","domain":"acme"}}</script></html>'
+        ),
+    )
+
+    assert _scraper().fetch() == []
+    assert httpx_mock.get_requests(method="POST", url=GRAPHQL) == []
+
+
+def test_join_com_search_laid_out_with_spaces_is_read() -> None:
+    from ats_scrapers.scrapers.join_com import _listed_total
+
+    body = '"jobs": { "items": [ ], "pagination": { "page": 1, "total": 0 }, "filters": { } }'
+    assert _listed_total(body) == 0
