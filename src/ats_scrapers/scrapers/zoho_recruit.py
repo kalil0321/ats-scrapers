@@ -7,6 +7,10 @@ hidden ``<input id="jobs">`` and the employer in ``<input id="meta">``::
 
     GET /jobs/{portal}          -> all jobs of the portal
     GET /jobs/{portal}/{id}     -> the page of one job
+
+Some portals list their jobs without the text and the opening date; the page
+of each job has both. ``include_descriptions=False`` skips the job pages and
+keeps what the list carries.
 """
 
 from __future__ import annotations
@@ -136,14 +140,20 @@ class ZohoRecruitScraper(BaseScraper):
         return jobs
 
     def get_description(self, job: Job) -> str | None:
+        """The text of ``job`` from its page, which also gives ``job`` its
+        opening date when the list had none."""
         if job.description:
             return job.description
-        return self._run_sync(self._description(str(job.url)))
+        record = self._run_sync(self._job_record(str(job.url)))
+        if not record:
+            return None
+        if job.posted_at is None:
+            job.posted_at = _parse_date(record.get("Date_Opened"))
+        return _description_text(record.get("Job_Description"))
 
-    async def _description(self, url: str) -> str | None:
+    async def _job_record(self, url: str) -> dict[str, Any] | None:
         async with self.make_fetcher() as fetch:
-            record = await _read_job_page(fetch, url)
-        return _description_text(record.get("Job_Description")) if record else None
+            return await _read_job_page(fetch, url)
 
     async def _add_missing_descriptions(self, fetch: Fetcher, jobs: list[Job]) -> list[Job]:
         """Some portals list jobs without their text; it is on the job page.
@@ -200,11 +210,7 @@ class ZohoRecruitScraper(BaseScraper):
             employment_type=_employment_type(job_type),
             engagement_type=engagement_from_label(job_type),
             commitment=job_type,
-            description=(
-                _description_text(item.get("Job_Description"))
-                if self.include_descriptions
-                else None
-            ),
+            description=_description_text(item.get("Job_Description")),
             posted_at=_parse_date(item.get("Date_Opened")),
             fetched_at=datetime.now(tz=UTC),
             raw=raw or None,

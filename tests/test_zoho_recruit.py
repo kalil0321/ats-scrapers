@@ -154,6 +154,34 @@ def test_get_description_reads_the_job_page(httpx_mock) -> None:
     assert scraper.get_description(job) == "Text"
 
 
+def test_the_list_text_is_kept_without_job_pages(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url=PORTAL,
+        text=_portal_page([_job(), _job("9002", Job_Description=None)]),
+    )
+
+    jobs = ZohoRecruitScraper(PORTAL, include_descriptions=False).fetch()
+
+    assert [job.description for job in jobs] == ["Run the site.", None]
+    assert len(httpx_mock.get_requests()) == 1
+
+
+def test_get_description_also_reads_the_opening_date(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url=PORTAL,
+        text=_portal_page([_job(Job_Description=None, Date_Opened=None)]),
+    )
+    httpx_mock.add_response(
+        url=f"{PORTAL}/9001",
+        text=_job_page(_job(Job_Description="<p>Text</p>", Date_Opened="2026-11-12")),
+    )
+    scraper = ZohoRecruitScraper(PORTAL, include_descriptions=False)
+    [job] = scraper.fetch()
+
+    assert scraper.get_description(job) == "Text"
+    assert job.posted_at == datetime(2026, 11, 12, tzinfo=UTC)
+
+
 @pytest.mark.parametrize(
     ("job_type", "expected"),
     [
