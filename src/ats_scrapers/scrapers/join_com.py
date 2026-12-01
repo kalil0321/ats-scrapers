@@ -96,11 +96,14 @@ _TAG_RE = re.compile(r"<[^>]+>")
 # ``"pagination":{...,"total":N}`` and the filters applied. The total also
 # counts entries the search index lists without a job, so unfiltered it is
 # never below what ``publicJobs`` gives.
-_LISTED_TOTAL_RE = re.compile(
+_SEARCH_START_RE = re.compile(r'"jobs"\s*:\s*\{\s*"items"\s*:\s*\[')
+_SEARCH_RE = re.compile(
     r'"jobs"\s*:\s*\{\s*"items"\s*:\s*\[(?:(?!"pagination").)*?\]\s*,\s*"pagination"\s*:\s*'
-    r'\{[^{}]*"total"\s*:\s*(\d+)\s*\}\s*,\s*"filters"\s*:\s*(\{\s*\}?)',
+    r'(\{[^{}]*\})\s*,\s*"filters"\s*:\s*(\{\s*\}?)',
     re.DOTALL,
 )
+_TOTAL_RE = re.compile(r'"total"\s*:\s*(\d+)')
+_SPACE_RE = re.compile(r"\s+")
 
 
 @ScraperRegistry.register(ATSType.JOIN_COM)
@@ -512,8 +515,16 @@ def _parse_iso(value: str | None) -> datetime | None:
 def _listed_total(body: str) -> int | None:
     """The number of jobs the company page's search counts, or None unless
     the page holds one search (copies of it aside) and it is unfiltered."""
-    searches = {(int(total), filters.replace(" ", "")) for total, filters in _LISTED_TOTAL_RE.findall(body)}
-    if len(searches) != 1:
+    searches = _SEARCH_RE.findall(body)
+    # A search this cannot read leaves the page undecided.
+    if not searches or len(searches) != len(_SEARCH_START_RE.findall(body)):
         return None
-    [(total, filters)] = searches
-    return total if filters == "{}" else None
+    distinct = {
+        (_SPACE_RE.sub("", pagination), _SPACE_RE.sub("", filters))
+        for pagination, filters in searches
+    }
+    if len(distinct) != 1:
+        return None
+    [(pagination, filters)] = distinct
+    total = _TOTAL_RE.search(pagination)
+    return int(total.group(1)) if total and filters == "{}" else None

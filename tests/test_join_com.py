@@ -376,3 +376,18 @@ def test_join_com_search_laid_out_with_spaces_is_read() -> None:
 
     body = '"jobs": { "items": [ ], "pagination": { "page": 1, "total": 0 }, "filters": { } }'
     assert _listed_total(body) == 0
+
+
+def test_join_com_page_with_a_second_search_is_queried(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url="https://join.com/companies/acme",
+        text=(
+            '<html><script>{"jobs":{"items":[],"pagination":{"page":1,"total":0},'
+            '"filters":{}},"more":{"jobs":{"items":[],"pagination":{"total":3,"page":1},'
+            '"filters":{}}},"company":{"id":42,"name":"Acme GmbH","domain":"acme"}}'
+            "</script></html>"
+        ),
+    )
+    httpx_mock.add_response(method="POST", url=GRAPHQL, json=_listing([_item(100)]))
+
+    assert [job.ats_id for job in _scraper().fetch()] == ["100"]
