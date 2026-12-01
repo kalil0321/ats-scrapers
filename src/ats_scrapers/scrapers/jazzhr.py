@@ -37,6 +37,8 @@ import contextlib
 import html
 import json
 import re
+import threading
+import weakref
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, ClassVar, Literal
 
@@ -139,21 +141,41 @@ class JazzHRScraper(BaseScraper):
         )
         self.company_slug = require_host_label(company_slug, provider="JazzHRScraper")
         self.client_kind: ClientKind = client_kind
+        self._client: httpx.Client | None = None
+        self._client_finalizer: weakref.finalize | None = None
+        self._client_lock = threading.Lock()
 
     def get_description(self, job: Job) -> str | None:
         if job.description:
             return job.description
         copy = job.model_copy()
+        try:
+            response = self._detail_client().get(
+                str(job.url), headers={"User-Agent": "Mozilla/5.0"},
+            )
+        except httpx.HTTPError:
+            return None
+        if response.status_code == 200:
+            _apply_jsonld_to_job(copy, response.text)
+        self._adopt_detail(job, copy)
+        return copy.description
 
-        async def run() -> str | None:
-            async with httpx.AsyncClient(
-                timeout=self.timeout, follow_redirects=True, proxy=self.proxy,
-            ) as client:
-                sem = asyncio.Semaphore(1)
-                await self._enrich_detail(client, sem, copy)
-            return copy.description
+    def close(self) -> None:
+        """Release the connections ``get_description`` keeps open."""
+        with self._client_lock:
+            finalizer, self._client_finalizer, self._client = self._client_finalizer, None, None
+        if finalizer is not None:
+            finalizer()
 
-        return self._run_sync(run())
+    def _detail_client(self) -> httpx.Client:
+        """The client of the jobs described on their own, kept open between reads."""
+        with self._client_lock:
+            if self._client is None:
+                self._client = httpx.Client(
+                    timeout=self.timeout, follow_redirects=True, proxy=self.proxy,
+                )
+                self._client_finalizer = weakref.finalize(self, self._client.close)
+            return self._client
 
     async def afetch(self) -> list[Job]:
         if self.client_kind == "httpcloak":
