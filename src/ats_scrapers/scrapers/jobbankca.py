@@ -422,28 +422,30 @@ class JobBankCAScraper(BaseScraper):
         last_exc: Exception | None = None
         failed: int | None = None
         for attempt in range(1, MAX_RETRIES + 1):
-            # A route that failed rests through the pause: the retry takes another.
+            # A retry goes through another route than the one that failed.
             async with lanes.lease(avoid=failed) as (index, client):
                 try:
                     r = await client.get(SEARCH_URL, params=params)
                 except httpx.HTTPError as exc:
-                    last_exc, failed = exc, index
-                    await asyncio.sleep(RETRY_BASE_DELAY * attempt)
-                    continue
-                if r.status_code == 429 or 500 <= r.status_code < 600:
-                    failed = index
-                    if attempt == MAX_RETRIES:
-                        raise ScraperError(
-                            f"Job Bank Canada returned {r.status_code} on page={page} "
-                            f"after {MAX_RETRIES} retries"
-                        )
-                    retry_after = r.headers.get("Retry-After")
-                    delay = (
-                        float(retry_after) if retry_after and retry_after.isdigit()
-                        else RETRY_BASE_DELAY * (2 ** attempt)
+                    r, last_exc = None, exc
+            if r is None:
+                failed = index
+                await asyncio.sleep(RETRY_BASE_DELAY * attempt)
+                continue
+            if r.status_code == 429 or 500 <= r.status_code < 600:
+                failed = index
+                if attempt == MAX_RETRIES:
+                    raise ScraperError(
+                        f"Job Bank Canada returned {r.status_code} on page={page} "
+                        f"after {MAX_RETRIES} retries"
                     )
-                    await asyncio.sleep(delay)
-                    continue
+                retry_after = r.headers.get("Retry-After")
+                delay = (
+                    float(retry_after) if retry_after and retry_after.isdigit()
+                    else RETRY_BASE_DELAY * (2 ** attempt)
+                )
+                await asyncio.sleep(delay)
+                continue
             if r.status_code == 200:
                 return r.text
             raise ScraperError(

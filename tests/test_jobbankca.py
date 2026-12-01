@@ -7,6 +7,7 @@ parsing regressions surface immediately.
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections import Counter
 
@@ -961,3 +962,81 @@ def test_a_listed_direct_route_ignores_the_environment_s_proxy(
         scraper.get_description(job)
 
     assert seen == expected
+
+
+def test_each_route_carries_two_posting_reads_at_once() -> None:
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    import ats_scrapers.scrapers.jobbankca as jb
+
+    lock = threading.Lock()
+    in_flight: dict[str | None, int] = {}
+    most: dict[str | None, int] = {}
+    release = threading.Event()
+
+    class Client:
+        def __init__(self, *, proxy=None, **_kw) -> None:
+            self.proxy = proxy
+
+        def close(self) -> None:
+            return None
+
+        def get(self, url, **_kw):
+            with lock:
+                in_flight[self.proxy] = in_flight.get(self.proxy, 0) + 1
+                most[self.proxy] = max(most.get(self.proxy, 0), in_flight[self.proxy])
+                if sum(in_flight.values()) == 4:
+                    release.set()
+            release.wait(5)
+            with lock:
+                in_flight[self.proxy] -= 1
+            return httpx.Response(200, text=(
+                '<div class="job-posting-details-body">'
+                '<span property="description">Weld frames.</span></div>'
+            ), request=httpx.Request("GET", url))
+
+    original = jb.httpx.Client
+    jb.httpx.Client = Client
+    try:
+        scraper = JobBankCAScraper("jobbankca", proxies=[None, "http://b"])
+        jobs = [scraper._parse_job(_article(job_id=str(i))) for i in range(8)]
+        with ThreadPoolExecutor(8) as pool:
+            texts = list(pool.map(scraper.get_description, jobs))
+    finally:
+        jb.httpx.Client = original
+
+    assert texts == ["Weld frames."] * 8
+    assert most == {None: 2, "http://b": 2}
+
+
+@pytest.mark.usefixtures("_two_per_page")
+def test_each_route_carries_two_result_pages_at_once(monkeypatch) -> None:
+    import ats_scrapers.scrapers.jobbankca as jb
+
+    pages = {n: _ids(f"{n}001", f"{n}002", total="20") for n in range(1, 11)}
+    in_flight: dict[str | None, int] = {}
+    most: dict[str | None, int] = {}
+
+    class AsyncClient:
+        def __init__(self, *, proxy=None, **_kw) -> None:
+            self.proxy = proxy
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc) -> None:
+            return None
+
+        async def get(self, url, *, params, **_kw):
+            in_flight[self.proxy] = in_flight.get(self.proxy, 0) + 1
+            most[self.proxy] = max(most.get(self.proxy, 0), in_flight[self.proxy])
+            await asyncio.sleep(0.01)
+            in_flight[self.proxy] -= 1
+            return httpx.Response(200, text=pages[params["page"]])
+
+    monkeypatch.setattr(jb.httpx, "AsyncClient", AsyncClient)
+    jobs = JobBankCAScraper("any", proxies=[None, "http://b"]).fetch()
+
+    assert len(jobs) == 20
+    assert most == {None: 2, "http://b": 2}
