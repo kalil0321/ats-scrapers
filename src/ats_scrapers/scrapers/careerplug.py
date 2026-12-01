@@ -17,7 +17,7 @@ import json
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType, EmploymentType, Job, SalaryPeriod
@@ -161,8 +161,8 @@ class CareerPlugScraper(BaseScraper):
 
     def _only_job(self, location: str) -> str | None:
         """The job a site with one open job sends its list to."""
-        target = urlparse(location)
-        if target.netloc and target.netloc.lower() != f"{self.company_slug}.careerplug.com":
+        target = urlparse(urljoin(LIST_URL.format(slug=self.company_slug), location))
+        if (target.hostname or "") != f"{self.company_slug}.careerplug.com":
             return None
         match = _JOB_PATH.match(target.path.rstrip("/"))
         return match.group(1) if match else None
@@ -179,6 +179,9 @@ class CareerPlugScraper(BaseScraper):
         if _posting_id(posting) != job_id:
             posting = {}
         tree = parse_html(response.text)
+        if not posting and not _names_posting(tree, job_id):
+            # Closed meanwhile: its address forwards to another page.
+            return []
         title = str(posting.get("title") or "").strip() or _headline(tree)
         if not title:
             raise ScraperError(
@@ -186,10 +189,8 @@ class CareerPlugScraper(BaseScraper):
                 "whose page shows no title"
             )
         address = _address(posting)
-        description = (
-            body_text(posting.get("description"))[:25_000]
-            if posting
-            else _page_description(response.text, job_id)
+        description = body_text(posting.get("description"))[:25_000] or _page_description(
+            response.text, job_id,
         )
         return [Job(
             url=url,
@@ -347,16 +348,20 @@ def _cell(row: Node, name: str) -> str:
     return cell.text().removeprefix(label).strip()
 
 
-def _page_description(page: str, job_id: str) -> str | None:
-    tree = parse_html(page)
-    # The application form, and on some sites the canonical link, name the
-    # posting the page belongs to.
+def _names_posting(tree: Node, job_id: str) -> bool:
+    """Whether the application form, or on some sites the canonical link,
+    names the posting the page belongs to."""
     own = f"/jobs/{job_id}/apps"
-    if not any(
+    return any(
         (node.tag == "form" and node.attrs.get("action", "") == own)
         or (node.tag == "link" and node.attrs.get("href", "").endswith(f"{own}/new"))
         for node in tree.walk()
-    ):
+    )
+
+
+def _page_description(page: str, job_id: str) -> str | None:
+    tree = parse_html(page)
+    if not _names_posting(tree, job_id):
         return None
     # The older page layout names the container by id.
     container = next(

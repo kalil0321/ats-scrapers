@@ -416,7 +416,7 @@ def test_an_unknown_account_is_not_found(httpx_mock) -> None:
 
 
 @pytest.mark.parametrize(
-    "location", ["https://acme.careerplug.com/jobs/7", "/jobs/7"],
+    "location", ["https://acme.careerplug.com/jobs/7", "/jobs/7", "jobs/7", "https://ACME.careerplug.com/jobs/7/"],
 )
 def test_a_site_with_one_job_is_read_from_its_posting_page(httpx_mock, location: str) -> None:
     httpx_mock.add_response(url=LIST_URL, status_code=302, headers={"location": location})
@@ -470,6 +470,36 @@ def test_a_single_job_without_an_address_keeps_the_place_its_page_shows(httpx_mo
     (job,) = CareerPlugScraper("acme").fetch()
 
     assert (job.location, job.country_iso) == ("Fully Remote - US", None)
+
+
+def test_a_single_job_with_a_blank_posting_text_keeps_the_text_its_page_shows(httpx_mock) -> None:
+    page = _posting_page(action="/jobs/8/apps").replace(
+        "</head>",
+        f'<script type="application/ld+json">{json.dumps(_posting(8, description=" "))}</script></head>',
+    )
+    httpx_mock.add_response(url=LIST_URL, status_code=302, headers={"location": "/jobs/8"})
+    httpx_mock.add_response(url="https://acme.careerplug.com/jobs/8", text=page)
+
+    (job,) = CareerPlugScraper("acme").fetch()
+
+    assert job.title == "Store Manager"
+    assert job.description == "REPORTS TO: General Manager\nJob Requirements:\nAble to work fast."
+
+
+def test_a_single_job_whose_address_shows_another_page_is_no_jobs(httpx_mock) -> None:
+    page = _posting_page(action="/jobs/9/apps", canonical="9").replace(
+        '<div class="apply-page-main-content">',
+        "<div class=\"apply-page-main-content\"><h1 class='headline'>Cook</h1>",
+    )
+    httpx_mock.add_response(url=LIST_URL, status_code=302, headers={"location": "/jobs/8"})
+    httpx_mock.add_response(
+        url="https://acme.careerplug.com/jobs/8",
+        status_code=302,
+        headers={"location": "https://acme.careerplug.com/"},
+    )
+    httpx_mock.add_response(url="https://acme.careerplug.com/", text=page)
+
+    assert CareerPlugScraper("acme").fetch() == []
 
 
 def test_a_single_job_page_without_a_title_is_an_error(httpx_mock) -> None:
