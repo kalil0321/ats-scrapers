@@ -1114,3 +1114,54 @@ def test_spread_routes_start_paced_and_a_block_never_speeds_them_up(monkeypatch)
     spread.passed(sent_at=float("inf"))
     spread.pause()
     assert spread.interval == 2.0
+
+
+def _ordered_by_route(docs: list[dict[str, Any]], ascending: str):
+    """``_fake_search`` that lists every search backwards except through ``ascending``."""
+    forward, backward = _fake_search(docs), _fake_search(docs[::-1])
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        serve = forward if request.headers["X-Route"] == ascending else backward
+        return serve(request)
+
+    return respond
+
+
+def test_a_search_is_read_again_through_one_route_when_its_route_leaves(
+    httpx_mock, _tagged_routes,
+) -> None:
+    """Routes list a search in opposite orders: pages of one search taken from
+    two of them would repeat some postings and skip others."""
+    serve = _ordered_by_route(_dated_docs(600), ascending=_SPREAD[0])
+    # The first route answers its first 6 requests, then refuses everything.
+    respond = _by_route(serve, lambda route, count: route == _SPREAD[0] and count >= 6)
+    httpx_mock.add_callback(respond, url=_API_RE, is_reusable=True)
+
+    jobs = JobsChScraper("any", include_descriptions=False, proxies=_SPREAD).fetch()
+
+    assert len(jobs) == 600
+
+
+async def test_a_refusal_from_a_route_that_left_goes_on_over_another(monkeypatch) -> None:
+    from ats_scrapers.fetch import FetchResponse
+    from ats_scrapers.scrapers import jobsch
+
+    gone, open_ = (
+        jobsch._Lane(SimpleNamespace(), jobsch._Throttle(), index) for index in range(2)
+    )
+    for _ in jobsch.BLOCK_PAUSES:
+        gone.throttle.pause()
+    gone.dropped = gone.answered = True
+    search = jobsch._Search([gone, open_], via_proxy=True)
+    answers = iter([(gone, 403), (open_, 200)])
+
+    async def send(query, *, prefer=None):
+        lane, status = next(answers)
+        # Sent after the route's last pause, which it outlasted.
+        return lane, 1e12, FetchResponse(status, '{"documents": [], "total_hits": 0}', {})
+
+    monkeypatch.setattr(search, "send", send)
+
+    page = await JobsChScraper("any", proxies=_SPREAD[:2])._fetch_page(search, start=0)
+
+    assert page == {"documents": [], "total_hits": 0}

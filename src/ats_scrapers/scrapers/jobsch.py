@@ -129,6 +129,11 @@ PACED_RATES = (2.0, 1.0, 0.5)
 SPREAD_RATE = 1.0
 
 
+class _PinLostError(Exception):
+    """The route a search's pages go through left the search: the search is
+    read again from its first page through another route."""
+
+
 class _BlockedError(Exception):
     """Internal marker — the API returned 403, retry the whole fetch
     via the residential-proxy fallback. Not raised at the public
@@ -546,18 +551,24 @@ class JobsChScraper(BaseScraper):
         absorb: Callable[[list[dict[str, Any]]], None],
     ) -> None:
         """Absorb ``first`` and every following page of the same query."""
-        absorb(first.get("documents") or [])
-        total = int(first.get("total_hits") or 0)
-        if total <= PER_PAGE:
-            return
-        usable = min(total, MAX_USABLE_OFFSET)
-        page_count = min((usable + PER_PAGE - 1) // PER_PAGE, self.max_pages)
 
         async def one(offset: int) -> None:
             payload = await self._fetch_page(search, start=offset, params=params)
             absorb(payload.get("documents") or [])
 
-        await _gather([one(PER_PAGE * i) for i in range(1, page_count)])
+        for _ in search.lanes:
+            absorb(first.get("documents") or [])
+            total = int(first.get("total_hits") or 0)
+            if total <= PER_PAGE:
+                return
+            usable = min(total, MAX_USABLE_OFFSET)
+            page_count = min((usable + PER_PAGE - 1) // PER_PAGE, self.max_pages)
+            try:
+                await _gather([one(PER_PAGE * i) for i in range(1, page_count)])
+                return
+            except _PinLostError:
+                first = await self._fetch_page(search, start=0, params=params)
+        raise ScraperError(f"jobs.ch: every route that read the search {params} left it")
 
     async def _enrich_descriptions(self, jobs: list[Job]) -> None:
         """Fill descriptions, reading a job on the other route when one answers 403.
@@ -693,10 +704,14 @@ class JobsChScraper(BaseScraper):
         # network errors. 403 (address blocked) and 422 (past the
         # deep-pagination cap) are provider quirks handled here.
         while True:
-            lane, sent_at, response = await search.send(
-                query, prefer=search.pinned.get(pin) if start else None,
-            )
+            pinned = search.pinned.get(pin) if start else None
+            if pinned is not None and pinned.dropped:
+                raise _PinLostError
+            lane, sent_at, response = await search.send(query, prefer=pinned)
             throttle = lane.throttle
+            if response.status_code == 403 and lane.dropped:
+                # Refused on a route that left the search while this waited.
+                continue
             if response.status_code != 403:
                 throttle.passed(sent_at)
                 lane.answered = search.answered = True
