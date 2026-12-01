@@ -321,7 +321,8 @@ def _route_awake(resting_until: list[float]) -> bool:
 def _rest_route(
     resting_until: list[float], index: int, seconds: float = ROUTE_COOL_OFF
 ) -> None:
-    resting_until[index] = time.monotonic() + seconds
+    # A shorter rest never cuts one already under way.
+    resting_until[index] = max(resting_until[index], time.monotonic() + seconds)
     logger.debug("Bundesagentur route %d rests", index)
 
 
@@ -507,6 +508,14 @@ class BundesagenturScraper(BaseScraper):
             pacer = self._pacers[index] if self._pacers else None
             if pacer is not None:
                 pacer.wait_sync(url)
+                # The route may have started resting while this waited.
+                if (
+                    self._resting_until[index] > time.monotonic()
+                    and handed_over < len(self.proxies) - 1
+                    and _route_awake(self._resting_until)
+                ):
+                    handed_over += 1
+                    continue
             try:
                 response = self._detail_client(index).get(
                     url, headers=_HEADERS, extensions={"route": index}

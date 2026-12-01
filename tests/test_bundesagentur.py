@@ -1570,8 +1570,48 @@ def test_a_network_error_rests_a_route_less_than_a_refusal(
     scraper.get_description(_listed("2"))
 
     # Back on the first route once its shorter rest is over.
+    assert ba.NETWORK_COOL_OFF < ba.ROUTE_COOL_OFF
     assert routes == [0, 1, 0, 1]
     assert scraper.detail_failures == {"ConnectError": 2}
+
+
+def test_a_network_error_keeps_a_longer_rest(monkeypatch) -> None:
+    import ats_scrapers.scrapers.bundesagentur as ba
+
+    monkeypatch.setattr(ba.time, "monotonic", lambda: 1_000.0)
+    resting_until = [0.0]
+
+    ba._rest_route(resting_until, 0)
+    ba._rest_route(resting_until, 0, ba.NETWORK_COOL_OFF)
+
+    assert resting_until == [1_000.0 + ba.ROUTE_COOL_OFF]
+
+
+def test_a_detail_leaves_a_route_that_rested_while_it_waited(httpx_mock) -> None:
+    import ats_scrapers.scrapers.bundesagentur as ba
+
+    class _RefusedMeanwhile(_Pacer):
+        """Its route is refused to another request while this one waits."""
+
+        resting_until: list[float]
+
+        def wait_sync(self, url: str, *, timeout: float | None = None) -> None:
+            super().wait_sync(url, timeout=timeout)
+            ba._rest_route(self.resting_until, 0)
+
+    routes = _serve_details(httpx_mock)
+    pacers = [_RefusedMeanwhile(), _Pacer(wait=1.0)]
+    scraper = BundesagenturScraper(
+        "any",
+        proxies=[None, "http://a.example:3128"],
+        pacers=pacers,
+        include_descriptions=False,
+    )
+    pacers[0].resting_until = scraper._resting_until
+
+    assert scraper.get_description(_listed("1")) == "Text."
+    assert routes == [1]
+    assert [pacer.starts for pacer in pacers] == [1, 1]
 
 
 def test_pacers_must_match_the_routes() -> None:
