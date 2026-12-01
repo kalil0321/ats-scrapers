@@ -350,14 +350,15 @@ class OracleScraper(BaseScraper):
         location: str | None,
     ) -> list[tuple[str, str]]:
         """``(facet id, name)`` of the locations below ``location`` that
-        ``places`` name, at the first level holding more than one. The
-        location facet lists only its ten largest values; the others are
-        found by searching the facet for their name."""
-        names = _child_locations(places, location)
+        ``places`` or the location facet name, at the first level holding
+        more than one. The facet lists only its ten largest values; the
+        others are found by searching it for their name."""
         listed = {
-            entry.get("Name"): entry.get("Id")
+            name: entry.get("Id")
             for entry in _facet_values(first, "locationsFacet")
+            if isinstance(name := entry.get("Name"), str) and name.strip()
         }
+        names = _child_locations(places | set(listed), location)
 
         async def resolve(name: str) -> tuple[str, str] | None:
             place_id = listed.get(name)

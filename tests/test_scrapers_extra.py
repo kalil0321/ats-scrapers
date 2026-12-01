@@ -1874,6 +1874,17 @@ def test_oracle_older_jobs_past_the_window_are_read_by_region(httpx_mock, monkey
     assert any("userTargetFacetInputTerm=OK" in finder for finder in requests)
 
 
+def test_oracle_a_region_only_past_the_window_is_read_from_the_facet(
+    httpx_mock, monkeypatch
+) -> None:
+    places = ["Austin, TX, US"] * 3 + ["Tulsa, OK, US"] * 3 + ["Mobile, AL, US"] * 4
+    _oracle_places_index(httpx_mock, monkeypatch, places, window=6, listed=2)
+
+    jobs = _oracle_read()
+
+    assert len(jobs) == 10
+
+
 def test_oracle_a_region_past_the_window_is_read_by_city(httpx_mock, monkeypatch) -> None:
     places = ["Austin, TX, US", "Dallas, TX, US", "Waco, TX, US", "Tulsa, OK, US"] * 3
     _oracle_places_index(httpx_mock, monkeypatch, places, window=6)
