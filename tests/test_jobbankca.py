@@ -822,6 +822,9 @@ def test_postings_and_pages_are_spread_over_the_routes(monkeypatch) -> None:
         def __init__(self, *, proxy=None, **_kw) -> None:
             self.proxy = proxy
 
+        def close(self) -> None:
+            return None
+
         def get(self, url, **_kw):
             used[self.proxy] += 1
             if self.proxy == "http://down":
@@ -868,3 +871,62 @@ def test_result_pages_move_off_a_failing_route(monkeypatch) -> None:
 
     assert sorted(job.ats_id for job in jobs) == ["1001", "1002", "2001", "2002"]
     assert used[None] == 2 and used["http://down"] >= 1
+
+
+def test_a_failed_posting_read_is_tried_on_another_route(monkeypatch) -> None:
+    import ats_scrapers.scrapers.jobbankca as jb
+
+    tried: list[tuple[str, str | None]] = []
+
+    class Client:
+        def __init__(self, *, proxy=None, **_kw) -> None:
+            self.proxy = proxy
+
+        def close(self) -> None:
+            return None
+
+        def get(self, url, **_kw):
+            tried.append((url, self.proxy))
+            if self.proxy == "http://down":
+                return httpx.Response(503, request=httpx.Request("GET", url))
+            return httpx.Response(200, text=(
+                '<div class="job-posting-details-body">'
+                '<span property="description">Weld frames.</span></div>'
+            ), request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(jb.httpx, "Client", Client)
+    scraper = JobBankCAScraper("jobbankca", proxies=["http://down", "http://up"])
+    jobs = [scraper._parse_job(_article(job_id=str(i))) for i in range(6)]
+
+    assert [scraper.get_description(job) for job in jobs] == ["Weld frames."] * 6
+    # A read refused on one route went to the other.
+    by_url: dict[str, list[str | None]] = {}
+    for url, proxy in tried:
+        by_url.setdefault(url, []).append(proxy)
+    assert set(map(tuple, by_url.values())) <= {("http://down", "http://up"), ("http://up",)}
+
+
+def test_least_busy_route_goes_round_and_avoids_the_failed_one() -> None:
+    import ats_scrapers.scrapers.jobbankca as jb
+
+    assert [jb._least_busy([0, 0, 0], turn, None) for turn in range(4)] == [0, 1, 2, 0]
+    assert jb._least_busy([0, 0, 0], 0, 0) == 1
+    assert jb._least_busy([2, 1, 0], 0, 2) == 1
+    # The one route is used even when it failed.
+    assert jb._least_busy([0], 0, 0) == 0
+
+
+def test_close_releases_the_posting_clients(httpx_mock) -> None:
+    scraper = JobBankCAScraper("jobbankca")
+    job = scraper._parse_job(_article(job_id="1"))
+    assert job is not None
+    httpx_mock.add_response(url=str(job.url), text=(
+        '<div class="job-posting-details-body">'
+        '<span property="description">Weld frames.</span></div>'
+    ))
+    scraper.get_description(job)
+    [client] = scraper._detail_clients.values()
+
+    scraper.close()
+
+    assert client.is_closed and not scraper._detail_clients
