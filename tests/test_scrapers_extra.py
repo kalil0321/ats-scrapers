@@ -1511,14 +1511,57 @@ def test_oracle_get_description_raises_on_a_refused_detail(httpx_mock, status) -
 
 @pytest.mark.parametrize(
     "body",
-    [{"text": "<html>Maintenance</html>"}, {"json": {"title": "Error"}}],
-    ids=["not-json", "no-items"],
+    [{"text": "<html>Maintenance</html>"}, {"json": {"title": "Error"}}, {"json": {"items": [None]}}],
+    ids=["not-json", "no-items", "no-requisition"],
 )
 def test_oracle_get_description_raises_on_an_unreadable_answer(httpx_mock, body) -> None:
     httpx_mock.add_response(url=_ORACLE_DETAIL_URL.format(id="001"), **body)
 
     with pytest.raises(ScraperError, match="unreadable body"):
         OracleScraper("https://acme.fa.us2.oraclecloud.com").get_description(_oracle_listed())
+
+
+@pytest.mark.parametrize(
+    "error",
+    [httpx.DecodingError("bad gzip"), httpx.TooManyRedirects("loop")],
+    ids=["undecodable", "redirect-loop"],
+)
+def test_oracle_get_description_raises_on_a_request_error(httpx_mock, error) -> None:
+    httpx_mock.add_exception(error, url=_ORACLE_DETAIL_URL.format(id="001"))
+
+    with pytest.raises(ScraperError, match=type(error).__name__):
+        OracleScraper("https://acme.fa.us2.oraclecloud.com").get_description(_oracle_listed())
+    assert len(httpx_mock.get_requests()) == 1
+
+
+def _oracle_detail_answer(request: httpx.Request) -> httpx.Response:
+    assert request.url.params["finder"] == "ById;Id=001"
+    return httpx.Response(200, json={"items": [{"ExternalDescriptionStr": "Through the route."}]})
+
+
+def test_oracle_get_description_sends_through_the_callers_transport() -> None:
+    transport = httpx.MockTransport(_oracle_detail_answer)
+    scraper = OracleScraper("https://acme.fa.us2.oraclecloud.com")
+    scraper.transport = transport
+
+    assert scraper.get_description(_oracle_listed()) == "Through the route."
+    scraper.close()
+    # The caller's transport outlives the scraper's client.
+    assert transport.handle_request(
+        httpx.Request("GET", _ORACLE_DETAIL_URL.format(id="001"))
+    ).status_code == 200
+
+
+class _AsyncOnlyTransport(httpx.AsyncBaseTransport):
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        return _oracle_detail_answer(request)
+
+
+def test_oracle_get_description_sends_through_an_async_transport() -> None:
+    scraper = OracleScraper("https://acme.fa.us2.oraclecloud.com")
+    scraper.transport = _AsyncOnlyTransport()
+
+    assert scraper.get_description(_oracle_listed()) == "Through the route."
 
 
 def test_oracle_details_share_a_kept_connection(httpx_mock) -> None:

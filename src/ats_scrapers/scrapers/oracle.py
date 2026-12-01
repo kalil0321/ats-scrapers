@@ -41,7 +41,7 @@ from urllib.parse import urlparse
 import httpx
 
 from ats_scrapers.exceptions import ScraperError
-from ats_scrapers.fetch import proxy_url_from_env
+from ats_scrapers.fetch import borrowed_transport, proxy_url_from_env
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._engagement import engagement_from_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -169,7 +169,12 @@ class OracleScraper(BaseScraper):
         source_id = _oracle_source_id(job)
         if not source_id or not base.startswith(("http://", "https://")):
             return None
-        detail = self._read_detail(_detail_url(base), source_id)
+        url = _detail_url(base)
+        if self.transport is not None and not isinstance(self.transport, httpx.BaseTransport):
+            # A transport that only sends asynchronous requests.
+            detail = self._run_sync(self._read_detail_async(url, source_id))
+        else:
+            detail = self._read_detail(url, source_id)
         copy = job.model_copy()
         if detail is not None:
             _apply_detail(copy, detail)
@@ -196,6 +201,12 @@ class OracleScraper(BaseScraper):
             except httpx.TransportError as exc:
                 failure = type(exc).__name__
                 continue
+            except httpx.HTTPError as exc:
+                # A body that cannot be decoded, a redirect loop: not transient.
+                raise ScraperError(
+                    f"Oracle ({url}) could not read the detail of {source_id}: "
+                    f"{type(exc).__name__}: {exc}"
+                ) from exc
             if response.status_code in _RETRYABLE_STATUSES:
                 failure = str(response.status_code)
                 retry_after = response.headers.get("Retry-After", "")
@@ -217,20 +228,38 @@ class OracleScraper(BaseScraper):
             f"{DETAIL_ATTEMPTS} attempts (last: {failure})"
         )
 
+    async def _read_detail_async(self, url: str, source_id: str) -> dict[str, Any] | None:
+        async with self.make_fetcher() as fetch:
+            response = await fetch.request("GET", url, params=_detail_params(source_id))
+        try:
+            return _detail_record(response.json())
+        except ValueError as exc:
+            raise ScraperError(
+                f"Oracle ({url}) answered the detail of {source_id} with an unreadable body"
+            ) from exc
+
     def _detail_client(self) -> httpx.Client:
         """The client ``get_description`` reads with, kept open between calls:
         a new one per posting costs more CPU than the request itself."""
         with self._detail_lock:
             if self._detail_http is None:
-                proxy = self.proxy if self.proxy is not None else proxy_url_from_env()
-                client = httpx.Client(
-                    timeout=self.timeout,
-                    follow_redirects=True,
-                    headers=type(self).default_headers,
-                    proxy=proxy or None,
-                    # An explicit "" is a direct route: HTTPS_PROXY and friends must not apply.
-                    trust_env=proxy != "",
-                )
+                if self.transport is not None:
+                    client = httpx.Client(
+                        timeout=self.timeout,
+                        follow_redirects=True,
+                        headers=type(self).default_headers,
+                        transport=borrowed_transport(self.transport),
+                    )
+                else:
+                    proxy = self.proxy if self.proxy is not None else proxy_url_from_env()
+                    client = httpx.Client(
+                        timeout=self.timeout,
+                        follow_redirects=True,
+                        headers=type(self).default_headers,
+                        proxy=proxy or None,
+                        # An explicit "" is a direct route: HTTPS_PROXY and friends must not apply.
+                        trust_env=proxy != "",
+                    )
                 self._detail_finalizer = weakref.finalize(self, client.close)
                 self._detail_http = client
             return self._detail_http
@@ -474,13 +503,12 @@ def _detail_params(source_id: str) -> dict[str, str]:
 
 def _detail_record(data: Any) -> dict[str, Any] | None:
     """The requisition in a detail answer; ``None`` when it holds none (the
-    posting is no longer posted). ``ValueError`` for an answer without the
-    list, which says nothing about the posting."""
+    posting is no longer posted). ``ValueError`` for any other shape, which
+    says nothing about the posting."""
     items = data.get("items") if isinstance(data, dict) else None
-    if not isinstance(items, list):
-        raise ValueError("the detail answer has no items")
-    record = items[0] if items else None
-    return record if isinstance(record, dict) else None
+    if not isinstance(items, list) or (items and not isinstance(items[0], dict)):
+        raise ValueError("the detail answer holds no requisition list")
+    return items[0] if items else None
 
 
 def _apply_detail(job: Job, detail: dict[str, Any]) -> None:
