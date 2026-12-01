@@ -8,7 +8,10 @@ through the GraphQL query join.com's own company page uses.
 
 ``GET /api/public/companies/{id}/jobs`` is not used: it rejects
 ``pageSize`` above 5 with a 422 and rate-limits per IP (about 2 req/s,
-nginx 429 without ``Retry-After``).
+nginx 429 without ``Retry-After``). ``publicJobs`` is limited per IP too
+(a ``TOO_MANY_REQUESTS`` error past about 10 requests a second). The
+company page embeds the first jobs of the same search with their total,
+so a company whose page counts no job is not queried.
 
 After the listing pass we enrich each job with the schema.org JSON-LD
 JobPosting block on its detail page (description body, baseSalary,
@@ -89,6 +92,14 @@ _JSON_LD_RE = re.compile(
     re.IGNORECASE,
 )
 _TAG_RE = re.compile(r"<[^>]+>")
+# The company page's own job search: its first jobs, then
+# ``"pagination":{...,"total":N}`` and the filters applied. The total also
+# counts entries the search index lists without a job, so unfiltered it is
+# never below what ``publicJobs`` gives.
+_LISTED_TOTAL_RE = re.compile(
+    r'"jobs":\{"items":\[(?:(?!"pagination").)*?\],"pagination":\{[^{}]*"total":(\d+)\},'
+    r'"filters":(\{\}?)'
+)
 
 
 @ScraperRegistry.register(ATSType.JOIN_COM)
@@ -97,8 +108,8 @@ class JoinComScraper(BaseScraper):
 
     async def afetch(self) -> list[Job]:
         async with self.make_fetcher() as fetch:
-            company_id = await self._resolve_company_id(fetch)
-            items = await self._list_items(fetch, company_id)
+            company_id, listed = await self._resolve_company(fetch)
+            items = [] if listed == 0 else await self._list_items(fetch, company_id)
             all_jobs = [self._parse_job(item) for item in items]
 
             if self.include_descriptions and all_jobs:
@@ -144,7 +155,9 @@ class JoinComScraper(BaseScraper):
             return
         _apply_jsonld_to_job(job, response.text)
 
-    async def _resolve_company_id(self, fetch: Fetcher) -> str:
+    async def _resolve_company(self, fetch: Fetcher) -> tuple[str, int | None]:
+        """The company id, and the number of jobs its page counts (None when
+        the page does not tell)."""
         response = await fetch.request(
             "GET", f"{BASE_URL}/companies/{self.company_slug}", handled={410}
         )
@@ -181,7 +194,7 @@ class JoinComScraper(BaseScraper):
                     f"different tenant (domain={resolved_domain!r}, "
                     f"id={resolved_id}) — likely a placeholder/cached page"
                 )
-            return resolved_id
+            return resolved_id, _listed_total(body)
         # Fallbacks for pages that don't include the domain field. These
         # don't get a domain check, so they're a last resort.
         for pattern in (
@@ -190,7 +203,7 @@ class JoinComScraper(BaseScraper):
         ):
             match = re.search(pattern, body)
             if match:
-                return match.group(1)
+                return match.group(1), None
         raise ScraperError(
             f"join.com page for {self.company_slug} did not expose a company id"
         )
@@ -493,3 +506,12 @@ def _parse_iso(value: str | None) -> datetime | None:
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
+
+
+def _listed_total(body: str) -> int | None:
+    """The number of jobs the company page's search counts, or None unless
+    the page has exactly one search and it is unfiltered."""
+    searches = _LISTED_TOTAL_RE.findall(body)
+    if len(searches) != 1 or searches[0][1] != "{}":
+        return None
+    return int(searches[0][0])
