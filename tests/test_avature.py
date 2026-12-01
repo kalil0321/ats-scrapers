@@ -832,6 +832,155 @@ def test_get_description_falls_back_to_the_cloud_browser(monkeypatch, httpx_mock
     assert scraper.get_description(job) == "Build the scraper."
 
 
+class _OneAtATimeBrowser(FakeBrowser):
+    """Fails a page that starts while another one is loading, as Avature refuses
+    the browser's address when its pages overlap."""
+
+    def __init__(self, pages: dict[str, RenderedPage]) -> None:
+        super().__init__(pages)
+        self.loading = 0
+
+    async def render(self, url: str) -> RenderedPage:
+        import asyncio
+
+        self.loading += 1
+        try:
+            await asyncio.sleep(0.02)
+            if self.loading > 1:
+                raise RuntimeError(f"{url} answered 406")
+            return await super().render(url)
+        finally:
+            self.loading -= 1
+
+
+def test_job_pages_in_the_cloud_browser_go_one_at_a_time_up_to_a_cap(monkeypatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    import ats_scrapers.scrapers.avature as av
+
+    monkeypatch.setattr(av, "BROWSER_DETAIL_PAGES", 6)
+    urls = [f"https://acme.avature.net/careers/JobDetail/Engineer/{i}" for i in range(8)]
+    browser = _OneAtATimeBrowser({
+        url: RenderedPage(html=_detail_page(f"Posting {i}."), url=url) for i, url in enumerate(urls)
+    })
+    scraper = AvatureScraper("acme", cloud_browser=browser)
+    scraper._reader = "browser"
+    jobs = scraper._parse_page(
+        "".join(f'<a href="{url}">Engineer {i}</a>' for i, url in enumerate(urls)),
+        "https://acme.avature.net", "acme",
+    )
+
+    def describe(job):
+        try:
+            return scraper.get_description(job)
+        except ScraperError as exc:
+            return exc
+
+    with ThreadPoolExecutor(4) as pool:
+        texts = list(pool.map(describe, jobs))
+
+    read = [text for text in texts if isinstance(text, str)]
+    assert len(read) == len(browser.requested) == 6
+    assert all(text.startswith("Posting ") for text in read)
+    # Past the cap a read fails, so the caller keeps any cached text.
+    assert sum(isinstance(text, ScraperError) for text in texts) == 2
+
+
+def test_a_board_read_in_the_browser_reads_its_job_pages_one_at_a_time_up_to_a_cap(
+    refused_to_httpcloak, monkeypatch,
+) -> None:
+    import ats_scrapers.scrapers.avature as av
+
+    monkeypatch.setattr(av, "BROWSER_DETAIL_PAGES", 5)
+    listing = "https://acme.avature.net/careers/SearchJobs/?jobOffset=0&jobRecordsPerPage=12"
+    urls = [f"https://acme.avature.net/careers/JobDetail/Engineer/{i}" for i in range(8)]
+    browser = _OneAtATimeBrowser({
+        listing: RenderedPage(
+            html="".join(f'<a href="{url}">Engineer {i}</a>' for i, url in enumerate(urls)),
+            url=listing,
+        ),
+        **{url: RenderedPage(html=_detail_page(f"Posting {i}."), url=url) for i, url in enumerate(urls)},
+    })
+
+    read = AvatureScraper("acme", cloud_browser=browser).fetch()
+
+    assert len(read) == 8
+    described = [job for job in read if job.description]
+    assert len(described) == 5
+    assert all(job.description.startswith("Posting ") for job in described)
+
+
+def _widget_pages(count: int) -> tuple[list[str], dict[str, RenderedPage]]:
+    """Job pages that each load their body from a widget, and the widgets."""
+    urls = [f"https://acme.avature.net/careers/JobDetail/Engineer/{i}" for i in range(count)]
+    pages: dict[str, RenderedPage] = {}
+    for i, url in enumerate(urls):
+        widget = f"https://acme.avature.net/careers/JobDetailWidget?jobId={i}"
+        pages[url] = RenderedPage(
+            html='<div id="jobDetailWidget"></div><script>var widgets = {"jobDetailWidget": '
+            f'{{"jobDetailWidgetEnable": 1, "url": "{widget}"}}}};</script>',
+            url=url,
+        )
+        pages[widget] = RenderedPage(html=_detail_page(f"Posting {i}."), url=widget)
+    return urls, pages
+
+
+def test_every_browser_render_of_a_job_counts_against_the_cap(monkeypatch) -> None:
+    """A job page and the widget it loads are two renders."""
+    import ats_scrapers.scrapers.avature as av
+
+    monkeypatch.setattr(av, "BROWSER_DETAIL_PAGES", 5)
+    urls, pages = _widget_pages(4)
+    browser = FakeBrowser(pages)
+    scraper = AvatureScraper("acme", cloud_browser=browser)
+    scraper._reader = "browser"
+    jobs = scraper._parse_page(
+        "".join(f'<a href="{url}">Engineer {i}</a>' for i, url in enumerate(urls)),
+        "https://acme.avature.net", "acme",
+    )
+
+    texts = []
+    for job in jobs:
+        try:
+            texts.append(scraper.get_description(job))
+        except ScraperError:
+            texts.append("refused")
+
+    assert len(browser.requested) == 5
+    assert texts[:2] == ["Posting 0.", "Posting 1."]
+    assert texts[3] == "refused"
+
+
+def test_a_browser_fetch_counts_widget_renders_against_the_cap(
+    refused_to_httpcloak, monkeypatch,
+) -> None:
+    import ats_scrapers.scrapers.avature as av
+
+    monkeypatch.setattr(av, "BROWSER_DETAIL_PAGES", 5)
+    urls, pages = _widget_pages(4)
+    listing = "https://acme.avature.net/careers/SearchJobs/?jobOffset=0&jobRecordsPerPage=12"
+    pages[listing] = RenderedPage(
+        html="".join(f'<a href="{url}">Engineer {i}</a>' for i, url in enumerate(urls)), url=listing,
+    )
+
+    class SlowBrowser(FakeBrowser):
+        """Yields while a page loads, as a remote browser does."""
+
+        async def render(self, url: str) -> RenderedPage:
+            import asyncio
+
+            await asyncio.sleep(0.01)
+            return await super().render(url)
+
+    browser = SlowBrowser(pages)
+
+    read = AvatureScraper("acme", cloud_browser=browser).fetch()
+
+    assert len(read) == 4
+    assert len([url for url in browser.requested if url != listing]) == 5
+    assert sum(1 for job in read if job.description) == 2
+
+
 def test_cloud_browser_must_be_a_cloud_browser() -> None:
     with pytest.raises(TypeError, match="CloudBrowser"):
         AvatureScraper("acme", cloud_browser="wss://browser.example")  # type: ignore[arg-type]
@@ -1312,6 +1461,133 @@ def test_search_that_ignores_the_order_is_not_taken_for_read(
 
     assert len(read) == 24
     assert "no filter splits it" in caplog.text
+
+
+class RedirectedBoard(CappedBoard):
+    """A ``CappedBoard`` served on a portal of its own: its avature.net search
+    redirects there and drops the query on the way. Its pages link the next
+    one, filters kept."""
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.host == "acme.avature.net" and "SearchJobs" in request.url.path:
+            return httpx.Response(302, headers={"Location": "https://careers.acme.com/en_US/jobs/SearchJobs"})
+        params = dict(parse_qsl(request.url.query.decode()))
+        params.setdefault("jobOffset", "0")
+        response = super().__call__(httpx.Request("GET", request.url.copy_with(params=params)))
+        offset = int(params["jobOffset"])
+        if response.status_code == 200 and response.text.count("/JobDetail/") == 12:
+            following = {**params, "jobOffset": str(offset + 12)}
+            link = "?" + "&amp;".join(f"{k}={v}" for k, v in following.items())
+            response = httpx.Response(200, text=response.text.replace(
+                "</body>", f'<a href="{link}">next</a></body>'
+            ))
+        return response
+
+
+def test_capped_board_on_a_portal_that_drops_the_query_is_split_there(
+    httpx_mock, offset_cap,
+) -> None:
+    jobs = [{"id": str(i), "732": "A" if i % 2 else "B"} for i in range(40)]
+    board = RedirectedBoard(jobs, {"732": ["A", "B"]}, cap=offset_cap)
+    httpx_mock.add_callback(board, is_reusable=True)
+
+    read = AvatureScraper("acme").fetch()
+
+    assert _ids(read) == {str(i) for i in range(40)}
+    # Each slice is read once, on the portal, where its filter holds.
+    assert sorted((p["732"], offset) for p, offset in board.searches if p.get("732")) == [
+        ("A", 0), ("A", 12), ("B", 0), ("B", 12),
+    ]
+
+
+def test_long_board_is_read_pages_ahead_and_no_further_than_that_past_its_end(httpx_mock) -> None:
+    import asyncio
+
+    import ats_scrapers.scrapers.avature as av
+
+    board = CappedBoard([{"id": str(i)} for i in range(100)], {}, cap=10_000)
+    in_flight = 0
+    most = 0
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal in_flight, most
+        in_flight += 1
+        most = max(most, in_flight)
+        await asyncio.sleep(0.01)
+        in_flight -= 1
+        return board(request)
+
+    httpx_mock.add_callback(respond, is_reusable=True)
+
+    read = AvatureScraper("acme", include_descriptions=False).fetch()
+
+    assert _ids(read) == {str(i) for i in range(100)}
+    assert most == av.PAGES_AHEAD + 1
+    offsets = sorted(offset for _, offset in board.searches)
+    # Every page once; the last one holds 4 jobs, and at most the pages asked
+    # for ahead of it go past the end.
+    assert offsets[:9] == list(range(0, 108, 12))
+    assert len(offsets) == len(set(offsets)) <= 9 + av.PAGES_AHEAD
+
+
+def test_no_page_is_asked_for_ahead_at_or_past_the_offset_cap(httpx_mock, offset_cap) -> None:
+    jobs = [{"id": str(i), "732": "A" if i % 2 else "B"} for i in range(40)]
+    board = CappedBoard(jobs, {"732": ["A", "B"]}, cap=offset_cap)
+    httpx_mock.add_callback(board, is_reusable=True)
+
+    read = AvatureScraper("acme", include_descriptions=False).fetch()
+
+    assert len(read) == 40
+    assert max(offset for _, offset in board.searches) == offset_cap
+
+
+def test_a_page_ahead_keeps_the_links_own_separators() -> None:
+    import ats_scrapers.scrapers.avature as av
+
+    url = "https://acme.avature.net/careers/SearchJobs/?732=A;jobOffset=24;jobRecordsPerPage=12"
+
+    later = av._at_offset(url, 24, 36)
+
+    assert later == "https://acme.avature.net/careers/SearchJobs/?732=A;jobOffset=36;jobRecordsPerPage=12"
+    assert av._page_key(later, 36) == av._page_key(
+        "https://acme.avature.net/careers/SearchJobs/?jobRecordsPerPage=12&jobOffset=36&732=A", 36,
+    )
+    assert av._at_offset(url, 12, 36) is None
+
+
+def test_a_board_read_through_httpcloak_asks_for_no_page_ahead(monkeypatch) -> None:
+    import threading
+    import time
+
+    import ats_scrapers.scrapers.avature as av
+
+    rows = [f'<a href="/careers/JobDetail/Job/{i}">Job {i}</a>' for i in range(100)]
+    lock = threading.Lock()
+    loading = most = 0
+
+    def page(self, base, offset, url=None, *, first=True):
+        nonlocal loading, most
+        with lock:
+            loading += 1
+            most = max(most, loading)
+        time.sleep(0.01)
+        with lock:
+            loading -= 1
+        return "<html><body>" + "".join(rows[offset:offset + 12]) + "</body></html>", base
+
+    monkeypatch.setattr(av.AvatureScraper, "_fetch_direct", _raise_blocked)
+    monkeypatch.setattr(av.AvatureScraper, "_fetch_page_via_httpcloak_sync", page)
+
+    read = AvatureScraper("acme", include_descriptions=False).fetch()
+
+    assert len(read) == 100
+    assert most == 1
+
+
+async def _raise_blocked(self, base, company):
+    import ats_scrapers.scrapers.avature as av
+
+    raise av._BlockedTenantError(base)
 
 
 def test_board_under_the_offset_cap_is_read_in_one_pass(httpx_mock, offset_cap) -> None:

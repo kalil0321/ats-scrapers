@@ -73,6 +73,15 @@ from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 PAGE_SIZE = 12  # Avature's default page size.
 MAP_PAGE_SIZE = 30  # SearchJobsMaps pages use a different offset scheme.
 MAX_PAGES = 1_000  # Runaway guard; a walk also stops on a page with no new jobs.
+# Job pages of a board read in the cloud browser go through it one at a time:
+# the browser has one address, which Avature refuses (406) or challenges once
+# its pages overlap. At most this many per scraper, so a board's backlog of
+# pages without a description is read over several runs.
+BROWSER_DETAIL_PAGES = 600
+# Pages a walk asks for ahead of the one it reads, once two pages showed how
+# the search pages: a board of thousands of jobs is otherwise read one page at
+# a time, a page every few seconds. Pages past the end are not read.
+PAGES_AHEAD = 3
 MAX_RETRIES = 3
 RETRY_BASE_DELAY = 1.5
 # Seconds before each new try of a request refused with 406 once the board
@@ -85,7 +94,7 @@ ROUTE_REST_SECONDS = 300.0
 # tenants are mid-sized (most under 200 jobs), so 6 keeps load light
 # without prolonging the per-tenant runtime.
 DETAIL_CONCURRENCY = 6
-# Job pages a cloud browser renders at once.
+# Listing pages a cloud browser renders at once.
 BROWSER_DETAIL_CONCURRENCY = 4
 # Listing pages requested at once; slices of a large board are read in parallel.
 LISTING_CONCURRENCY = 4
@@ -269,6 +278,9 @@ class _Board:
     jobs: dict[str, Job] = field(default_factory=dict)
     # ``(param, values)`` that can split a capped search, in the order tried.
     filters: list[tuple[str, list[str]]] = field(default_factory=list)
+    # Pages a walk asks for ahead: only where a page given up can be stopped
+    # (httpx), not where it runs on in a thread or a browser.
+    pages_ahead: int = 0
 
 
 @dataclass(eq=False)
@@ -378,6 +390,8 @@ class AvatureScraper(BaseScraper):
         self._reader: str | None = None
         self._detail_lock = threading.Lock()
         self._detail_finalizers: list[weakref.finalize] = []
+        self._browser_detail_lock = threading.Lock()
+        self._browser_details = 0
         slug = company_slug.strip()
         if slug.startswith(("http://", "https://")):
             self.company_slug = require_http_url(slug, provider="AvatureScraper")
@@ -403,9 +417,16 @@ class AvatureScraper(BaseScraper):
         if not job.description and browser is not None and reader in (None, "browser"):
 
             async def run() -> None:
-                await self._read_detail(job, lambda url: self._get_page_via_browser(browser, url))
+                await self._read_detail(job, lambda url: self._get_detail_via_browser(browser, url))
 
-            self._run_sync(run())
+            with self._browser_detail_lock:
+                if self._browser_details >= BROWSER_DETAIL_PAGES:
+                    # A failed read: the caller keeps a cached text.
+                    raise ScraperError(
+                        f"Avature ({self.company_slug}): {BROWSER_DETAIL_PAGES} job pages "
+                        "already read in the cloud browser"
+                    )
+                self._run_sync(run())
         return job.description
 
     def close(self) -> None:
@@ -744,7 +765,9 @@ class AvatureScraper(BaseScraper):
                     return None
                 return response.json()
 
-            all_jobs = await self._read_board(page, options, base, company)
+            all_jobs = await self._read_board(
+                page, options, base, company, pages_ahead=PAGES_AHEAD,
+            )
             self._reader = "httpx"
 
             # Per-job detail fetch — Avature's search-results page has
@@ -807,7 +830,8 @@ class AvatureScraper(BaseScraper):
         self._reader = "browser"
 
         if self.include_descriptions:
-            sem = asyncio.Semaphore(BROWSER_DETAIL_CONCURRENCY)
+            # Job pages go one at a time: see BROWSER_DETAIL_PAGES.
+            sem = asyncio.Semaphore(1)
             await asyncio.gather(*(
                 self._enrich_with_detail_via_browser(browser, sem, job)
                 for job in all_jobs
@@ -817,11 +841,21 @@ class AvatureScraper(BaseScraper):
     async def _enrich_with_detail_via_browser(
         self, browser: CloudBrowser, sem: asyncio.Semaphore, job: Job,
     ) -> None:
-        async def get(url: str) -> str | None:
-            async with sem:
-                return await self._get_page_via_browser(browser, url)
+        # The whole read holds the semaphore: a job's widget renders before the
+        # next job's page, so pages alone cannot spend the cap.
+        async with sem:
+            if self._browser_details < BROWSER_DETAIL_PAGES:
+                await self._read_detail(
+                    job, lambda url: self._get_detail_via_browser(browser, url),
+                )
 
-        await self._read_detail(job, get)
+    async def _get_detail_via_browser(self, browser: CloudBrowser, url: str) -> str | None:
+        """A job page, or the widget it loads its body from, rendered in the
+        browser and counted against ``BROWSER_DETAIL_PAGES``; None past it."""
+        if self._browser_details >= BROWSER_DETAIL_PAGES:
+            return None
+        self._browser_details += 1
+        return await self._get_page_via_browser(browser, url)
 
     async def _get_page_via_browser(self, browser: CloudBrowser, url: str) -> str | None:
         try:
@@ -957,9 +991,11 @@ class AvatureScraper(BaseScraper):
         options: _OptionsFetch | None,
         base: str,
         company: str,
+        *,
+        pages_ahead: int = 0,
     ) -> list[Job]:
         """Every job of the board, split by search filter past ``OFFSET_CAP``."""
-        board = _Board(fetch, base, company)
+        board = _Board(fetch, base, company, pages_ahead=pages_ahead)
         url = _paginated_search_url(base, 0)
         listing = await self._walk(board, url)
         _keep(board.jobs, listing.jobs)
@@ -974,7 +1010,7 @@ class AvatureScraper(BaseScraper):
             )
             # A filter the board URL already sets keeps its value.
             preset = frozenset(key for key, _ in parse_qsl(urlparse(_search_url(base)).query))
-            await self._split(board, url, listing, preset)
+            await self._split(board, _landed_search(url, listing.first_url), listing, preset)
         return list(board.jobs.values())
 
     async def _split(
@@ -1084,59 +1120,78 @@ class AvatureScraper(BaseScraper):
         first_met: int | None = None
         page_size = _page_size(base)
         offset, target = 0, url
-        for page_num in range(MAX_PAGES):
-            try:
-                html_text, page_url = await board.fetch(target, offset)
-            except _OffsetCapError:
-                listing.capped = True
-                return listing
-            except _ListingStoppedError:
-                listing.stopped = True
-                return listing
-            page_jobs = self._parse_page(html_text, base, board.company)
-            if page_num == 0:
-                listing.first_html, listing.first_url = html_text, page_url
-                if not page_jobs:
-                    _check_empty_listing(html_text, page_url, base)
-            elif not page_jobs and offset >= OFFSET_CAP:
-                # A browser shows the 406 refusal as a page without jobs.
-                listing.capped = True
-                return listing
-            new = [j for j in page_jobs if j.ats_id not in seen]
-            if not new:
-                return listing
-            seen.update(j.ats_id for j in new)
-            listing.jobs.extend(new)
-            if meet is not None:
-                for job in page_jobs:
-                    place = meet.get(job.ats_id)
-                    if place is None:
-                        continue
-                    if first_met is None:
-                        first_met = place
-                    elif place < first_met:
-                        listing.met = True
-                if listing.met:
+        # Pages asked for ahead, by where they sit in the search.
+        ahead: dict[tuple[Any, ...], asyncio.Future[tuple[str, str]]] = {}
+        try:
+            for page_num in range(MAX_PAGES):
+                pending = ahead.pop(_page_key(target, offset), None)
+                try:
+                    html_text, page_url = await (
+                        pending if pending is not None else board.fetch(target, offset)
+                    )
+                except _OffsetCapError:
+                    listing.capped = True
                     return listing
-            listing.tail = (offset, [j.ats_id for j in page_jobs])
-            if page_num < 2:
-                listing.head = [j.ats_id for j in listing.jobs]
-            following = _next_page(
-                html_text, page_url, offset, len(page_jobs), page_size
-            )
-            if following is None:
-                return listing
-            if (
-                page_num == 1
-                and parent is not None
-                and listing.head == parent.head
-                and await self._lists_tail_of(board, url, parent, offset)
-            ):
-                listing.repeats_parent = True
-                return listing
-            offset, link = following
-            target = link or _with_query(url, _pagination_items(base, offset))
-        raise _page_guard_error(base, len(listing.jobs))
+                except _ListingStoppedError:
+                    listing.stopped = True
+                    return listing
+                page_jobs = self._parse_page(html_text, base, board.company)
+                if page_num == 0:
+                    listing.first_html, listing.first_url = html_text, page_url
+                    if not page_jobs:
+                        _check_empty_listing(html_text, page_url, base)
+                elif not page_jobs and offset >= OFFSET_CAP:
+                    # A browser shows the 406 refusal as a page without jobs.
+                    listing.capped = True
+                    return listing
+                new = [j for j in page_jobs if j.ats_id not in seen]
+                if not new:
+                    return listing
+                seen.update(j.ats_id for j in new)
+                listing.jobs.extend(new)
+                if meet is not None:
+                    for job in page_jobs:
+                        place = meet.get(job.ats_id)
+                        if place is None:
+                            continue
+                        if first_met is None:
+                            first_met = place
+                        elif place < first_met:
+                            listing.met = True
+                    if listing.met:
+                        return listing
+                listing.tail = (offset, [j.ats_id for j in page_jobs])
+                if page_num < 2:
+                    listing.head = [j.ats_id for j in listing.jobs]
+                following = _next_page(
+                    html_text, page_url, offset, len(page_jobs), page_size
+                )
+                if following is None:
+                    return listing
+                if (
+                    page_num == 1
+                    and parent is not None
+                    and listing.head == parent.head
+                    and await self._lists_tail_of(board, url, parent, offset)
+                ):
+                    listing.repeats_parent = True
+                    return listing
+                step = following[0] - offset
+                offset, link = following
+                target = link or _with_query(url, _pagination_items(base, offset))
+                if page_num >= 1 and meet is None and step > 0:
+                    for later in range(offset + step, offset + step * (board.pages_ahead + 1), step):
+                        if later >= OFFSET_CAP:
+                            break
+                        later_target = _at_offset(target, offset, later)
+                        key = _page_key(later_target, later) if later_target else None
+                        if key is not None and key not in ahead:
+                            ahead[key] = asyncio.ensure_future(board.fetch(later_target, later))
+            raise _page_guard_error(base, len(listing.jobs))
+        finally:
+            for pending in ahead.values():
+                pending.cancel()
+            await asyncio.gather(*ahead.values(), return_exceptions=True)
 
     async def _lists_tail_of(
         self, board: _Board, url: str, parent: _Listing, read_to: int,
@@ -1299,6 +1354,52 @@ def _search_url(base: str) -> str:
     return urlunparse(
         (parsed.scheme, parsed.netloc, search_path, "", parsed.query, parsed.fragment)
     )
+
+
+def _landed_search(asked: str, landed: str) -> str:
+    """The search ``asked`` on the page it redirected to. A portal that drops
+    the query on the way would make every filtered slice the whole search."""
+    request, page = urlparse(asked), urlparse(landed)
+    if not page.netloc or (page.netloc, page.path.rstrip("/")) == (
+        request.netloc, request.path.rstrip("/"),
+    ):
+        return asked
+    landed_search = urlunparse(page._replace(path=page.path.rstrip("/") + "/", fragment=""))
+    return _with_query(landed_search, parse_qsl(request.query, keep_blank_values=True))
+
+
+_OFFSET_PARAM_RE = re.compile(r"^(?:job|project|pipeline|folder)Offset$")
+# A query's parameters: ``&`` or ``;`` between them, as Avature's links use both.
+_QUERY_ITEM_RE = re.compile(r"[^&;]+")
+
+
+def _at_offset(url: str, offset: int, later: int) -> str | None:
+    """``url``, the page at ``offset``, with ``later`` in its place; ``None``
+    when the offset is not one parameter of it."""
+    parsed = urlparse(url)
+    items = _QUERY_ITEM_RE.findall(parsed.query)
+    places = [
+        i for i, item in enumerate(items)
+        if _OFFSET_PARAM_RE.match(item.partition("=")[0]) and item.partition("=")[2] == str(offset)
+    ]
+    if len(places) != 1:
+        return None
+    name = items[places[0]].partition("=")[0]
+    query = re.sub(
+        rf"(^|[&;]){re.escape(name)}={offset}(?=$|[&;])", rf"\g<1>{name}={later}", parsed.query,
+    )
+    return urlunparse(parsed._replace(query=query))
+
+
+def _page_key(url: str, offset: int) -> tuple[Any, ...]:
+    """Where a listing page sits: its search, whatever the order of the query,
+    and its offset."""
+    parsed = urlparse(url)
+    params = sorted(
+        item.partition("=")[::2] for item in _QUERY_ITEM_RE.findall(parsed.query)
+        if not _OFFSET_PARAM_RE.match(item.partition("=")[0])
+    )
+    return (parsed.netloc.lower(), parsed.path.rstrip("/"), tuple(params), offset)
 
 
 def _paginated_search_url(base: str, offset: int) -> str:
