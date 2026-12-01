@@ -1555,6 +1555,25 @@ def test_detail_fails_once_no_route_connects(httpx_mock) -> None:
     assert len(routes) == 1 + ba.DETAIL_ATTEMPTS
 
 
+def test_a_network_error_rests_a_route_less_than_a_refusal(
+    httpx_mock, monkeypatch
+) -> None:
+    import ats_scrapers.scrapers.bundesagentur as ba
+
+    clock = [1_000.0]
+    monkeypatch.setattr(ba.time, "monotonic", lambda: clock[0])
+    routes = _routes_that_cannot_connect(httpx_mock, {0})
+    scraper = BundesagenturScraper("any", proxies=[None, "http://a.example:3128"])
+
+    scraper.get_description(_listed("1"))
+    clock[0] += ba.NETWORK_COOL_OFF
+    scraper.get_description(_listed("2"))
+
+    # Back on the first route once its shorter rest is over.
+    assert routes == [0, 1, 0, 1]
+    assert scraper.detail_failures == {"ConnectError": 2}
+
+
 def test_pacers_must_match_the_routes() -> None:
     with pytest.raises(ValueError, match="one pacer for each route"):
         BundesagenturScraper(

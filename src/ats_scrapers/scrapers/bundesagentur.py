@@ -118,9 +118,12 @@ RETRY_JITTER = 0.5  # ± fraction added to each backoff so concurrent
 MAX_BLOCKED_ATTEMPTS = 14
 RETRY_MAX_DELAY = 120.0
 MAX_TRANSIENT_FAILURES = 5_000
-# With several proxies, a route that met a 403, a 429 or a network error
-# rests this long, and requests go through the next route in the meantime.
+# With several proxies, a route that met a 403 or a 429 rests this long, and
+# requests go through the next route in the meantime.
 ROUTE_COOL_OFF = 300.0
+# A route that met a network error rests this long: a slow or dropped
+# connection says less about the address than a refusal.
+NETWORK_COOL_OFF = 30.0
 # Requests for one posting's detail before ``get_description`` gives up on it.
 DETAIL_ATTEMPTS = 3
 # The API closes a connection after 2 idle seconds: one kept longer may be
@@ -315,8 +318,10 @@ def _route_awake(resting_until: list[float]) -> bool:
     return any(until <= now for until in resting_until)
 
 
-def _rest_route(resting_until: list[float], index: int) -> None:
-    resting_until[index] = time.monotonic() + ROUTE_COOL_OFF
+def _rest_route(
+    resting_until: list[float], index: int, seconds: float = ROUTE_COOL_OFF
+) -> None:
+    resting_until[index] = time.monotonic() + seconds
     logger.debug("Bundesagentur route %d rests", index)
 
 
@@ -368,8 +373,8 @@ class _Routes(httpx.AsyncBaseTransport):
         self._busy[index] -= 1
         self._freed.set()
 
-    def _rest(self, index: int) -> None:
-        _rest_route(self._resting_until, index)
+    def _rest(self, index: int, seconds: float = ROUTE_COOL_OFF) -> None:
+        _rest_route(self._resting_until, index, seconds)
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         index = await self._acquire()
@@ -378,7 +383,7 @@ class _Routes(httpx.AsyncBaseTransport):
             response = await self._transports[index].handle_async_request(request)
         except BaseException as exc:
             if isinstance(exc, httpx.TransportError):
-                self._rest(index)
+                self._rest(index, NETWORK_COOL_OFF)
             self._release(index)
             raise
         if response.status_code in (403, 429):
@@ -387,7 +392,7 @@ class _Routes(httpx.AsyncBaseTransport):
         if isinstance(response.stream, httpx.AsyncByteStream):
             response.stream = _RouteBody(
                 response.stream,
-                functools.partial(self._rest, index),
+                functools.partial(self._rest, index, NETWORK_COOL_OFF),
                 functools.partial(self._release, index),
             )
         else:
@@ -456,6 +461,8 @@ class BundesagenturScraper(BaseScraper):
         # Retried 403 / 429 / 5xx responses by status, and network errors by
         # exception name, for the last run.
         self.transient_failures: Counter[str] = Counter()
+        # The same for detail reads, since this scraper was made.
+        self.detail_failures: Counter[str] = Counter()
         self._detail_clients: dict[int, httpx.Client] = {}
         self._detail_finalizers: list[weakref.finalize] = []
         self._detail_lock = threading.Lock()
@@ -505,8 +512,10 @@ class BundesagenturScraper(BaseScraper):
                     url, headers=_HEADERS, extensions={"route": index}
                 )
             except httpx.TransportError as exc:
-                _rest_route(self._resting_until, index)
+                _rest_route(self._resting_until, index, NETWORK_COOL_OFF)
                 failure, retry_after = type(exc).__name__, None
+                with self._detail_lock:
+                    self.detail_failures[failure] += 1
                 if handed_over < len(self.proxies) - 1 and _route_awake(
                     self._resting_until
                 ):
@@ -530,6 +539,8 @@ class BundesagenturScraper(BaseScraper):
                     _rest_route(self._resting_until, index)
                 failure = str(response.status_code)
                 retry_after = response.headers.get("Retry-After")
+                with self._detail_lock:
+                    self.detail_failures[failure] += 1
             attempts += 1
             if attempts >= DETAIL_ATTEMPTS:
                 raise ScraperError(
