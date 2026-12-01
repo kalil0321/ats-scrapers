@@ -278,6 +278,9 @@ class _Board:
     jobs: dict[str, Job] = field(default_factory=dict)
     # ``(param, values)`` that can split a capped search, in the order tried.
     filters: list[tuple[str, list[str]]] = field(default_factory=list)
+    # Pages a walk asks for ahead: only where a page given up can be stopped
+    # (httpx), not where it runs on in a thread or a browser.
+    pages_ahead: int = 0
 
 
 @dataclass(eq=False)
@@ -758,7 +761,9 @@ class AvatureScraper(BaseScraper):
                     return None
                 return response.json()
 
-            all_jobs = await self._read_board(page, options, base, company)
+            all_jobs = await self._read_board(
+                page, options, base, company, pages_ahead=PAGES_AHEAD,
+            )
             self._reader = "httpx"
 
             # Per-job detail fetch — Avature's search-results page has
@@ -971,9 +976,11 @@ class AvatureScraper(BaseScraper):
         options: _OptionsFetch | None,
         base: str,
         company: str,
+        *,
+        pages_ahead: int = 0,
     ) -> list[Job]:
         """Every job of the board, split by search filter past ``OFFSET_CAP``."""
-        board = _Board(fetch, base, company)
+        board = _Board(fetch, base, company, pages_ahead=pages_ahead)
         url = _paginated_search_url(base, 0)
         listing = await self._walk(board, url)
         _keep(board.jobs, listing.jobs)
@@ -1158,8 +1165,8 @@ class AvatureScraper(BaseScraper):
                 offset, link = following
                 target = link or _with_query(url, _pagination_items(base, offset))
                 if page_num >= 1 and meet is None and step > 0:
-                    for later in range(offset + step, offset + step * (PAGES_AHEAD + 1), step):
-                        if later >= OFFSET_CAP > offset:
+                    for later in range(offset + step, offset + step * (board.pages_ahead + 1), step):
+                        if later >= OFFSET_CAP:
                             break
                         later_target = _at_offset(target, offset, later)
                         key = _page_key(later_target, later) if later_target else None
@@ -1347,16 +1354,26 @@ def _landed_search(asked: str, landed: str) -> str:
 
 
 _OFFSET_PARAM_RE = re.compile(r"^(?:job|project|pipeline|folder)Offset$")
+# A query's parameters: ``&`` or ``;`` between them, as Avature's links use both.
+_QUERY_ITEM_RE = re.compile(r"[^&;]+")
 
 
 def _at_offset(url: str, offset: int, later: int) -> str | None:
     """``url``, the page at ``offset``, with ``later`` in its place; ``None``
-    when the offset is not a parameter of it."""
-    items = parse_qsl(urlparse(url).query, keep_blank_values=True)
-    names = [k for k, v in items if _OFFSET_PARAM_RE.match(k) and v == str(offset)]
-    if len(names) != 1:
+    when the offset is not one parameter of it."""
+    parsed = urlparse(url)
+    items = _QUERY_ITEM_RE.findall(parsed.query)
+    places = [
+        i for i, item in enumerate(items)
+        if _OFFSET_PARAM_RE.match(item.partition("=")[0]) and item.partition("=")[2] == str(offset)
+    ]
+    if len(places) != 1:
         return None
-    return _with_query(url, [(names[0], str(later))])
+    name = items[places[0]].partition("=")[0]
+    query = re.sub(
+        rf"(^|[&;]){re.escape(name)}={offset}(?=$|[&;])", rf"\g<1>{name}={later}", parsed.query,
+    )
+    return urlunparse(parsed._replace(query=query))
 
 
 def _page_key(url: str, offset: int) -> tuple[Any, ...]:
@@ -1364,8 +1381,8 @@ def _page_key(url: str, offset: int) -> tuple[Any, ...]:
     and its offset."""
     parsed = urlparse(url)
     params = sorted(
-        (k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True)
-        if not _OFFSET_PARAM_RE.match(k)
+        item.partition("=")[::2] for item in _QUERY_ITEM_RE.findall(parsed.query)
+        if not _OFFSET_PARAM_RE.match(item.partition("=")[0])
     )
     return (parsed.netloc.lower(), parsed.path.rstrip("/"), tuple(params), offset)
 

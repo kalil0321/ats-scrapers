@@ -1427,6 +1427,66 @@ def test_long_board_is_read_pages_ahead_and_no_further_than_that_past_its_end(ht
     assert len(offsets) == len(set(offsets)) <= 9 + av.PAGES_AHEAD
 
 
+def test_no_page_is_asked_for_ahead_at_or_past_the_offset_cap(httpx_mock, offset_cap) -> None:
+    jobs = [{"id": str(i), "732": "A" if i % 2 else "B"} for i in range(40)]
+    board = CappedBoard(jobs, {"732": ["A", "B"]}, cap=offset_cap)
+    httpx_mock.add_callback(board, is_reusable=True)
+
+    read = AvatureScraper("acme", include_descriptions=False).fetch()
+
+    assert len(read) == 40
+    assert max(offset for _, offset in board.searches) == offset_cap
+
+
+def test_a_page_ahead_keeps_the_links_own_separators() -> None:
+    import ats_scrapers.scrapers.avature as av
+
+    url = "https://acme.avature.net/careers/SearchJobs/?732=A;jobOffset=24;jobRecordsPerPage=12"
+
+    later = av._at_offset(url, 24, 36)
+
+    assert later == "https://acme.avature.net/careers/SearchJobs/?732=A;jobOffset=36;jobRecordsPerPage=12"
+    assert av._page_key(later, 36) == av._page_key(
+        "https://acme.avature.net/careers/SearchJobs/?jobRecordsPerPage=12&jobOffset=36&732=A", 36,
+    )
+    assert av._at_offset(url, 12, 36) is None
+
+
+def test_a_board_read_through_httpcloak_asks_for_no_page_ahead(monkeypatch) -> None:
+    import threading
+    import time
+
+    import ats_scrapers.scrapers.avature as av
+
+    rows = [f'<a href="/careers/JobDetail/Job/{i}">Job {i}</a>' for i in range(100)]
+    lock = threading.Lock()
+    loading = most = 0
+
+    def page(self, base, offset, url=None, *, first=True):
+        nonlocal loading, most
+        with lock:
+            loading += 1
+            most = max(most, loading)
+        time.sleep(0.01)
+        with lock:
+            loading -= 1
+        return "<html><body>" + "".join(rows[offset:offset + 12]) + "</body></html>", base
+
+    monkeypatch.setattr(av.AvatureScraper, "_fetch_direct", _raise_blocked)
+    monkeypatch.setattr(av.AvatureScraper, "_fetch_page_via_httpcloak_sync", page)
+
+    read = AvatureScraper("acme", include_descriptions=False).fetch()
+
+    assert len(read) == 100
+    assert most == 1
+
+
+async def _raise_blocked(self, base, company):
+    import ats_scrapers.scrapers.avature as av
+
+    raise av._BlockedTenantError(base)
+
+
 def test_board_under_the_offset_cap_is_read_in_one_pass(httpx_mock, offset_cap) -> None:
     jobs = [{"id": str(i), "731[]": "6040"} for i in range(20)]
     board = CappedBoard(jobs, {"731[]": ["6040", "6041"]}, cap=offset_cap, typed=("731[]",))
