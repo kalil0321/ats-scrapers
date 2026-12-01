@@ -89,20 +89,28 @@ def test_ba_default_sends_no_angebotsart(httpx_mock) -> None:
     assert all("angebotsart" not in p for p in seen_params)
 
 
-def test_ba_angebotsart_sent_on_every_request(httpx_mock) -> None:
-    """The opt-in filter must reach the root probe AND every page fetch."""
+def test_ba_angebotsart_sent_on_every_request(httpx_mock, monkeypatch) -> None:
+    """The opt-in filter must reach the first page AND every later page."""
+    import ats_scrapers.scrapers.bundesagentur as ba
+
+    monkeypatch.setattr(ba, "PAGE_SIZE", 1)
     seen_params: list[dict[str, list[str]]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        seen_params.append(parse_qs(urlparse(str(request.url)).query))
-        return httpx.Response(200, json=_ba_response(1))
+        params = parse_qs(urlparse(str(request.url)).query)
+        seen_params.append(params)
+        page = params["page"][0]
+        return httpx.Response(
+            200,
+            json={"ergebnisliste": [_ba_job(page, f"Praktikum {page}")], "maxErgebnisse": 2},
+        )
 
     httpx_mock.add_callback(method="GET", url=_BA_API, callback=handler, is_reusable=True)
     scraper = BundesagenturScraper("any", angebotsart="34")
     assert scraper.angebotsart == "34"
     jobs = scraper.fetch()
-    assert len(jobs) == 1
-    assert len(seen_params) >= 2  # size=1 probe + size=100 pages
+    assert len(jobs) == 2
+    assert [p["page"] for p in seen_params] == [["1"], ["2"]]
     for p in seen_params:
         assert p.get("angebotsart") == ["34"]
 
