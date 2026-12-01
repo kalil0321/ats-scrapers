@@ -870,12 +870,20 @@ def test_job_pages_in_the_cloud_browser_go_one_at_a_time_up_to_a_cap(monkeypatch
         "https://acme.avature.net", "acme",
     )
 
-    with ThreadPoolExecutor(4) as pool:
-        texts = list(pool.map(scraper.get_description, jobs))
+    def describe(job):
+        try:
+            return scraper.get_description(job)
+        except ScraperError as exc:
+            return exc
 
-    read = [text for text in texts if text]
+    with ThreadPoolExecutor(4) as pool:
+        texts = list(pool.map(describe, jobs))
+
+    read = [text for text in texts if isinstance(text, str)]
     assert len(read) == len(browser.requested) == 6
     assert all(text.startswith("Posting ") for text in read)
+    # Past the cap a read fails, so the caller keeps any cached text.
+    assert sum(isinstance(text, ScraperError) for text in texts) == 2
 
 
 def test_a_board_read_in_the_browser_reads_its_job_pages_one_at_a_time_up_to_a_cap(

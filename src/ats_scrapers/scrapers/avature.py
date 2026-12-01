@@ -420,9 +420,14 @@ class AvatureScraper(BaseScraper):
                 await self._read_detail(job, lambda url: self._get_page_via_browser(browser, url))
 
             with self._browser_detail_lock:
-                if self._browser_details < BROWSER_DETAIL_PAGES:
-                    self._browser_details += 1
-                    self._run_sync(run())
+                if self._browser_details >= BROWSER_DETAIL_PAGES:
+                    # A failed read: the caller keeps a cached text.
+                    raise ScraperError(
+                        f"Avature ({self.company_slug}): {BROWSER_DETAIL_PAGES} job pages "
+                        "already read in the cloud browser"
+                    )
+                self._browser_details += 1
+                self._run_sync(run())
         return job.description
 
     def close(self) -> None:
