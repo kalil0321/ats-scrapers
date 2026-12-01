@@ -776,18 +776,19 @@ def test_a_retry_waits_for_its_routes_next_start(monkeypatch) -> None:
     assert (second.started, first.started) == (110.0, 120.0)
 
 
-def test_fetch_reads_job_pages_with_two_readers_per_route(httpx_mock, monkeypatch) -> None:
+def test_fetch_keeps_two_job_pages_in_flight_on_a_route(httpx_mock, monkeypatch) -> None:
     import threading
     import time
 
     import ats_scrapers.scrapers.builtin as bi
 
     _one_page(httpx_mock, [_item(position=i, job_id=i, name=f"Job {i}") for i in range(1, 7)], "")
+    monkeypatch.setattr(bi, "DETAIL_RATE", 1e6)
     lock = threading.Lock()
     reading = 0
     most = 0
 
-    def describe(self, job):
+    def get(self, url, route):
         nonlocal reading, most
         with lock:
             reading += 1
@@ -795,13 +796,13 @@ def test_fetch_reads_job_pages_with_two_readers_per_route(httpx_mock, monkeypatc
         time.sleep(0.05)
         with lock:
             reading -= 1
-        return "Text."
+        return 200, _job_page(_POSTING)
 
-    monkeypatch.setattr(bi.BuiltInScraper, "get_description", describe)
+    monkeypatch.setattr(bi.BuiltInScraper, "_get_sync", get)
 
-    jobs = BuiltInScraper("any").fetch()
+    jobs = BuiltInScraper("any", proxies=[None]).fetch()
 
-    assert len(jobs) == 6
+    assert len(jobs) == 6 and all(job.description for job in jobs)
     assert most == bi.DETAIL_IN_FLIGHT
 
 
