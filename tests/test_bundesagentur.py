@@ -293,7 +293,8 @@ def test_verified_cover_retries_catalogue_shrink(httpx_mock, monkeypatch) -> Non
         nonlocal probe_number
         params = parse_qs(urlparse(str(request.url)).query)
         size = int(params.get("size", ["1"])[0])
-        if size == 1:
+        # Counts and first pages of a slice, which plan its reading.
+        if size == 1 or (params["page"] == ["1"] and "sort" not in params):
             probe_number += 1
             # Root, domestic count, region and first cover probe see 3 jobs.
             total = 3 if probe_number <= 4 else 2
@@ -521,7 +522,7 @@ def test_region_cover_tolerates_churn_within_limit(
 
 def _end_count(monkeypatch: pytest.MonkeyPatch, end_total: int) -> None:
     """Answer the region cover's closing count of the whole slice with
-    ``end_total``; the root count is the first such probe."""
+    ``end_total``."""
     import ats_scrapers.scrapers.bundesagentur as ba
 
     probes = 0
@@ -531,7 +532,7 @@ def _end_count(monkeypatch: pytest.MonkeyPatch, end_total: int) -> None:
         nonlocal probes
         if params.get("size") == 1 and "wo" not in params:
             probes += 1
-            if probes == 2:
+            if probes == 1:
                 return {"maxErgebnisse": end_total, "ergebnisliste": []}
         return await fetch_page(self, client, sem, params=params)
 
@@ -867,7 +868,7 @@ def test_route_that_fails_mid_body_rests(httpx_mock, monkeypatch) -> None:
     jobs = scraper.fetch()
 
     assert [job.ats_id for job in jobs] == ["1"]
-    assert routes == [0, 1, 1]
+    assert routes == [0, 1]
     assert scraper.transient_failures == {"ReadTimeout": 1}
 
 
@@ -889,6 +890,146 @@ def test_routes_prefer_the_first_one_not_resting(monkeypatch) -> None:
     assert routes._pick() == 0
     clock[0] = 1_000.0 + ba.ROUTE_COOL_OFF
     assert routes._pick() == 0
+
+
+def test_slice_within_one_page_is_read_in_one_request(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url=_API_RE,
+        json={
+            "ergebnisliste": [_job("1", "Probe"), _job("2", "Probe")],
+            "maxErgebnisse": 2,
+        },
+    )
+
+    jobs = BundesagenturScraper("any").fetch()
+
+    assert sorted(job.ats_id for job in jobs) == ["1", "2"]
+    (request,) = httpx_mock.get_requests()
+    assert parse_qs(request.url.query.decode())["size"] == ["500"]
+
+
+def test_listing_spreads_over_the_routes_two_at_a_time(httpx_mock, monkeypatch) -> None:
+    import ats_scrapers.scrapers.bundesagentur as ba
+
+    monkeypatch.setattr(ba, "PAGE_SIZE", 1)
+    monkeypatch.setattr(ba, "PAGE_LIMIT", 1)
+    monkeypatch.setattr(ba, "PAGINATION_CAP", 1)
+    under_way: Counter[int] = Counter()
+    most: Counter[int] = Counter()
+
+    async def serve(request: httpx.Request) -> httpx.Response:
+        route = request.extensions["route"]
+        under_way[route] += 1
+        most[route] = max(most[route], under_way[route])
+        await asyncio.sleep(0.01)
+        under_way[route] -= 1
+        params = parse_qs(urlparse(str(request.url)).query)
+        if "berufsfeld" in params:
+            value = params["berufsfeld"][0]
+            return httpx.Response(
+                200, json={"ergebnisliste": [_job(value, "Probe")], "maxErgebnisse": 1}
+            )
+        buckets = {f"F{i}": 1 for i in range(12)}
+        return httpx.Response(
+            200,
+            json={
+                "ergebnisliste": [_job("F0", "Probe")],
+                "maxErgebnisse": 12,
+                "facetten": {"berufsfeld": {"counts": buckets}},
+            },
+        )
+
+    httpx_mock.add_callback(serve, url=_API_RE, is_reusable=True)
+    scraper = BundesagenturScraper(
+        "any", proxies=[None, "http://a.example:3128", "http://b.example:3128"]
+    )
+
+    jobs = scraper.fetch()
+
+    assert len(jobs) == 12
+    assert sorted(most) == [0, 1, 2]
+    assert max(most.values()) == ba.MAX_CONCURRENCY
+
+
+def test_route_at_its_limit_waits_for_a_free_slot() -> None:
+    import ats_scrapers.scrapers.bundesagentur as ba
+
+    routes = ba._Routes([None, "http://a.example:3128"], per_route=1)
+
+    async def scenario() -> list[int]:
+        first = await routes._acquire()
+        second = await routes._acquire()
+        waiting = asyncio.create_task(routes._acquire())
+        await asyncio.sleep(0)
+        assert not waiting.done()
+        routes._release(second)
+        return [first, second, await waiting]
+
+    assert asyncio.run(scenario()) == [0, 1, 1]
+
+
+def test_a_posting_seen_again_is_not_parsed_again(monkeypatch) -> None:
+    import ats_scrapers.scrapers.bundesagentur as ba
+
+    parsed: list[str] = []
+    parse = ba.BundesagenturScraper._parse
+
+    def counted(self, item):
+        parsed.append(item["referenznummer"])
+        return parse(self, item)
+
+    async def exhaust(self, client, sem, *, base_params, depth, absorb) -> None:
+        await absorb([_job("1", "Probe"), _job("2", "Probe")])
+        await absorb([_job("2", "Probe"), _job("3", "Probe")])
+
+    monkeypatch.setattr(ba.BundesagenturScraper, "_parse", counted)
+    monkeypatch.setattr(ba.BundesagenturScraper, "_exhaust_query", exhaust)
+
+    jobs = BundesagenturScraper("any", include_descriptions=False).fetch()
+
+    assert sorted(job.ats_id for job in jobs) == ["1", "2", "3"]
+    assert parsed == ["1", "2", "3"]
+
+
+def test_a_split_slice_keeps_only_the_facets_of_its_first_page(
+    httpx_mock, monkeypatch
+) -> None:
+    import ats_scrapers.scrapers.bundesagentur as ba
+
+    monkeypatch.setattr(ba, "PAGE_SIZE", 1)
+    monkeypatch.setattr(ba, "PAGE_LIMIT", 1)
+    monkeypatch.setattr(ba, "PAGINATION_CAP", 1)
+    planned: list[dict] = []
+    select = ba._select_partition
+
+    def spy(payload, **kwargs):
+        planned.append(payload)
+        return select(payload, **kwargs)
+
+    monkeypatch.setattr(ba, "_select_partition", spy)
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        params = parse_qs(urlparse(str(request.url)).query)
+        if "berufsfeld" in params:
+            value = params["berufsfeld"][0]
+            return httpx.Response(
+                200, json={"ergebnisliste": [_job(value, "Probe")], "maxErgebnisse": 1}
+            )
+        return httpx.Response(
+            200,
+            json={
+                "ergebnisliste": [_job("A", "Probe")],
+                "maxErgebnisse": 2,
+                "facetten": {"berufsfeld": {"counts": {"A": 1, "B": 1}}},
+            },
+        )
+
+    httpx_mock.add_callback(serve, url=_API_RE, is_reusable=True)
+
+    jobs = BundesagenturScraper("any").fetch()
+
+    assert sorted(job.ats_id for job in jobs) == ["A", "B"]
+    assert planned == [{"facetten": {"berufsfeld": {"counts": {"A": 1, "B": 1}}}}]
 
 
 def test_without_proxies_requests_go_direct(httpx_mock) -> None:
@@ -1302,3 +1443,187 @@ def test_direct_detail_route_ignores_the_environment_proxy(monkeypatch) -> None:
 
     assert direct._transport_for_url(url) is direct._transport
     scraper.close()
+
+
+class _Pacer:
+    """A pacer whose next start is ``wait`` seconds away; records its starts."""
+
+    def __init__(self, wait: float = 0.0) -> None:
+        self.wait = wait
+        self.starts = 0
+
+    def expected_wait(self, url: str) -> float:
+        return self.wait
+
+    def wait_sync(self, url: str, *, timeout: float | None = None) -> None:
+        self.starts += 1
+
+
+def _serve_details(httpx_mock, refuse: set[int] = frozenset()) -> list[int]:
+    routes: list[int] = []
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        routes.append(request.extensions["route"])
+        if request.extensions["route"] in refuse:
+            return httpx.Response(403)
+        return httpx.Response(200, json={"stellenangebotsBeschreibung": "Text."})
+
+    httpx_mock.add_callback(serve, url=_DETAIL_RE, is_reusable=True)
+    return routes
+
+
+def test_paced_details_take_turns_over_the_routes(httpx_mock) -> None:
+    routes = _serve_details(httpx_mock)
+    pacers = [_Pacer(), _Pacer(), _Pacer()]
+    scraper = BundesagenturScraper(
+        "any",
+        proxies=[None, "http://a.example:3128", "http://b.example:3128"],
+        pacers=pacers,
+        include_descriptions=False,
+    )
+
+    for refnr in "123456":
+        assert scraper.get_description(_listed(refnr)) == "Text."
+
+    assert routes == [0, 1, 2, 0, 1, 2]
+    assert [pacer.starts for pacer in pacers] == [2, 2, 2]
+
+
+def test_paced_detail_goes_through_the_route_free_first(httpx_mock) -> None:
+    routes = _serve_details(httpx_mock)
+    scraper = BundesagenturScraper(
+        "any",
+        proxies=[None, "http://a.example:3128", "http://b.example:3128"],
+        pacers=[_Pacer(0.5), _Pacer(0.1), _Pacer(0.3)],
+        include_descriptions=False,
+    )
+
+    scraper.get_description(_listed("1"))
+
+    assert routes == [1]
+
+
+def test_paced_detail_refused_is_read_through_another_route(httpx_mock) -> None:
+    routes = _serve_details(httpx_mock, refuse={0})
+    pacers = [_Pacer(), _Pacer(0.1)]
+    scraper = BundesagenturScraper(
+        "any",
+        proxies=[None, "http://a.example:3128"],
+        pacers=pacers,
+        include_descriptions=False,
+    )
+
+    assert scraper.get_description(_listed("1")) == "Text."
+    # The refused route rests: the next posting skips it although its pacer is free.
+    assert scraper.get_description(_listed("2")) == "Text."
+    assert routes == [0, 1, 1]
+    assert [pacer.starts for pacer in pacers] == [1, 2]
+
+
+def _routes_that_cannot_connect(httpx_mock, broken: set[int]) -> list[int]:
+    routes: list[int] = []
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        routes.append(request.extensions["route"])
+        if request.extensions["route"] in broken:
+            raise httpx.ConnectError("proxy down", request=request)
+        return httpx.Response(200, json={"stellenangebotsBeschreibung": "Text."})
+
+    httpx_mock.add_callback(serve, url=_DETAIL_RE, is_reusable=True)
+    return routes
+
+
+def test_detail_goes_on_through_the_routes_that_connect(httpx_mock) -> None:
+    routes = _routes_that_cannot_connect(httpx_mock, {0, 1, 2})
+    proxies = [None, *(f"http://{name}.example:3128" for name in "abc")]
+
+    scraper = BundesagenturScraper("any", proxies=proxies)
+
+    assert scraper.get_description(_listed("1")) == "Text."
+    assert routes == [0, 1, 2, 3]
+
+
+def test_detail_fails_once_no_route_connects(httpx_mock) -> None:
+    import ats_scrapers.scrapers.bundesagentur as ba
+
+    routes = _routes_that_cannot_connect(httpx_mock, {0, 1})
+    scraper = BundesagenturScraper("any", proxies=[None, "http://a.example:3128"])
+
+    with pytest.raises(ScraperError, match="last: ConnectError"):
+        scraper.get_description(_listed("1"))
+    # One hand-over, then the attempts while every route rests.
+    assert len(routes) == 1 + ba.DETAIL_ATTEMPTS
+
+
+def test_a_network_error_rests_a_route_less_than_a_refusal(
+    httpx_mock, monkeypatch
+) -> None:
+    import ats_scrapers.scrapers.bundesagentur as ba
+
+    clock = [1_000.0]
+    monkeypatch.setattr(ba.time, "monotonic", lambda: clock[0])
+    routes = _routes_that_cannot_connect(httpx_mock, {0})
+    scraper = BundesagenturScraper("any", proxies=[None, "http://a.example:3128"])
+
+    scraper.get_description(_listed("1"))
+    clock[0] += ba.NETWORK_COOL_OFF
+    scraper.get_description(_listed("2"))
+
+    # Back on the first route once its shorter rest is over.
+    assert ba.NETWORK_COOL_OFF < ba.ROUTE_COOL_OFF
+    assert routes == [0, 1, 0, 1]
+    assert scraper.detail_failures == {"ConnectError": 2}
+
+
+def test_a_network_error_keeps_a_longer_rest(monkeypatch) -> None:
+    import ats_scrapers.scrapers.bundesagentur as ba
+
+    monkeypatch.setattr(ba.time, "monotonic", lambda: 1_000.0)
+    resting_until = [0.0]
+
+    ba._rest_route(resting_until, 0)
+    ba._rest_route(resting_until, 0, ba.NETWORK_COOL_OFF)
+
+    assert resting_until == [1_000.0 + ba.ROUTE_COOL_OFF]
+
+
+def test_a_detail_leaves_a_route_that_rested_while_it_waited(httpx_mock) -> None:
+    import ats_scrapers.scrapers.bundesagentur as ba
+
+    class _RefusedMeanwhile(_Pacer):
+        """Its route is refused to another request while this one waits."""
+
+        resting_until: list[float]
+
+        def wait_sync(self, url: str, *, timeout: float | None = None) -> None:
+            super().wait_sync(url, timeout=timeout)
+            ba._rest_route(self.resting_until, 0)
+
+    routes = _serve_details(httpx_mock)
+    pacers = [_RefusedMeanwhile(), _Pacer(wait=1.0)]
+    scraper = BundesagenturScraper(
+        "any",
+        proxies=[None, "http://a.example:3128"],
+        pacers=pacers,
+        include_descriptions=False,
+    )
+    pacers[0].resting_until = scraper._resting_until
+
+    assert scraper.get_description(_listed("1")) == "Text."
+    assert routes == [1]
+    assert [pacer.starts for pacer in pacers] == [1, 1]
+
+
+def test_pacers_must_match_the_routes() -> None:
+    with pytest.raises(ValueError, match="one pacer for each route"):
+        BundesagenturScraper(
+            "any",
+            proxies=[None, "http://a.example:3128"],
+            pacers=[_Pacer()],
+            include_descriptions=False,
+        )
+
+
+def test_pacers_leave_the_details_to_get_description() -> None:
+    with pytest.raises(ValueError, match="include_descriptions=False"):
+        BundesagenturScraper("any", pacers=[_Pacer()])

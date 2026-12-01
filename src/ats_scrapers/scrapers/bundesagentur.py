@@ -6,7 +6,7 @@ every German employer that lists with the agency. The portal at
 the official frontend consumes:
 
     GET https://rest.arbeitsagentur.de/jobboerse/jobsuche-service/pc/v6/jobs
-        ?size=100&page={1..100}
+        ?size=500&page={1..20}
     Header: X-API-Key: jobboerse-jobsuche
 
 The official frontend moved listings from v4 to v6 in August 2026. The v6
@@ -14,7 +14,7 @@ response uses ``ergebnisliste`` and renamed German field keys, while job
 details remain on the v4 endpoint.
 
 The API caps pagination at ``size × page = 10,000`` results per query
-(``size=100, page=100``). Past that limit, the server returns 400.
+(``size=500, page=20``). Past that limit, the server returns 400.
 
 To collect the full ~1M jobs we subdivide *recursively* using only facets
 whose bucket counts form an exact, non-overlapping partition of the current
@@ -43,6 +43,7 @@ import asyncio
 import base64
 import contextlib
 import functools
+import itertools
 import logging
 import random
 import threading
@@ -63,6 +64,7 @@ import httpx
 from pydantic import HttpUrl
 
 from ats_scrapers.exceptions import ScraperError
+from ats_scrapers.fetch import HostPacer
 from ats_scrapers.models import (
     ATSType,
     EducationRequirement,
@@ -85,8 +87,10 @@ _HEADERS = {
     "User-Agent": "Mozilla/5.0",
     "Accept": "application/json",
 }
-PAGE_SIZE = 100
-PAGE_LIMIT = 100  # size × page caps at 10,000 → max page=100 at size=100.
+# The API answers 400 to a size above 500, and to a page past
+# size × page = 10,000.
+PAGE_SIZE = 500
+PAGE_LIMIT = 20
 PAGINATION_CAP = PAGE_SIZE * PAGE_LIMIT
 
 # ``angebotsart`` bucket codes, measured live on the v6 facet (the API uses
@@ -97,9 +101,9 @@ PAGINATION_CAP = PAGE_SIZE * PAGE_LIMIT
 #   4  = AUSBILDUNG (vocational training)
 ANGEBOTSART_PRAKTIKUM_TRAINEE = "34"
 # The recursive fan-out issues 10k+ requests for a full scrape. The API's
-# gateway answers 403 under burst load. A shared global semaphore at 2 +
-# sequential page fan-out within each leaf keeps the request pace below that
-# threshold while still parallelizing across the recursion tree.
+# gateway answers 403 under burst load. At most 2 requests at once on each
+# route + sequential page fan-out within each leaf keeps the request pace
+# below that threshold while still parallelizing across the recursion tree.
 MAX_CONCURRENCY = 2
 MAX_RETRIES = 6
 RETRY_BASE_DELAY = 2.0
@@ -114,9 +118,12 @@ RETRY_JITTER = 0.5  # ± fraction added to each backoff so concurrent
 MAX_BLOCKED_ATTEMPTS = 14
 RETRY_MAX_DELAY = 120.0
 MAX_TRANSIENT_FAILURES = 5_000
-# With several proxies, a route that met a 403, a 429 or a network error
-# rests this long, and requests go through the next route in the meantime.
+# With several proxies, a route that met a 403 or a 429 rests this long, and
+# requests go through the next route in the meantime.
 ROUTE_COOL_OFF = 300.0
+# A route that met a network error rests this long: a slow or dropped
+# connection says less about the address than a refusal.
+NETWORK_COOL_OFF = 30.0
 # Requests for one posting's detail before ``get_description`` gives up on it.
 DETAIL_ATTEMPTS = 3
 # The API closes a connection after 2 idle seconds: one kept longer may be
@@ -265,13 +272,19 @@ class _PageFetchExhaustedError(ScraperError):
 
 
 class _RouteBody(httpx.AsyncByteStream):
-    """A response body that rests its route when it breaks off."""
+    """A response body that rests its route when it breaks off, and frees
+    the route's slot once closed."""
 
     def __init__(
-        self, stream: httpx.AsyncByteStream, rest: Callable[[], None]
+        self,
+        stream: httpx.AsyncByteStream,
+        rest: Callable[[], None],
+        release: Callable[[], None],
     ) -> None:
         self._stream = stream
         self._rest = rest
+        self._release = release
+        self._released = False
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
         try:
@@ -282,7 +295,12 @@ class _RouteBody(httpx.AsyncByteStream):
             raise
 
     async def aclose(self) -> None:
-        await self._stream.aclose()
+        try:
+            await self._stream.aclose()
+        finally:
+            if not self._released:
+                self._released = True
+                self._release()
 
 
 def _pick_route(resting_until: list[float]) -> int:
@@ -295,20 +313,31 @@ def _pick_route(resting_until: list[float]) -> int:
     return min(range(len(resting_until)), key=resting_until.__getitem__)
 
 
-def _rest_route(resting_until: list[float], index: int) -> None:
-    resting_until[index] = time.monotonic() + ROUTE_COOL_OFF
+def _route_awake(resting_until: list[float]) -> bool:
+    now = time.monotonic()
+    return any(until <= now for until in resting_until)
+
+
+def _rest_route(
+    resting_until: list[float], index: int, seconds: float = ROUTE_COOL_OFF
+) -> None:
+    # A shorter rest never cuts one already under way.
+    resting_until[index] = max(resting_until[index], time.monotonic() + seconds)
     logger.debug("Bundesagentur route %d rests", index)
 
 
 class _Routes(httpx.AsyncBaseTransport):
-    """Send each request through the first route, in the given order, that
-    is not resting. ``None`` is a direct connection. ``resting_until`` is
-    shared with the other clients of the same scraper."""
+    """Send each request through the route, not resting, with the fewest
+    requests under way, the earlier in the given order on a tie, and at most
+    ``per_route`` at once on each. While every route rests, the one whose
+    rest ends first carries them. ``None`` is a direct connection.
+    ``resting_until`` is shared with the other clients of the same scraper."""
 
     def __init__(
         self,
         proxies: Sequence[str | None],
         resting_until: list[float] | None = None,
+        per_route: int = MAX_CONCURRENCY,
     ) -> None:
         self._transports = [
             httpx.AsyncHTTPTransport(proxy=proxy) for proxy in proxies
@@ -318,28 +347,57 @@ class _Routes(httpx.AsyncBaseTransport):
             if resting_until is not None
             else [0.0] * len(self._transports)
         )
+        self._per_route = per_route
+        self._busy = [0] * len(self._transports)
+        self._freed = asyncio.Event()
 
-    def _pick(self) -> int:
-        return _pick_route(self._resting_until)
+    def _pick(self) -> int | None:
+        """The route for the next request, or ``None`` while it must wait."""
+        now = time.monotonic()
+        awake = [i for i, until in enumerate(self._resting_until) if until <= now]
+        if awake:
+            index = min(awake, key=self._busy.__getitem__)
+        else:
+            index = min(
+                range(len(self._resting_until)), key=self._resting_until.__getitem__
+            )
+        return index if self._busy[index] < self._per_route else None
 
-    def _rest(self, index: int) -> None:
-        _rest_route(self._resting_until, index)
+    async def _acquire(self) -> int:
+        while (index := self._pick()) is None:
+            self._freed.clear()
+            await self._freed.wait()
+        self._busy[index] += 1
+        return index
+
+    def _release(self, index: int) -> None:
+        self._busy[index] -= 1
+        self._freed.set()
+
+    def _rest(self, index: int, seconds: float = ROUTE_COOL_OFF) -> None:
+        _rest_route(self._resting_until, index, seconds)
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        index = self._pick()
+        index = await self._acquire()
         request.extensions["route"] = index
         try:
             response = await self._transports[index].handle_async_request(request)
-        except httpx.TransportError:
-            self._rest(index)
+        except BaseException as exc:
+            if isinstance(exc, httpx.TransportError):
+                self._rest(index, NETWORK_COOL_OFF)
+            self._release(index)
             raise
         if response.status_code in (403, 429):
             self._rest(index)
         # HTTPX reads the body after this returns.
         if isinstance(response.stream, httpx.AsyncByteStream):
             response.stream = _RouteBody(
-                response.stream, functools.partial(self._rest, index)
+                response.stream,
+                functools.partial(self._rest, index, NETWORK_COOL_OFF),
+                functools.partial(self._release, index),
             )
+        else:
+            self._release(index)
         return response
 
     async def aclose(self) -> None:
@@ -350,7 +408,15 @@ class _Routes(httpx.AsyncBaseTransport):
 @ScraperRegistry.register(ATSType.BUNDESAGENTUR)
 class BundesagenturScraper(BaseScraper):
     """Bundesagentur für Arbeit (DE) jobs API. Single-source scraper —
-    ``company_slug`` is unused."""
+    ``company_slug`` is unused.
+
+    ``proxies`` lists routes (``None`` is a direct connection). The listing
+    spreads its requests over the routes not resting, ``MAX_CONCURRENCY`` at
+    once on each. With ``pacers``, one for each route, ``get_description``
+    reads each detail through the route whose pacer would start it first;
+    without, through the first route not resting. ``pacers`` needs
+    ``include_descriptions=False``: the listing reads no detail itself then.
+    """
 
     ats = ATSType.BUNDESAGENTUR
 
@@ -362,8 +428,16 @@ class BundesagenturScraper(BaseScraper):
         include_descriptions: bool = True,
         proxy: str | None = None,
         proxies: Sequence[str | None] | None = None,
+        pacers: Sequence[HostPacer | None] | None = None,
         angebotsart: str | None = None,
     ) -> None:
+        if pacers is not None and len(pacers) != len(proxies or [proxy]):
+            raise ValueError("pacers needs one pacer for each route in proxies")
+        if pacers is not None and include_descriptions:
+            raise ValueError(
+                "pacers pace get_description: pass include_descriptions=False "
+                "and read the details with it"
+            )
         super().__init__(
             company_slug,
             timeout=timeout,
@@ -383,9 +457,13 @@ class BundesagenturScraper(BaseScraper):
         self.proxies: list[str | None] = list(proxies) if proxies else [proxy]
         # When each route may carry requests again, for listing and details.
         self._resting_until = [0.0] * len(self.proxies)
+        self._pacers = list(pacers) if pacers is not None else None
+        self._turns = itertools.count()
         # Retried 403 / 429 / 5xx responses by status, and network errors by
         # exception name, for the last run.
         self.transient_failures: Counter[str] = Counter()
+        # The same for detail reads, since this scraper was made.
+        self.detail_failures: Counter[str] = Counter()
         self._detail_clients: dict[int, httpx.Client] = {}
         self._detail_finalizers: list[weakref.finalize] = []
         self._detail_lock = threading.Lock()
@@ -421,40 +499,85 @@ class BundesagenturScraper(BaseScraper):
         url = DETAIL_URL_TEMPLATE.format(encoded_ref=encoded)
         failure = ""
         retry_after: str | None = None
-        for attempt in range(1, DETAIL_ATTEMPTS + 1):
-            if attempt > 1:
-                time.sleep(_retry_delay(attempt - 1, retry_after))
-            index = _pick_route(self._resting_until)
+        attempts = 0
+        # A route that cannot carry the request hands it at once to another
+        # one not resting, each route at most once per detail.
+        handed_over = 0
+        while True:
+            index = self._detail_route(url)
+            pacer = self._pacers[index] if self._pacers else None
+            if pacer is not None:
+                pacer.wait_sync(url)
+                # The route may have started resting while this waited.
+                if (
+                    self._resting_until[index] > time.monotonic()
+                    and handed_over < len(self.proxies) - 1
+                    and _route_awake(self._resting_until)
+                ):
+                    handed_over += 1
+                    continue
             try:
                 response = self._detail_client(index).get(
                     url, headers=_HEADERS, extensions={"route": index}
                 )
             except httpx.TransportError as exc:
-                _rest_route(self._resting_until, index)
+                _rest_route(self._resting_until, index, NETWORK_COOL_OFF)
                 failure, retry_after = type(exc).__name__, None
-                continue
-            if response.status_code == 404:
-                return None
-            if _is_transient(response.status_code):
+                with self._detail_lock:
+                    self.detail_failures[failure] += 1
+                if handed_over < len(self.proxies) - 1 and _route_awake(
+                    self._resting_until
+                ):
+                    handed_over += 1
+                    continue
+            else:
+                if response.status_code == 404:
+                    return None
+                if not _is_transient(response.status_code):
+                    if response.status_code != 200:
+                        raise ScraperError(
+                            f"Bundesagentur returned {response.status_code} for the "
+                            f"detail of {reference}"
+                        )
+                    try:
+                        detail = response.json()
+                    except ValueError:
+                        return None
+                    return detail if isinstance(detail, dict) else None
                 if response.status_code in (403, 429):
                     _rest_route(self._resting_until, index)
                 failure = str(response.status_code)
                 retry_after = response.headers.get("Retry-After")
-                continue
-            if response.status_code != 200:
+                with self._detail_lock:
+                    self.detail_failures[failure] += 1
+            attempts += 1
+            if attempts >= DETAIL_ATTEMPTS:
                 raise ScraperError(
-                    f"Bundesagentur returned {response.status_code} for the "
-                    f"detail of {reference}"
+                    f"Bundesagentur refused the detail of {reference} "
+                    f"{DETAIL_ATTEMPTS} times (last: {failure})"
                 )
-            try:
-                detail = response.json()
-            except ValueError:
-                return None
-            return detail if isinstance(detail, dict) else None
-        raise ScraperError(
-            f"Bundesagentur refused the detail of {reference} "
-            f"{DETAIL_ATTEMPTS} times (last: {failure})"
-        )
+            time.sleep(_retry_delay(attempts, retry_after))
+
+    def _detail_route(self, url: str) -> int:
+        """The route not resting whose pacer would start ``url`` first, ties
+        taking turns; the one whose rest ends first when all rest. Without
+        pacers, the first route not resting."""
+        if self._pacers is None or len(self.proxies) == 1:
+            return _pick_route(self._resting_until)
+        pacers = self._pacers
+        start = next(self._turns) % len(self.proxies)
+        now = time.monotonic()
+
+        def order(index: int) -> tuple[bool, float]:
+            until = self._resting_until[index]
+            if until > now:
+                return True, until
+            pacer = pacers[index]
+            return False, pacer.expected_wait(url) if pacer is not None else 0.0
+
+        turn = [*range(start, len(self.proxies)), *range(start)]
+        index: int = min(turn, key=order)
+        return index
 
     def _detail_client(self, index: int) -> httpx.Client:
         """The client for one route, kept open between ``get_description``
@@ -483,7 +606,9 @@ class BundesagenturScraper(BaseScraper):
             return httpx.AsyncClient(timeout=self.timeout)
         return httpx.AsyncClient(
             timeout=self.timeout,
-            transport=_Routes(self.proxies, self._resting_until),
+            transport=_Routes(
+                self.proxies, self._resting_until, per_route=MAX_CONCURRENCY
+            ),
         )
 
     async def fetch_stream(self) -> AsyncGenerator[Job, None]:
@@ -565,6 +690,10 @@ class BundesagenturScraper(BaseScraper):
             new_jobs: list[Job] = []
             async with lock:
                 for it in items:
+                    # A slice's first page repeats in its children: a posting
+                    # already seen is not parsed again.
+                    if _item_reference(it) in seen:
+                        continue
                     job = self._parse(it)
                     if job is None or not job.ats_id or job.ats_id in seen:
                         continue
@@ -584,7 +713,8 @@ class BundesagenturScraper(BaseScraper):
 
         self.transient_failures = Counter()
         async with self._client() as client:
-            sem = asyncio.Semaphore(MAX_CONCURRENCY)
+            # With several routes, each limits its own requests.
+            sem = asyncio.Semaphore(MAX_CONCURRENCY * len(self.proxies))
             base_params: dict[str, Any] = {}
             if self.angebotsart:
                 # Opt-in facet filter (see ``__init__``): restricts the
@@ -640,14 +770,18 @@ class BundesagenturScraper(BaseScraper):
         facet partition when available, then a region cover, then a verified
         sort-order cover. ``depth`` bounds recursive facet subdivision.
         """
+        # A whole first page: most slices fit in it, and its facets plan the
+        # split of those that do not.
         first = await self._fetch_page(
-            client, sem, params={**base_params, "size": 1, "page": 1},
+            client, sem, params={**base_params, "size": PAGE_SIZE, "page": 1},
         )
         total = _result_total(first)
         if total == 0:
             return
-        # Page-1 hits are already paid for — absorb them rather than re-fetch.
         await absorb(_result_items(first))
+        # Only the facets plan the split: the page is not held while the
+        # children are read.
+        first = {"facetten": first.get("facetten")}
 
         if total <= PAGINATION_CAP:
             await self._fan_out_pages(
@@ -935,6 +1069,7 @@ class BundesagenturScraper(BaseScraper):
         total: int,
         absorb: Callable[[list[dict[str, Any]]], Awaitable[None]],
     ) -> None:
+        # Pages 2.. of a leaf whose first page the caller read.
         # Sequential page fan-out within a single leaf — the recursion
         # tree provides cross-leaf parallelism via the global semaphore.
         # Bursting 50+ page requests for one leaf was the WAF trigger we
@@ -942,7 +1077,7 @@ class BundesagenturScraper(BaseScraper):
         # Paging one leaf can take minutes while postings open and close, so
         # each page's own total sets how far to read.
         page_count = _page_count(total)
-        page = 1
+        page = 2
         while page <= page_count:
             params = {**base_params, "size": PAGE_SIZE, "page": page}
             payload = await self._fetch_page(client, sem, params=params)
