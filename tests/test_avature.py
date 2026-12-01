@@ -832,6 +832,52 @@ def test_get_description_falls_back_to_the_cloud_browser(monkeypatch, httpx_mock
     assert scraper.get_description(job) == "Build the scraper."
 
 
+class _OneAtATimeBrowser(FakeBrowser):
+    """Fails a page that starts while another one is loading, as Avature refuses
+    the browser's address when its pages overlap."""
+
+    def __init__(self, pages: dict[str, RenderedPage]) -> None:
+        super().__init__(pages)
+        self.loading = 0
+
+    async def render(self, url: str) -> RenderedPage:
+        import asyncio
+
+        self.loading += 1
+        try:
+            await asyncio.sleep(0.02)
+            if self.loading > 1:
+                raise RuntimeError(f"{url} answered 406")
+            return await super().render(url)
+        finally:
+            self.loading -= 1
+
+
+def test_job_pages_in_the_cloud_browser_go_one_at_a_time_up_to_a_cap(monkeypatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    import ats_scrapers.scrapers.avature as av
+
+    monkeypatch.setattr(av, "BROWSER_DETAIL_PAGES", 6)
+    urls = [f"https://acme.avature.net/careers/JobDetail/Engineer/{i}" for i in range(8)]
+    browser = _OneAtATimeBrowser({
+        url: RenderedPage(html=_detail_page(f"Posting {i}."), url=url) for i, url in enumerate(urls)
+    })
+    scraper = AvatureScraper("acme", cloud_browser=browser)
+    scraper._reader = "browser"
+    jobs = scraper._parse_page(
+        "".join(f'<a href="{url}">Engineer {i}</a>' for i, url in enumerate(urls)),
+        "https://acme.avature.net", "acme",
+    )
+
+    with ThreadPoolExecutor(4) as pool:
+        texts = list(pool.map(scraper.get_description, jobs))
+
+    read = [text for text in texts if text]
+    assert len(read) == len(browser.requested) == 6
+    assert all(text.startswith("Posting ") for text in read)
+
+
 def test_cloud_browser_must_be_a_cloud_browser() -> None:
     with pytest.raises(TypeError, match="CloudBrowser"):
         AvatureScraper("acme", cloud_browser="wss://browser.example")  # type: ignore[arg-type]

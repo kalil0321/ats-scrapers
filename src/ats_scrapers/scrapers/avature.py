@@ -73,6 +73,11 @@ from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 PAGE_SIZE = 12  # Avature's default page size.
 MAP_PAGE_SIZE = 30  # SearchJobsMaps pages use a different offset scheme.
 MAX_PAGES = 1_000  # Runaway guard; a walk also stops on a page with no new jobs.
+# Job pages of a board read in the cloud browser go through it one at a time:
+# the browser has one address, which Avature refuses (406) or challenges once
+# its pages overlap. At most this many per scraper, so a board's backlog of
+# pages without a description is read over several runs.
+BROWSER_DETAIL_PAGES = 600
 # Pages a walk asks for ahead of the one it reads, once two pages showed how
 # the search pages: a board of thousands of jobs is otherwise read one page at
 # a time, a page every few seconds. Pages past the end are not read.
@@ -382,6 +387,8 @@ class AvatureScraper(BaseScraper):
         self._reader: str | None = None
         self._detail_lock = threading.Lock()
         self._detail_finalizers: list[weakref.finalize] = []
+        self._browser_detail_lock = threading.Lock()
+        self._browser_details = 0
         slug = company_slug.strip()
         if slug.startswith(("http://", "https://")):
             self.company_slug = require_http_url(slug, provider="AvatureScraper")
@@ -409,7 +416,10 @@ class AvatureScraper(BaseScraper):
             async def run() -> None:
                 await self._read_detail(job, lambda url: self._get_page_via_browser(browser, url))
 
-            self._run_sync(run())
+            with self._browser_detail_lock:
+                if self._browser_details < BROWSER_DETAIL_PAGES:
+                    self._browser_details += 1
+                    self._run_sync(run())
         return job.description
 
     def close(self) -> None:
