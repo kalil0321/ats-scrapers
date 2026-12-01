@@ -79,7 +79,10 @@ PAGE_SIZE = 50  # API caps `resultsPerPage` at 50 (>50 returns 400).
 # ``page`` x ``resultsPerPage`` above 10,000 returns 400, whatever the size.
 PAGE_LIMIT = 200
 PAGINATION_CAP = PAGE_SIZE * PAGE_LIMIT  # 10,000 jobs per query.
-MAX_CONCURRENCY = 6  # The portal is generous but we stay polite.
+# A page takes about a second whatever its size, and the portal answers
+# more at once: 6 at once read 2.9 pages a second, 18 at once 6.7 (1 Dec
+# 2026). At 24 at once, a third of the pages came back 400 in one test.
+MAX_CONCURRENCY = 18
 # Slices reading their pages at once. Each keeps the ids and timestamps of
 # its pages (up to 10,000 rows) until its rereads are done, and rereads
 # queue behind the pages of the other active slices; enough slices to keep
