@@ -930,3 +930,34 @@ def test_close_releases_the_posting_clients(httpx_mock) -> None:
     scraper.close()
 
     assert client.is_closed and not scraper._detail_clients
+
+
+@pytest.mark.parametrize(
+    ("proxies", "expected"),
+    [([None, "http://p"], [False, True]), (None, [True])],
+)
+def test_a_listed_direct_route_ignores_the_environment_s_proxy(
+    monkeypatch, proxies, expected,
+) -> None:
+    import ats_scrapers.scrapers.jobbankca as jb
+
+    seen: list[bool] = []
+
+    class Client:
+        def __init__(self, *, trust_env=True, **_kw) -> None:
+            seen.append(trust_env)
+
+        def close(self) -> None:
+            return None
+
+        def get(self, url, **_kw):
+            return httpx.Response(404, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(jb.httpx, "Client", Client)
+    scraper = JobBankCAScraper("jobbankca", proxies=proxies)
+    for i in range(len(expected)):
+        job = scraper._parse_job(_article(job_id=str(i)))
+        assert job is not None
+        scraper.get_description(job)
+
+    assert seen == expected
