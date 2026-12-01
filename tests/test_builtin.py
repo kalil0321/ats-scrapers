@@ -778,6 +778,7 @@ def test_a_retry_waits_for_its_routes_next_start(monkeypatch) -> None:
 
 def test_fetch_reads_job_pages_with_two_readers_per_route(httpx_mock, monkeypatch) -> None:
     import threading
+    import time
 
     import ats_scrapers.scrapers.builtin as bi
 
@@ -796,7 +797,6 @@ def test_fetch_reads_job_pages_with_two_readers_per_route(httpx_mock, monkeypatc
             reading -= 1
         return "Text."
 
-    import time
     monkeypatch.setattr(bi.BuiltInScraper, "get_description", describe)
 
     jobs = BuiltInScraper("any").fetch()
