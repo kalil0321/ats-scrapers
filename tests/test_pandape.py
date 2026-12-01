@@ -743,3 +743,59 @@ def test_a_vacancy_page_that_is_gone_gives_no_description(httpx_mock) -> None:
     httpx_mock.add_response(url="https://acme.pandape.infojobs.com.br/Detail/7", status_code=404)
 
     assert PandapeScraper("acme").get_description(_vacancy()) is None
+
+
+def test_a_vacancy_page_failing_for_a_moment_waits_as_long_as_it_is_told(
+    httpx_mock, monkeypatch,
+) -> None:
+    pauses = _paused(monkeypatch)
+    detail = "https://acme.pandape.infojobs.com.br/Detail/7"
+    httpx_mock.add_response(url=detail, status_code=429, headers={"Retry-After": "7"})
+    httpx_mock.add_response(url=detail, text=_posting())
+
+    assert PandapeScraper("acme").get_description(_vacancy()) == "Atender clientes.\xa0\nOrganizar a loja."
+    assert pauses == [7.0]
+
+
+@pytest.mark.parametrize(
+    ("given", "environment", "expected", "trusts_environment"),
+    [
+        (None, "http://u:p@env:8080", "http://u:p@env:8080", True),
+        ("http://u:p@given:8080", "http://u:p@env:8080", "http://u:p@given:8080", True),
+        ("", "http://u:p@env:8080", None, False),
+        (None, None, None, True),
+    ],
+)
+def test_a_vacancy_read_on_its_own_takes_the_listing_s_proxy(
+    monkeypatch, given, environment, expected, trusts_environment,
+) -> None:
+    seen: list[dict] = []
+    class Client:
+        def __init__(self, **kwargs) -> None:
+            seen.append(kwargs)
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(pandape.httpx, "Client", Client)
+    monkeypatch.delenv("PROXY", raising=False)
+    if environment:
+        monkeypatch.setenv("ATS_SCRAPERS_PROXY", environment)
+    else:
+        monkeypatch.delenv("ATS_SCRAPERS_PROXY", raising=False)
+
+    PandapeScraper("acme", proxy=given)._detail_client()
+
+    assert (seen[0]["proxy"], seen[0]["trust_env"]) == (expected, trusts_environment)
+
+
+def test_close_releases_the_open_client(httpx_mock) -> None:
+    httpx_mock.add_response(url="https://acme.pandape.infojobs.com.br/Detail/7", text=_posting())
+    scraper = PandapeScraper("acme")
+    scraper.get_description(_vacancy())
+    client = scraper._client
+    assert client is not None and not client.is_closed
+
+    scraper.close()
+
+    assert client.is_closed and scraper._client is None

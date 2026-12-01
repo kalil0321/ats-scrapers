@@ -29,12 +29,14 @@ import math
 import re
 import threading
 import time
+import weakref
 from datetime import UTC, date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import httpx
 
 from ats_scrapers.exceptions import ScraperError
+from ats_scrapers.fetch import proxy_url_from_env
 from ats_scrapers.models import (
     ATSType,
     EmploymentType,
@@ -144,6 +146,7 @@ class PandapeScraper(BaseScraper):
         self._company = self.company_slug
         self._listed: dict[str, tuple[int, int]] = {}
         self._client: httpx.Client | None = None
+        self._client_finalizer: weakref.finalize | None = None
         self._client_lock = threading.Lock()
 
     async def afetch(self) -> list[Job]:
@@ -239,17 +242,33 @@ class PandapeScraper(BaseScraper):
             raise ScraperError(f"Pandapé ({self.company_slug}): {url} returned {response.status_code}")
         return response
 
-    def _get(self, url: str) -> httpx.Response:
+    def close(self) -> None:
+        """Release the connections ``get_description`` keeps open."""
+        with self._client_lock:
+            finalizer, self._client_finalizer, self._client = self._client_finalizer, None, None
+        if finalizer is not None:
+            finalizer()
+
+    def _detail_client(self) -> httpx.Client:
         with self._client_lock:
             if self._client is None:
+                # The proxy the listing's fetcher takes: the given one, else the
+                # environment's; "" is a direct connection whatever the environment says.
+                proxy = self.proxy if self.proxy is not None else proxy_url_from_env()
                 self._client = httpx.Client(
                     timeout=self.timeout,
-                    proxy=self.proxy,
+                    proxy=proxy or None,
+                    trust_env=proxy != "",
                     headers=type(self).default_headers,
                     follow_redirects=True,
                 )
-            client = self._client
+                self._client_finalizer = weakref.finalize(self, self._client.close)
+            return self._client
+
+    def _get(self, url: str) -> httpx.Response:
+        client = self._detail_client()
         for attempt in range(1, DETAIL_ATTEMPTS + 1):
+            retry_after = None
             try:
                 response = client.get(url)
             except httpx.HTTPError as error:
@@ -260,7 +279,11 @@ class PandapeScraper(BaseScraper):
             else:
                 if response.status_code not in _PASSING or attempt == DETAIL_ATTEMPTS:
                     return response
-            time.sleep(DETAIL_RETRY_DELAY * 2 ** (attempt - 1))
+                retry_after = response.headers.get("Retry-After")
+            time.sleep(
+                float(retry_after) if retry_after and retry_after.isdigit()
+                else DETAIL_RETRY_DELAY * 2 ** (attempt - 1)
+            )
         raise AssertionError("unreachable")
 
     def _parse_list(self, page_html: str) -> _Page:
