@@ -24,7 +24,13 @@ plus a handful of optional flag tags (``.telework``, ``.appmethod``,
 ``$110,000.00 to $150,000.00 annually``) and currency is implicitly CAD.
 
 Listing requests omit the body. Use get_description to read the public
-posting in the requested language.
+posting in the requested language. A posting Job Bank carries from a partner
+site may hold no text, only a link to the full posting there: the link is
+kept in ``raw["external_posting"]``.
+
+Job Bank times out more than two connections at once from one address.
+``proxies`` lists routes (``None``: a direct connection) that each carry two
+at once: result pages and postings are spread over them.
 
 Single-source scraper: ``company_slug`` is informational and ignored —
 every fetch returns the entire active dataset.
@@ -33,10 +39,13 @@ every fetch returns the entire active dataset.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import html
 import logging
 import math
+import queue
 import re
+import threading
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from urllib.parse import urljoin, urlsplit
@@ -50,6 +59,7 @@ from ats_scrapers.scrapers._job_classification import classification_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Iterator, Sequence
     from typing import Any
 
     from ats_scrapers.models import EngagementType
@@ -63,6 +73,8 @@ PAGE_SIZE = 25  # Server renders 25 results per page; not configurable.
 MAX_PAGES = 5000
 # More simultaneous connections from one address time out while connecting.
 MAX_CONCURRENCY = 2
+# A posting read that fails on one route is tried on the next once.
+DETAIL_ATTEMPTS = 2
 # A pass reads every result page once. Later passes run only while the
 # collected set is short of the announced count.
 MAX_PASSES = 4
@@ -167,6 +179,7 @@ class JobBankCAScraper(BaseScraper):
         timeout: float = DEFAULT_TIMEOUT,
         include_descriptions: bool = True,
         proxy: str | None = None,
+        proxies: Sequence[str | None] | None = None,
         max_pages: int | None = None,
         language: str = "en",
     ) -> None:
@@ -176,6 +189,15 @@ class JobBankCAScraper(BaseScraper):
             include_descriptions=include_descriptions,
             proxy=proxy,
         )
+        self.routes: list[str | None] = list(proxies) if proxies else [proxy]
+        # Posting reads come from several threads: one client per route keeps
+        # its connections open, and each route lends two of them at once.
+        self._detail_clients: dict[int, httpx.Client] = {}
+        self._detail_clients_lock = threading.Lock()
+        self._detail_lanes: queue.Queue[int] = queue.Queue()
+        for _ in range(MAX_CONCURRENCY):
+            for index in range(len(self.routes)):
+                self._detail_lanes.put(index)
         if max_pages is not None and max_pages < 1:
             raise ScraperError(
                 f"Job Bank max_pages must be positive, got {max_pages}"
@@ -210,36 +232,62 @@ class JobBankCAScraper(BaseScraper):
         else:
             route = "jobpostingtfw" if tfw else "jobposting"
             url = f"https://www.jobbank.gc.ca/jobsearch/{route}/{posting_id}"
-        try:
-            with httpx.Client(timeout=self.timeout, proxy=self.proxy) as client:
-                response = client.get(url, headers={"User-Agent": DEFAULT_USER_AGENT})
-        except httpx.HTTPError:
-            return None
+        response: httpx.Response | None = None
+        for _ in range(DETAIL_ATTEMPTS):
+            with self._detail_client() as client:
+                try:
+                    response = client.get(url, headers={"User-Agent": DEFAULT_USER_AGENT})
+                except httpx.HTTPError:
+                    response = None
+                    continue
+            if response.status_code != 429 and response.status_code < 500:
+                break
         # Gone, moved or refused: the job keeps no description and the batch goes on.
-        if response.status_code != 200:
+        if response is None or response.status_code != 200:
             return None
-        posting = next((node for node in parse_html(response.text).walk()
+        tree = parse_html(response.text)
+        posting = next((node for node in tree.walk()
                         if "job-posting-details-body" in node.classes), None)
         if posting is None:
             self._down = bool(_OUTAGE_RE.search(response.text))
             return None
         _apply_classification(job, posting)
         job.description = _detail_description(posting)
+        if not job.description and (link := _external_posting(tree)):
+            job.raw = {**(job.raw or {}), "external_posting": link}
         return job.description
+
+    @contextlib.contextmanager
+    def _detail_client(self) -> Iterator[httpx.Client]:
+        """A route's client, for one request: the route that waited longest."""
+        index = self._detail_lanes.get()
+        try:
+            with self._detail_clients_lock:
+                client = self._detail_clients.get(index)
+                if client is None:
+                    client = self._detail_clients[index] = httpx.Client(
+                        timeout=self.timeout, proxy=self.routes[index],
+                    )
+            yield client
+        finally:
+            self._detail_lanes.put(index)
 
     async def _fetch_async(self) -> list[Job]:
         jobs: dict[str, Job] = {}
-        sem = asyncio.Semaphore(MAX_CONCURRENCY)
-        async with httpx.AsyncClient(
-            timeout=self.timeout, follow_redirects=True,
-            proxy=self.proxy,
-            headers={
-                "User-Agent": DEFAULT_USER_AGENT,
-                "Accept": "text/html,application/xhtml+xml",
-                "Accept-Language": "en-CA,en;q=0.9",
-            },
-        ) as client:
-            announced, first_jobs = await self._read_page(client, sem, 1)
+        async with contextlib.AsyncExitStack() as stack:
+            client = _Lanes([
+                await stack.enter_async_context(httpx.AsyncClient(
+                    timeout=self.timeout, follow_redirects=True,
+                    proxy=route,
+                    headers={
+                        "User-Agent": DEFAULT_USER_AGENT,
+                        "Accept": "text/html,application/xhtml+xml",
+                        "Accept-Language": "en-CA,en;q=0.9",
+                    },
+                ))
+                for route in self.routes
+            ])
+            announced, first_jobs = await self._read_page(client, 1)
             if not first_jobs:
                 if self._full_catalogue:
                     raise ScraperError(
@@ -261,7 +309,7 @@ class JobBankCAScraper(BaseScraper):
                 # belong to the same pass.
                 while pages:
                     for page_announced, page_jobs in await self._read_pages(
-                        client, sem, pages
+                        client, pages
                     ):
                         if page_announced is not None:
                             counts.append(page_announced)
@@ -295,12 +343,11 @@ class JobBankCAScraper(BaseScraper):
 
     async def _read_pages(
         self,
-        client: httpx.AsyncClient,
-        sem: asyncio.Semaphore,
+        client: _Lanes,
         pages: range,
     ) -> list[tuple[int | None, list[Job]]]:
         tasks = [
-            asyncio.create_task(self._read_page(client, sem, page))
+            asyncio.create_task(self._read_page(client, page))
             for page in pages
         ]
         try:
@@ -313,12 +360,11 @@ class JobBankCAScraper(BaseScraper):
 
     async def _read_page(
         self,
-        client: httpx.AsyncClient,
-        sem: asyncio.Semaphore,
+        client: _Lanes,
         page: int,
     ) -> tuple[int | None, list[Job]]:
         """Fetch one result page and return its announced count and jobs."""
-        html_text = await self._fetch_page(client, sem, page)
+        html_text = await self._fetch_page(client, page)
         page_jobs = self._parse_page(html_text, fetched_at=datetime.now(tz=UTC))
         article_count = sum(1 for _ in _ARTICLE_OPEN_RE.finditer(html_text))
         if len(page_jobs) != article_count:
@@ -337,8 +383,7 @@ class JobBankCAScraper(BaseScraper):
 
     async def _fetch_page(
         self,
-        client: httpx.AsyncClient,
-        sem: asyncio.Semaphore,
+        lanes: _Lanes,
         page: int,
     ) -> str:
         params: dict[str, Any] = {
@@ -350,28 +395,29 @@ class JobBankCAScraper(BaseScraper):
             params["lang"] = "fra"
         last_exc: Exception | None = None
         for attempt in range(1, MAX_RETRIES + 1):
-            async with sem:
+            # A route that failed rests through the pause: the retry takes another.
+            async with lanes.lease() as client:
                 try:
                     r = await client.get(SEARCH_URL, params=params)
                 except httpx.HTTPError as exc:
                     last_exc = exc
                     await asyncio.sleep(RETRY_BASE_DELAY * attempt)
                     continue
+                if r.status_code == 429 or 500 <= r.status_code < 600:
+                    if attempt == MAX_RETRIES:
+                        raise ScraperError(
+                            f"Job Bank Canada returned {r.status_code} on page={page} "
+                            f"after {MAX_RETRIES} retries"
+                        )
+                    retry_after = r.headers.get("Retry-After")
+                    delay = (
+                        float(retry_after) if retry_after and retry_after.isdigit()
+                        else RETRY_BASE_DELAY * (2 ** attempt)
+                    )
+                    await asyncio.sleep(delay)
+                    continue
             if r.status_code == 200:
                 return r.text
-            if r.status_code == 429 or 500 <= r.status_code < 600:
-                if attempt == MAX_RETRIES:
-                    raise ScraperError(
-                        f"Job Bank Canada returned {r.status_code} on page={page} "
-                        f"after {MAX_RETRIES} retries"
-                    )
-                retry_after = r.headers.get("Retry-After")
-                delay = (
-                    float(retry_after) if retry_after and retry_after.isdigit()
-                    else RETRY_BASE_DELAY * (2 ** attempt)
-                )
-                await asyncio.sleep(delay)
-                continue
             raise ScraperError(
                 f"Job Bank Canada returned {r.status_code} on page={page}"
             )
@@ -540,6 +586,33 @@ def _apply_classification(job: Job, posting: Node) -> None:
         raw["education_requirements"] = labels
         job.education_requirements = requirements or None
     job.raw = raw or None
+
+
+class _Lanes:
+    """Clients, one per route, each lent for two requests at once."""
+
+    def __init__(self, clients: list[httpx.AsyncClient]) -> None:
+        self._clients = clients
+        self._free: asyncio.Queue[int] = asyncio.Queue()
+        for _ in range(MAX_CONCURRENCY):
+            for index in range(len(clients)):
+                self._free.put_nowait(index)
+
+    @contextlib.asynccontextmanager
+    async def lease(self) -> AsyncIterator[httpx.AsyncClient]:
+        index = await self._free.get()
+        try:
+            yield self._clients[index]
+        finally:
+            self._free.put_nowait(index)
+
+
+def _external_posting(tree: Node) -> str | None:
+    """The link to the full posting on the partner site that published it."""
+    link = next((node for node in tree.walk()
+                 if node.tag == "a" and node.attrs.get("id") == "externalJobLink"), None)
+    href = (link.attrs.get("href") or "").strip() if link is not None else ""
+    return href if href.startswith(("http://", "https://")) else None
 
 
 def _detail_description(posting: Node) -> str | None:
