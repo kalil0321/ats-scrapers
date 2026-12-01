@@ -33,10 +33,9 @@ import html
 import itertools
 import json
 import logging
+import queue
 import re
-import threading
 import time
-import weakref
 from datetime import UTC, datetime
 from importlib.util import find_spec
 from typing import TYPE_CHECKING, ClassVar
@@ -77,11 +76,8 @@ EVERY_COUNTRY = "allLocations=true"
 # One address reads about 0.7 pages a second under Cloudflare's limit: the
 # whole catalogue takes most of a day on a single route.
 DEFAULT_MAX_SECONDS = 6 * 3600
-# Job pages a route starts each second.
+# Job pages a route starts each second, one at a time.
 DETAIL_RATE = 0.7
-# Job pages in flight on a route at once: a page through a proxy takes longer
-# than the spacing of their starts.
-DETAIL_IN_FLIGHT = 2
 # Reads of one page, each by whichever route is free, before its view stops.
 PAGE_ATTEMPTS = 3
 # Cloudflare answers a burst of 25 to 50 pages with a 429 challenge that
@@ -184,10 +180,7 @@ class BuiltInScraper(BaseScraper):
         self.routes: list[str | None] = (
             [route or "" for route in proxies] if proxies else [proxy]
         )
-        self._detail_routes = _RoutePool(self.routes, 1 / DETAIL_RATE, DETAIL_IN_FLIGHT)
-        # One client per route keeps its connections open between job pages.
-        self._clients: dict[str | None, httpx.Client] = {}
-        self._clients_lock = threading.Lock()
+        self._detail_routes = _RoutePool(self.routes, 1 / DETAIL_RATE)
         # Flipped to True the first time the direct ``httpx`` path
         # returns 403; subsequent requests in this scraper instance
         # then go through ``httpcloak``. Reset by re-instantiating.
@@ -343,7 +336,7 @@ class BuiltInScraper(BaseScraper):
                 except ScraperError as exc:
                     failed.append(str(exc))
 
-        await asyncio.gather(*(reader() for _ in range(len(self.routes) * DETAIL_IN_FLIGHT)))
+        await asyncio.gather(*(reader() for _ in self.routes))
         if failed:
             log.warning(
                 "Built In: %d job pages failed, e.g. %s", len(failed), "; ".join(failed[:3]),
@@ -376,8 +369,7 @@ class BuiltInScraper(BaseScraper):
         """The job's page, or ``None`` once Built In no longer serves it."""
         status = 0
         for attempt in range(1, MAX_RETRIES + 1):
-            if attempt > 1:
-                lease.turn()
+            lease.started = time.monotonic()
             status, text = self._get_sync(url, lease.route)
             if status == 200:
                 return text
@@ -397,8 +389,16 @@ class BuiltInScraper(BaseScraper):
         if self.transport is not None:
             return self._get_through_transport(url)
         if not self._use_httpcloak:
+            proxy = route if route is not None else proxy_url_from_env()
             try:
-                response = self._client(route).get(url)
+                with httpx.Client(
+                    timeout=self.timeout,
+                    proxy=proxy or None,
+                    trust_env=proxy != "",
+                    headers=self.default_headers,
+                    follow_redirects=True,
+                ) as client:
+                    response = client.get(url)
             except httpx.HTTPError:
                 return 0, ""
             if response.status_code != 403 or find_spec("httpcloak") is None:
@@ -410,22 +410,6 @@ class BuiltInScraper(BaseScraper):
         except Exception:  # httpcloak reports every network failure this way
             return 0, ""
         return (200, result) if isinstance(result, str) else (result, "")
-
-    def _client(self, route: str | None) -> httpx.Client:
-        """The job page client of ``route``, opened on first use."""
-        with self._clients_lock:
-            client = self._clients.get(route)
-            if client is None:
-                proxy = route if route is not None else proxy_url_from_env()
-                client = self._clients[route] = httpx.Client(
-                    timeout=self.timeout,
-                    proxy=proxy or None,
-                    trust_env=proxy != "",
-                    headers=self.default_headers,
-                    follow_redirects=True,
-                )
-                weakref.finalize(self, client.close)
-            return client
 
     def _get_through_transport(self, url: str) -> tuple[int, str]:
         """The caller's transport carries the job pages as it does the listing."""
@@ -573,71 +557,35 @@ class BuiltInScraper(BaseScraper):
 class _Lease:
     """A route lent for one job page, and when its latest request started."""
 
-    __slots__ = ("_index", "_pool", "route", "started")
+    __slots__ = ("route", "started")
 
-    def __init__(self, route: str | None, pool: _RoutePool, index: int) -> None:
+    def __init__(self, route: str | None) -> None:
         self.route = route
-        self.started = time.monotonic()
-        self._pool = pool
-        self._index = index
-
-    def turn(self) -> None:
-        """Wait for the route's next start, for a retry: the other requests in
-        flight on it keep their spacing."""
-        delay = self._pool.reserve(self._index) - time.monotonic()
-        if delay > 0:
-            time.sleep(delay)
         self.started = time.monotonic()
 
 
 class _RoutePool:
-    """Lends each route to ``in_flight`` requests at once, each started at
-    least ``interval`` seconds after the route's previous one, retries
-    included."""
+    """Lends each route to one request at a time, started at least
+    ``interval`` seconds after the route's previous one, retries included."""
 
-    def __init__(
-        self, routes: Sequence[str | None], interval: float, in_flight: int = 1,
-    ) -> None:
-        self._routes = list(routes)
+    def __init__(self, routes: Sequence[str | None], interval: float) -> None:
         self._interval = interval
-        self._in_flight = in_flight
-        # When each route may start again, and its requests under way.
-        self._next = [0.0] * len(self._routes)
-        self._busy = [0] * len(self._routes)
-        self._free = threading.Condition()
-
-    def reserve(self, index: int) -> float:
-        """The next start of route ``index``, taken."""
-        with self._free:
-            return self._reserve(index)
-
-    def _reserve(self, index: int) -> float:
-        start = max(time.monotonic(), self._next[index])
-        self._next[index] = start + self._interval
-        return start
+        # (when the route may start again, tie-break, route)
+        self._free: queue.PriorityQueue[tuple[float, int, str | None]] = queue.PriorityQueue()
+        for index, route in enumerate(routes):
+            self._free.put((0.0, index, route))
 
     @contextlib.contextmanager
     def take(self) -> Iterator[_Lease]:
-        with self._free:
-            while True:
-                free = [i for i, busy in enumerate(self._busy) if busy < self._in_flight]
-                if free:
-                    break
-                self._free.wait()
-            index = min(free, key=lambda i: (self._next[i], i))
-            self._busy[index] += 1
-            start = self._reserve(index)
-        delay = start - time.monotonic()
+        ready_at, index, route = self._free.get()
+        delay = ready_at - time.monotonic()
         if delay > 0:
             time.sleep(delay)
-        lease = _Lease(self._routes[index], self, index)
+        lease = _Lease(route)
         try:
             yield lease
         finally:
-            with self._free:
-                self._busy[index] -= 1
-                self._next[index] = max(self._next[index], lease.started + self._interval)
-                self._free.notify()
+            self._free.put((lease.started + self._interval, index, route))
 
 
 def _listing_url(path: str, page: int) -> str:
