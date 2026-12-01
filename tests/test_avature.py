@@ -1314,6 +1314,73 @@ def test_search_that_ignores_the_order_is_not_taken_for_read(
     assert "no filter splits it" in caplog.text
 
 
+class RedirectedBoard(CappedBoard):
+    """A ``CappedBoard`` served on a portal of its own: its avature.net search
+    redirects there and drops the query on the way. Its pages link the next
+    one, filters kept."""
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.host == "acme.avature.net" and "SearchJobs" in request.url.path:
+            return httpx.Response(302, headers={"Location": "https://careers.acme.com/en_US/jobs/SearchJobs"})
+        params = dict(parse_qsl(request.url.query.decode()))
+        params.setdefault("jobOffset", "0")
+        response = super().__call__(httpx.Request("GET", request.url.copy_with(params=params)))
+        offset = int(params["jobOffset"])
+        if response.status_code == 200 and response.text.count("/JobDetail/") == 12:
+            following = {**params, "jobOffset": str(offset + 12)}
+            link = "?" + "&amp;".join(f"{k}={v}" for k, v in following.items())
+            response = httpx.Response(200, text=response.text.replace(
+                "</body>", f'<a href="{link}">next</a></body>'
+            ))
+        return response
+
+
+def test_capped_board_on_a_portal_that_drops_the_query_is_split_there(
+    httpx_mock, offset_cap,
+) -> None:
+    jobs = [{"id": str(i), "732": "A" if i % 2 else "B"} for i in range(40)]
+    board = RedirectedBoard(jobs, {"732": ["A", "B"]}, cap=offset_cap)
+    httpx_mock.add_callback(board, is_reusable=True)
+
+    read = AvatureScraper("acme").fetch()
+
+    assert _ids(read) == {str(i) for i in range(40)}
+    # Each slice is read once, on the portal, where its filter holds.
+    assert sorted((p["732"], offset) for p, offset in board.searches if p.get("732")) == [
+        ("A", 0), ("A", 12), ("B", 0), ("B", 12),
+    ]
+
+
+def test_long_board_is_read_pages_ahead_and_no_further_than_that_past_its_end(httpx_mock) -> None:
+    import asyncio
+
+    import ats_scrapers.scrapers.avature as av
+
+    board = CappedBoard([{"id": str(i)} for i in range(100)], {}, cap=10_000)
+    in_flight = 0
+    most = 0
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal in_flight, most
+        in_flight += 1
+        most = max(most, in_flight)
+        await asyncio.sleep(0.01)
+        in_flight -= 1
+        return board(request)
+
+    httpx_mock.add_callback(respond, is_reusable=True)
+
+    read = AvatureScraper("acme", include_descriptions=False).fetch()
+
+    assert _ids(read) == {str(i) for i in range(100)}
+    assert most == av.PAGES_AHEAD + 1
+    offsets = sorted(offset for _, offset in board.searches)
+    # Every page once; the last one holds 4 jobs, and at most the pages asked
+    # for ahead of it go past the end.
+    assert offsets[:9] == list(range(0, 108, 12))
+    assert len(offsets) == len(set(offsets)) <= 9 + av.PAGES_AHEAD
+
+
 def test_board_under_the_offset_cap_is_read_in_one_pass(httpx_mock, offset_cap) -> None:
     jobs = [{"id": str(i), "731[]": "6040"} for i in range(20)]
     board = CappedBoard(jobs, {"731[]": ["6040", "6041"]}, cap=offset_cap, typed=("731[]",))
