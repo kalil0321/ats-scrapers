@@ -2,7 +2,7 @@
 
 Built In is a tech-jobs board, US first, with postings in many other
 countries. Each listing page embeds a
-schema.org ``ItemList`` with its 10 to 25 jobs (title and URL) and a card
+schema.org ``ItemList`` with its jobs (title and URL) and a card
 per job with its company, places, attendance and pay, which we parse
 without any JS rendering. The ``ItemList`` description is a summary Built
 In writes, not the posting: the posting is the ``JobPosting`` JSON-LD of
@@ -10,9 +10,9 @@ the job's own page, read by :meth:`BuiltInScraper.get_description` (and
 for every job when ``include_descriptions`` is set), along with its
 posting date, structured places and pay.
 
-The listing stops at page 1,000, newest first, so the unfiltered
-``/jobs`` walk only reaches the newest ~12k US jobs of a far larger
-catalogue. The scraper also walks the board's own filter views, one per
+The listing serves 10 jobs a page unless asked for up to 25, and stops at
+its 10,000th job, newest first, so the unfiltered ``/jobs`` walk only
+reaches the newest 10k US jobs of a far larger catalogue. The scraper also walks the board's own filter views, one per
 remote preference, category and experience level, across every country;
 a view still full at its last page is split by company size. The filter
 options come from the listing's ``Builtin.jobBoardInit`` state. Deep
@@ -33,9 +33,10 @@ import html
 import itertools
 import json
 import logging
-import queue
 import re
+import threading
 import time
+import weakref
 from datetime import UTC, datetime
 from importlib.util import find_spec
 from typing import TYPE_CHECKING, ClassVar
@@ -67,14 +68,20 @@ if TYPE_CHECKING:
 
 API_ROOT = "https://builtin.com"
 LISTING_PATH = "/jobs"
-DEFAULT_MAX_PAGES = 1000  # The listing serves no page past 1,000.
+# Jobs a listing page asks for: the most the listing serves on one page.
+PAGE_SIZE = 25
+# The listing serves no job past its 10,000th.
+DEFAULT_MAX_PAGES = 10_000 // PAGE_SIZE
 # A filter view without a place falls back to the country of the caller's IP.
 EVERY_COUNTRY = "allLocations=true"
 # One address reads about 0.7 pages a second under Cloudflare's limit: the
 # whole catalogue takes most of a day on a single route.
 DEFAULT_MAX_SECONDS = 6 * 3600
-# Job pages a route starts each second, one at a time.
+# Job pages a route starts each second.
 DETAIL_RATE = 0.7
+# Job pages in flight on a route at once: a page through a proxy takes longer
+# than the spacing of their starts.
+DETAIL_IN_FLIGHT = 2
 # Reads of one page, each by whichever route is free, before its view stops.
 PAGE_ATTEMPTS = 3
 # Cloudflare answers a burst of 25 to 50 pages with a 429 challenge that
@@ -132,8 +139,8 @@ class BuiltInScraper(BaseScraper):
     Single-source: ``company_slug`` is ignored.
 
     Knobs:
-    - ``max_pages``: pagination cap of each view (default 1,000, the
-      last page the listing serves; 10 to 25 jobs per page).
+    - ``max_pages``: pagination cap of each view (default 400, the
+      last page the listing serves at 25 jobs a page).
     - ``proxies``: routes the views and job pages are spread over, one
       reader each; ``None`` is a direct connection, even with a proxy in
       the environment. Defaults to ``[proxy]``.
@@ -177,7 +184,10 @@ class BuiltInScraper(BaseScraper):
         self.routes: list[str | None] = (
             [route or "" for route in proxies] if proxies else [proxy]
         )
-        self._detail_routes = _RoutePool(self.routes, 1 / DETAIL_RATE)
+        self._detail_routes = _RoutePool(self.routes, 1 / DETAIL_RATE, DETAIL_IN_FLIGHT)
+        # One client per route keeps its connections open between job pages.
+        self._clients: dict[str | None, httpx.Client] = {}
+        self._clients_lock = threading.Lock()
         # Flipped to True the first time the direct ``httpx`` path
         # returns 403; subsequent requests in this scraper instance
         # then go through ``httpcloak``. Reset by re-instantiating.
@@ -386,16 +396,8 @@ class BuiltInScraper(BaseScraper):
         if self.transport is not None:
             return self._get_through_transport(url)
         if not self._use_httpcloak:
-            proxy = route if route is not None else proxy_url_from_env()
             try:
-                with httpx.Client(
-                    timeout=self.timeout,
-                    proxy=proxy or None,
-                    trust_env=proxy != "",
-                    headers=self.default_headers,
-                    follow_redirects=True,
-                ) as client:
-                    response = client.get(url)
+                response = self._client(route).get(url)
             except httpx.HTTPError:
                 return 0, ""
             if response.status_code != 403 or find_spec("httpcloak") is None:
@@ -407,6 +409,22 @@ class BuiltInScraper(BaseScraper):
         except Exception:  # httpcloak reports every network failure this way
             return 0, ""
         return (200, result) if isinstance(result, str) else (result, "")
+
+    def _client(self, route: str | None) -> httpx.Client:
+        """The job page client of ``route``, opened on first use."""
+        with self._clients_lock:
+            client = self._clients.get(route)
+            if client is None:
+                proxy = route if route is not None else proxy_url_from_env()
+                client = self._clients[route] = httpx.Client(
+                    timeout=self.timeout,
+                    proxy=proxy or None,
+                    trust_env=proxy != "",
+                    headers=self.default_headers,
+                    follow_redirects=True,
+                )
+                weakref.finalize(self, client.close)
+            return client
 
     def _get_through_transport(self, url: str) -> tuple[int, str]:
         """The caller's transport carries the job pages as it does the listing."""
@@ -562,34 +580,51 @@ class _Lease:
 
 
 class _RoutePool:
-    """Lends each route to one request at a time, started at least
-    ``interval`` seconds after the route's previous one, retries included."""
+    """Lends each route to ``in_flight`` requests at once, each started at
+    least ``interval`` seconds after the route's previous one, retries
+    included."""
 
-    def __init__(self, routes: Sequence[str | None], interval: float) -> None:
+    def __init__(
+        self, routes: Sequence[str | None], interval: float, in_flight: int = 1,
+    ) -> None:
+        self._routes = list(routes)
         self._interval = interval
-        # (when the route may start again, tie-break, route)
-        self._free: queue.PriorityQueue[tuple[float, int, str | None]] = queue.PriorityQueue()
-        for index, route in enumerate(routes):
-            self._free.put((0.0, index, route))
+        self._in_flight = in_flight
+        # When each route may start again, and its requests under way.
+        self._next = [0.0] * len(self._routes)
+        self._busy = [0] * len(self._routes)
+        self._free = threading.Condition()
 
     @contextlib.contextmanager
     def take(self) -> Iterator[_Lease]:
-        ready_at, index, route = self._free.get()
-        delay = ready_at - time.monotonic()
+        with self._free:
+            while True:
+                free = [i for i, busy in enumerate(self._busy) if busy < self._in_flight]
+                if free:
+                    break
+                self._free.wait()
+            index = min(free, key=lambda i: (self._next[i], i))
+            start = max(time.monotonic(), self._next[index])
+            self._next[index] = start + self._interval
+            self._busy[index] += 1
+        delay = start - time.monotonic()
         if delay > 0:
             time.sleep(delay)
-        lease = _Lease(route)
+        lease = _Lease(self._routes[index])
         try:
             yield lease
         finally:
-            self._free.put((lease.started + self._interval, index, route))
+            with self._free:
+                self._busy[index] -= 1
+                self._next[index] = max(self._next[index], lease.started + self._interval)
+                self._free.notify()
 
 
 def _listing_url(path: str, page: int) -> str:
     """``/jobs`` defaults to the US; a filter view is read for every country."""
     if path == LISTING_PATH:
-        return f"{API_ROOT}{path}?page={page}"
-    return f"{API_ROOT}{path}?{EVERY_COUNTRY}&page={page}"
+        return f"{API_ROOT}{path}?pageSize={PAGE_SIZE}&page={page}"
+    return f"{API_ROOT}{path}?{EVERY_COUNTRY}&pageSize={PAGE_SIZE}&page={page}"
 
 
 def _board_facets(text: str) -> tuple[list[list[str]], list[str]] | None:
