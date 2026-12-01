@@ -758,6 +758,53 @@ def test_route_pool_lends_a_route_twice_with_spaced_starts(monkeypatch) -> None:
     assert slept == [10.0]
 
 
+def test_a_retry_waits_for_its_routes_next_start(monkeypatch) -> None:
+    import ats_scrapers.scrapers.builtin as bi
+
+    clock = [100.0]
+
+    def sleep(seconds: float) -> None:
+        clock[0] += seconds
+
+    monkeypatch.setattr(bi.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(bi.time, "sleep", sleep)
+    pool = bi._RoutePool(["a"], 10.0, in_flight=2)
+
+    with pool.take() as first, pool.take() as second:
+        first.turn()
+
+    assert (second.started, first.started) == (110.0, 120.0)
+
+
+def test_fetch_reads_job_pages_with_two_readers_per_route(httpx_mock, monkeypatch) -> None:
+    import threading
+
+    import ats_scrapers.scrapers.builtin as bi
+
+    _one_page(httpx_mock, [_item(position=i, job_id=i, name=f"Job {i}") for i in range(1, 7)], "")
+    lock = threading.Lock()
+    reading = 0
+    most = 0
+
+    def describe(self, job):
+        nonlocal reading, most
+        with lock:
+            reading += 1
+            most = max(most, reading)
+        time.sleep(0.05)
+        with lock:
+            reading -= 1
+        return "Text."
+
+    import time
+    monkeypatch.setattr(bi.BuiltInScraper, "get_description", describe)
+
+    jobs = BuiltInScraper("any").fetch()
+
+    assert len(jobs) == 6
+    assert most == bi.DETAIL_IN_FLIGHT
+
+
 def test_job_pages_of_a_route_share_one_client(httpx_mock, monkeypatch) -> None:
     import httpx
 

@@ -343,7 +343,7 @@ class BuiltInScraper(BaseScraper):
                 except ScraperError as exc:
                     failed.append(str(exc))
 
-        await asyncio.gather(*(reader() for _ in self.routes))
+        await asyncio.gather(*(reader() for _ in range(len(self.routes) * DETAIL_IN_FLIGHT)))
         if failed:
             log.warning(
                 "Built In: %d job pages failed, e.g. %s", len(failed), "; ".join(failed[:3]),
@@ -376,7 +376,8 @@ class BuiltInScraper(BaseScraper):
         """The job's page, or ``None`` once Built In no longer serves it."""
         status = 0
         for attempt in range(1, MAX_RETRIES + 1):
-            lease.started = time.monotonic()
+            if attempt > 1:
+                lease.turn()
             status, text = self._get_sync(url, lease.route)
             if status == 200:
                 return text
@@ -572,10 +573,20 @@ class BuiltInScraper(BaseScraper):
 class _Lease:
     """A route lent for one job page, and when its latest request started."""
 
-    __slots__ = ("route", "started")
+    __slots__ = ("_index", "_pool", "route", "started")
 
-    def __init__(self, route: str | None) -> None:
+    def __init__(self, route: str | None, pool: _RoutePool, index: int) -> None:
         self.route = route
+        self.started = time.monotonic()
+        self._pool = pool
+        self._index = index
+
+    def turn(self) -> None:
+        """Wait for the route's next start, for a retry: the other requests in
+        flight on it keep their spacing."""
+        delay = self._pool.reserve(self._index) - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
         self.started = time.monotonic()
 
 
@@ -595,6 +606,16 @@ class _RoutePool:
         self._busy = [0] * len(self._routes)
         self._free = threading.Condition()
 
+    def reserve(self, index: int) -> float:
+        """The next start of route ``index``, taken."""
+        with self._free:
+            return self._reserve(index)
+
+    def _reserve(self, index: int) -> float:
+        start = max(time.monotonic(), self._next[index])
+        self._next[index] = start + self._interval
+        return start
+
     @contextlib.contextmanager
     def take(self) -> Iterator[_Lease]:
         with self._free:
@@ -604,13 +625,12 @@ class _RoutePool:
                     break
                 self._free.wait()
             index = min(free, key=lambda i: (self._next[i], i))
-            start = max(time.monotonic(), self._next[index])
-            self._next[index] = start + self._interval
             self._busy[index] += 1
+            start = self._reserve(index)
         delay = start - time.monotonic()
         if delay > 0:
             time.sleep(delay)
-        lease = _Lease(self._routes[index])
+        lease = _Lease(self._routes[index], self, index)
         try:
             yield lease
         finally:
