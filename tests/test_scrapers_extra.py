@@ -1557,11 +1557,12 @@ class _AsyncOnlyTransport(httpx.AsyncBaseTransport):
         return _oracle_detail_answer(request)
 
 
-def test_oracle_get_description_sends_through_an_async_transport() -> None:
+def test_oracle_get_description_refuses_an_async_only_transport() -> None:
     scraper = OracleScraper("https://acme.fa.us2.oraclecloud.com")
     scraper.transport = _AsyncOnlyTransport()
 
-    assert scraper.get_description(_oracle_listed()) == "Through the route."
+    with pytest.raises(TypeError, match="synchronous"):
+        scraper.get_description(_oracle_listed())
 
 
 def test_oracle_details_share_a_kept_connection(httpx_mock) -> None:

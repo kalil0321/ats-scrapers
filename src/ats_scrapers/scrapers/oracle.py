@@ -169,12 +169,7 @@ class OracleScraper(BaseScraper):
         source_id = _oracle_source_id(job)
         if not source_id or not base.startswith(("http://", "https://")):
             return None
-        url = _detail_url(base)
-        if self.transport is not None and not isinstance(self.transport, httpx.BaseTransport):
-            # A transport that only sends asynchronous requests.
-            detail = self._run_sync(self._read_detail_async(url, source_id))
-        else:
-            detail = self._read_detail(url, source_id)
+        detail = self._read_detail(_detail_url(base), source_id)
         copy = job.model_copy()
         if detail is not None:
             _apply_detail(copy, detail)
@@ -228,22 +223,17 @@ class OracleScraper(BaseScraper):
             f"{DETAIL_ATTEMPTS} attempts (last: {failure})"
         )
 
-    async def _read_detail_async(self, url: str, source_id: str) -> dict[str, Any] | None:
-        async with self.make_fetcher() as fetch:
-            response = await fetch.request("GET", url, params=_detail_params(source_id))
-        try:
-            return _detail_record(response.json())
-        except ValueError as exc:
-            raise ScraperError(
-                f"Oracle ({url}) answered the detail of {source_id} with an unreadable body"
-            ) from exc
-
     def _detail_client(self) -> httpx.Client:
         """The client ``get_description`` reads with, kept open between calls:
         a new one per posting costs more CPU than the request itself."""
         with self._detail_lock:
             if self._detail_http is None:
                 if self.transport is not None:
+                    if not isinstance(self.transport, httpx.BaseTransport):
+                        raise TypeError(
+                            "get_description sends synchronous requests: the "
+                            "transport must also be an httpx.BaseTransport"
+                        )
                     client = httpx.Client(
                         timeout=self.timeout,
                         follow_redirects=True,
