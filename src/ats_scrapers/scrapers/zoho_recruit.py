@@ -78,7 +78,6 @@ _INPUT_TAG_RE = re.compile(r"""<input\b(?:[^>"']|"[^"]*"|'[^']*')*>""")
 _MISSING_PAGE_RE = re.compile(r"<title>\s*Page does not exist\s*</title>", re.IGNORECASE)
 # The notice a job page shows in place of a closed job, in the languages of
 # the sites, as ``_sorry_notice`` reads it.
-_SORRY_RE = re.compile(r'<div class="sorry-block">.*?<h4>(.*?)</h4>', re.DOTALL)
 _CLOSED_NOTICES = frozenset({
     "this job posting is no longer available.",
     "cette offre d'emploi n'est plus disponible.",
@@ -281,12 +280,17 @@ async def _read_job_page(fetch: Fetcher, url: str) -> dict[str, Any] | None:
 
 
 def _sorry_notice(page: str) -> str | None:
-    """The notice a page shows in place of its content, or ``None``."""
-    match = _SORRY_RE.search(page)
-    if not match:
+    """The notice a page shows in place of its content (the heading under
+    the apology of its ``sorry-block``), or ``None``."""
+    if "sorry-block" not in page:
         return None
-    text = html.unescape(_HTML_TAG_RE.sub(" ", match.group(1)))
-    return " ".join(text.replace("\u2019", "'").split()).casefold()
+    block = next(
+        (node for node in parse_html(page).walk() if "sorry-block" in node.classes), None
+    )
+    notice = block.find("h4") if block is not None else None
+    if notice is None:
+        return None
+    return " ".join(notice.text().replace("\u2019", "'").split()).casefold()
 
 
 def _job_page_record(page: str) -> dict[str, Any] | None:

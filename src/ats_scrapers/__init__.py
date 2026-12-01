@@ -18,6 +18,7 @@ from ats_scrapers.exceptions import (
     ATSScrapersError,
     CompanyNotFoundError,
     ManifestError,
+    PostingClosedError,
     ScraperError,
     StorageError,
 )
@@ -59,6 +60,7 @@ __all__ = [
     "MalformedJSONError",
     "Manifest",
     "ManifestError",
+    "PostingClosedError",
     "RenderedPage",
     "RequirementLevel",
     "ResolvedCareersUrl",

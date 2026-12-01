@@ -176,6 +176,25 @@ def test_get_description_raises_for_a_job_no_longer_available(
         scraper.get_description(job)
 
 
+def test_the_notice_is_read_from_the_block_whatever_its_markup(httpx_mock) -> None:
+    page = (
+        "<html><body><DIV id='notice' class='box sorry-block wide'>"
+        "<h2>Sorry,</h2>\n<H4 class=\"msg\"> This job posting is <b>no longer</b>\n available. </H4>"
+        "</DIV></body></html>"
+    )
+    httpx_mock.add_response(url=PORTAL, text=_portal_page([_job(Job_Description=None)]))
+    httpx_mock.add_response(url=f"{PORTAL}/9001", text=page)
+
+    assert ZohoRecruitScraper(PORTAL).fetch() == []
+
+
+def test_the_closed_error_is_exported() -> None:
+    import ats_scrapers
+
+    assert ats_scrapers.PostingClosedError is PostingClosedError
+    assert "PostingClosedError" in ats_scrapers.__all__
+
+
 def test_another_notice_keeps_the_job(httpx_mock, caplog) -> None:
     httpx_mock.add_response(url=PORTAL, text=_portal_page([_job(Job_Description=None)]))
     httpx_mock.add_response(
