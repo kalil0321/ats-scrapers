@@ -342,3 +342,27 @@ def test_httpcloak_module_missing_raises_helpful_error(monkeypatch) -> None:
     monkeypatch.setitem(sys.modules, "httpcloak", None)
     with pytest.raises(ScraperError, match="httpcloak"):
         JazzHRScraper("acme", client_kind="httpcloak").fetch()
+
+
+def test_get_description_keeps_every_detail_field(httpx_mock) -> None:
+    """A job described later, alone, gets what a full read gives it."""
+    detail = (
+        '<html><script type="application/ld+json">{"@type": "JobPosting",'
+        ' "description": "<p>Fix pipes.</p>", "employmentType": "FULL_TIME",'
+        ' "datePosted": "2026-11-20", "uniqueJobCode": "REQ-7",'
+        ' "baseSalary": {"currency": "USD", "value": {"unitText": "HOUR",'
+        ' "minValue": 25, "maxValue": 30}}}</script></html>'
+    )
+    httpx_mock.add_response(url=URL, text=_listing([_row(job_id="D1")]))
+    httpx_mock.add_response(
+        url="https://acme.applytojob.com/apply/jobs/details/D1", text=detail,
+    )
+    scraper = JazzHRScraper("acme")
+    scraper.include_descriptions = False
+    [job] = scraper.fetch()
+
+    assert scraper.get_description(job) == "Fix pipes."
+    assert job.employment_type == "FULL_TIME"
+    assert job.posted_at is not None and job.posted_at.date().isoformat() == "2026-11-20"
+    assert job.requisition_id == "REQ-7"
+    assert (job.salary_min, job.salary_max, job.salary_period) == (25.0, 30.0, "HOUR")
