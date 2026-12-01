@@ -962,7 +962,17 @@ def test_a_browser_fetch_counts_widget_renders_against_the_cap(
     pages[listing] = RenderedPage(
         html="".join(f'<a href="{url}">Engineer {i}</a>' for i, url in enumerate(urls)), url=listing,
     )
-    browser = FakeBrowser(pages)
+
+    class SlowBrowser(FakeBrowser):
+        """Yields while a page loads, as a remote browser does."""
+
+        async def render(self, url: str) -> RenderedPage:
+            import asyncio
+
+            await asyncio.sleep(0.01)
+            return await super().render(url)
+
+    browser = SlowBrowser(pages)
 
     read = AvatureScraper("acme", cloud_browser=browser).fetch()
 

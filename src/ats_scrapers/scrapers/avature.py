@@ -841,12 +841,13 @@ class AvatureScraper(BaseScraper):
     async def _enrich_with_detail_via_browser(
         self, browser: CloudBrowser, sem: asyncio.Semaphore, job: Job,
     ) -> None:
-        async def get(url: str) -> str | None:
-            async with sem:
-                return await self._get_detail_via_browser(browser, url)
-
-        if self._browser_details < BROWSER_DETAIL_PAGES:
-            await self._read_detail(job, get)
+        # The whole read holds the semaphore: a job's widget renders before the
+        # next job's page, so pages alone cannot spend the cap.
+        async with sem:
+            if self._browser_details < BROWSER_DETAIL_PAGES:
+                await self._read_detail(
+                    job, lambda url: self._get_detail_via_browser(browser, url),
+                )
 
     async def _get_detail_via_browser(self, browser: CloudBrowser, url: str) -> str | None:
         """A job page, or the widget it loads its body from, rendered in the
