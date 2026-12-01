@@ -447,6 +447,9 @@ class BundesagenturScraper(BaseScraper):
         self._resting_until = [0.0] * len(self.proxies)
         self._pacers = list(pacers) if pacers is not None else None
         self._turns = itertools.count()
+        # Details under way on each route, for reads held to a per-route limit.
+        self._detail_busy = [0] * len(self.proxies)
+        self._detail_slots = threading.Condition()
         # Retried 403 / 429 / 5xx responses by status, and network errors by
         # exception name, for the last run.
         self.transient_failures: Counter[str] = Counter()
@@ -480,7 +483,11 @@ class BundesagenturScraper(BaseScraper):
         for finalizer in finalizers:
             finalizer()
 
-    def _read_detail(self, reference: str) -> dict[str, Any] | None:
+    def _read_detail(
+        self, reference: str, *, per_route: int | None = None
+    ) -> dict[str, Any] | None:
+        """The posting's detail, or ``None`` when it is gone. With
+        ``per_route``, at most that many such reads at once on a route."""
         encoded = base64.b64encode(reference.encode()).decode()
         url = DETAIL_URL_TEMPLATE.format(encoded_ref=encoded)
         failure = ""
@@ -490,11 +497,11 @@ class BundesagenturScraper(BaseScraper):
         # one not resting, each route at most once per detail.
         handed_over = 0
         while True:
-            index = self._detail_route(url)
-            pacer = self._pacers[index] if self._pacers else None
-            if pacer is not None:
-                pacer.wait_sync(url)
+            index = self._take_detail_route(url, per_route)
             try:
+                pacer = self._pacers[index] if self._pacers else None
+                if pacer is not None:
+                    pacer.wait_sync(url)
                 response = self._detail_client(index).get(
                     url, headers=_HEADERS, extensions={"route": index}
                 )
@@ -524,6 +531,8 @@ class BundesagenturScraper(BaseScraper):
                     _rest_route(self._resting_until, index)
                 failure = str(response.status_code)
                 retry_after = response.headers.get("Retry-After")
+            finally:
+                self._give_back_detail_route(index, per_route)
             attempts += 1
             if attempts >= DETAIL_ATTEMPTS:
                 raise ScraperError(
@@ -532,15 +541,27 @@ class BundesagenturScraper(BaseScraper):
                 )
             time.sleep(_retry_delay(attempts, retry_after))
 
-    def _detail_route(self, url: str) -> int:
+    def _detail_route(
+        self, url: str, is_open: Callable[[int], bool] | None = None
+    ) -> int | None:
         """The route not resting whose pacer would start ``url`` first, ties
         taking turns; the one whose rest ends first when all rest. Without
-        pacers, the first route not resting."""
+        pacers, the first route not resting. Only routes ``is_open`` accepts,
+        ``None`` when it accepts none."""
+        routes = [
+            index for index in range(len(self.proxies)) if is_open is None or is_open(index)
+        ]
+        if not routes:
+            return None
+        now = time.monotonic()
         if self._pacers is None or len(self.proxies) == 1:
-            return _pick_route(self._resting_until)
+            awake = [index for index in routes if self._resting_until[index] <= now]
+            if awake:
+                return awake[0]
+            first_up: int = min(routes, key=self._resting_until.__getitem__)
+            return first_up
         pacers = self._pacers
         start = next(self._turns) % len(self.proxies)
-        now = time.monotonic()
 
         def order(index: int) -> tuple[bool, float]:
             until = self._resting_until[index]
@@ -549,9 +570,33 @@ class BundesagenturScraper(BaseScraper):
             pacer = pacers[index]
             return False, pacer.expected_wait(url) if pacer is not None else 0.0
 
-        turn = [*range(start, len(self.proxies)), *range(start)]
+        turn = [index for index in [*range(start, len(self.proxies)), *range(start)] if index in routes]
         index: int = min(turn, key=order)
         return index
+
+    def _take_detail_route(self, url: str, per_route: int | None) -> int:
+        """A route for one detail request, waiting while ``per_route`` are
+        under way on every route."""
+        if per_route is None:
+            index = self._detail_route(url)
+            assert index is not None
+            return index
+        with self._detail_slots:
+            while (
+                index := self._detail_route(
+                    url, lambda route: self._detail_busy[route] < per_route
+                )
+            ) is None:
+                self._detail_slots.wait()
+            self._detail_busy[index] += 1
+            return index
+
+    def _give_back_detail_route(self, index: int, per_route: int | None) -> None:
+        if per_route is None:
+            return
+        with self._detail_slots:
+            self._detail_busy[index] -= 1
+            self._detail_slots.notify()
 
     def _detail_client(self, index: int) -> httpx.Client:
         """The client for one route, kept open between ``get_description``
@@ -714,11 +759,13 @@ class BundesagenturScraper(BaseScraper):
         if not job.ats_id:
             return
         if self._pacers is not None:
-            # Paced and routed like ``get_description``, and bounded like
-            # the listing's requests.
+            # Paced and routed like ``get_description``, and held to the
+            # listing's limits: in all and on each route.
             async with sem:
                 try:
-                    paced = await asyncio.to_thread(self._read_detail, job.ats_id)
+                    paced = await asyncio.to_thread(
+                        self._read_detail, job.ats_id, per_route=MAX_CONCURRENCY
+                    )
                 except ScraperError:
                     return
             if paced is not None:

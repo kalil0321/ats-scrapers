@@ -1611,6 +1611,52 @@ def test_paced_details_read_while_listing_stay_within_the_request_limit(
     assert most == ba.MAX_CONCURRENCY
 
 
+def test_paced_details_read_while_listing_stay_within_two_per_route(
+    httpx_mock,
+) -> None:
+    import threading
+    import time
+
+    import ats_scrapers.scrapers.bundesagentur as ba
+
+    httpx_mock.add_response(
+        url=_API_RE,
+        json={
+            "ergebnisliste": [
+                {**_job(str(refnr), "Probe"), "stellenangebotsBeschreibung": None}
+                for refnr in range(12)
+            ],
+            "maxErgebnisse": 12,
+        },
+    )
+    lock = threading.Lock()
+    under_way: Counter[int] = Counter()
+    most: Counter[int] = Counter()
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        route = request.extensions["route"]
+        with lock:
+            under_way[route] += 1
+            most[route] = max(most[route], under_way[route])
+        time.sleep(0.02)
+        with lock:
+            under_way[route] -= 1
+        return httpx.Response(200, json={"stellenangebotsBeschreibung": "Text."})
+
+    httpx_mock.add_callback(serve, url=_DETAIL_RE, is_reusable=True)
+    # The first route's pacer is always free, the second's never sooner.
+    scraper = BundesagenturScraper(
+        "any",
+        proxies=[None, "http://a.example:3128"],
+        pacers=[_Pacer(), _Pacer(1.0)],
+    )
+
+    jobs = scraper.fetch()
+
+    assert [job.description for job in jobs] == ["Text."] * 12
+    assert max(most.values()) == ba.MAX_CONCURRENCY
+
+
 def test_pacers_must_match_the_routes() -> None:
     with pytest.raises(ValueError, match="one pacer for each route"):
         BundesagenturScraper("any", proxies=[None, "http://a.example:3128"], pacers=[_Pacer()])
