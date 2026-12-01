@@ -19,3 +19,8 @@ class ScraperError(ATSScrapersError):
 
 class CompanyNotFoundError(ScraperError):
     """Raised when a company is not present on the requested ATS."""
+
+
+class PostingClosedError(ScraperError):
+    """Raised when a posting's own page says it is closed while its board
+    still lists it."""

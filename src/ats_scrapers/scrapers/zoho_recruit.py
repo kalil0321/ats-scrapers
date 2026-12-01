@@ -10,7 +10,8 @@ hidden ``<input id="jobs">`` and the employer in ``<input id="meta">``::
 
 Some portals list their jobs without the text and the opening date; the page
 of each job has both. ``include_descriptions=False`` skips the job pages and
-keeps what the list carries.
+keeps what the list carries. A site can go on listing a job whose page says
+it is no longer available: that job is closed.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from urllib.parse import urlparse
 
 from pydantic import HttpUrl
 
-from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
+from ats_scrapers.exceptions import CompanyNotFoundError, PostingClosedError, ScraperError
 from ats_scrapers.models import ATSType, EmploymentType, Job
 from ats_scrapers.scrapers._engagement import engagement_from_label
 from ats_scrapers.scrapers._htmltree import parse_html
@@ -75,6 +76,17 @@ _HTML_TAG_RE = re.compile(r"<[a-zA-Z/][^>]*>")
 # first ``>`` outside quotes.
 _INPUT_TAG_RE = re.compile(r"""<input\b(?:[^>"']|"[^"]*"|'[^']*')*>""")
 _MISSING_PAGE_RE = re.compile(r"<title>\s*Page does not exist\s*</title>", re.IGNORECASE)
+# The notice a job page shows in place of a closed job, in the languages of
+# the sites, as ``_sorry_notice`` reads it.
+_SORRY_RE = re.compile(r'<div class="sorry-block">.*?<h4>(.*?)</h4>', re.DOTALL)
+_CLOSED_NOTICES = frozenset({
+    "this job posting is no longer available.",
+    "cette offre d'emploi n'est plus disponible.",
+    "este anuncio de empleo ya no está disponible.",
+    "a postagem desta vaga não está mais disponível.",
+    "esta vaga de emprego já não está disponível.",
+    "dieses jobangebot ist nicht mehr verfügbar.",
+})
 
 
 @ScraperRegistry.register(ATSType.ZOHO_RECRUIT)
@@ -167,8 +179,8 @@ class ZohoRecruitScraper(BaseScraper):
             async with semaphore:
                 try:
                     record = await _read_job_page(fetch, str(job.url))
-                except CompanyNotFoundError:
-                    # Closed since the list was read.
+                except (CompanyNotFoundError, PostingClosedError):
+                    # Closed, though the list may still name it.
                     closed.add(job.ats_id)
                     return
                 except ScraperError as exc:
@@ -252,12 +264,29 @@ def _hidden_json(page: str, element_id: str) -> Any:
 
 
 async def _read_job_page(fetch: Fetcher, url: str) -> dict[str, Any] | None:
-    """The job behind a job page; a page that is gone is not found."""
+    """The job behind a job page; a page that is gone is not found, and one
+    that says the job is no longer available is closed."""
     page = await fetch.get_text(url)
     record = _job_page_record(page)
-    if record is None and _MISSING_PAGE_RE.search(page):
+    if record is not None:
+        return record
+    if _MISSING_PAGE_RE.search(page):
         raise CompanyNotFoundError(f"Zoho Recruit job page {url} does not exist")
-    return record
+    if (notice := _sorry_notice(page)) is not None:
+        if notice in _CLOSED_NOTICES:
+            raise PostingClosedError(f"Zoho Recruit job page {url} says the job is no longer available")
+        # A notice not known to mean closed keeps the job.
+        logger.warning("Zoho Recruit job page %s shows a notice: %r", url, notice)
+    return None
+
+
+def _sorry_notice(page: str) -> str | None:
+    """The notice a page shows in place of its content, or ``None``."""
+    match = _SORRY_RE.search(page)
+    if not match:
+        return None
+    text = html.unescape(_HTML_TAG_RE.sub(" ", match.group(1)))
+    return " ".join(text.replace("\u2019", "'").split()).casefold()
 
 
 def _job_page_record(page: str) -> dict[str, Any] | None:
