@@ -96,7 +96,8 @@ _TAG_RE = re.compile(r"<[^>]+>")
 # ``"pagination":{...,"total":N}`` and the filters applied. The total also
 # counts entries the search index lists without a job, so unfiltered it is
 # never below what ``publicJobs`` gives.
-_SEARCH_START_RE = re.compile(r'"jobs"\s*:\s*\{\s*"items"\s*:\s*\[')
+# Any ``"jobs"`` object counts as a search, read or not.
+_SEARCH_START_RE = re.compile(r'"jobs"\s*:\s*\{')
 _SEARCH_RE = re.compile(
     r'"jobs"\s*:\s*\{\s*"items"\s*:\s*\[(?:(?!"pagination").)*?\]\s*,\s*"pagination"\s*:\s*'
     r'(\{[^{}]*\})\s*,\s*"filters"\s*:\s*(\{\s*\}?)',
