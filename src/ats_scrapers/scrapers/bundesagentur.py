@@ -713,6 +713,15 @@ class BundesagenturScraper(BaseScraper):
     ) -> None:
         if not job.ats_id:
             return
+        if self._pacers is not None:
+            # Paced and routed like ``get_description``.
+            try:
+                paced = await asyncio.to_thread(self._read_detail, job.ats_id)
+            except ScraperError:
+                return
+            if paced is not None:
+                _apply_detail(job, paced)
+            return
         encoded = base64.b64encode(job.ats_id.encode()).decode()
         url = DETAIL_URL_TEMPLATE.format(encoded_ref=encoded)
         async with sem:

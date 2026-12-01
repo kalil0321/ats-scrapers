@@ -1548,6 +1548,30 @@ def test_detail_fails_once_no_route_connects(httpx_mock) -> None:
     assert len(routes) == 1 + ba.DETAIL_ATTEMPTS
 
 
+def test_details_read_while_listing_are_paced(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url=_API_RE,
+        json={
+            "ergebnisliste": [
+                {**_job(refnr, "Probe"), "stellenangebotsBeschreibung": None}
+                for refnr in "1234"
+            ],
+            "maxErgebnisse": 4,
+        },
+    )
+    routes = _serve_details(httpx_mock)
+    pacers = [_Pacer(), _Pacer()]
+    scraper = BundesagenturScraper(
+        "any", proxies=[None, "http://a.example:3128"], pacers=pacers
+    )
+
+    jobs = scraper.fetch()
+
+    assert sorted(job.description for job in jobs) == ["Text."] * 4
+    assert sorted(routes) == [0, 0, 1, 1]
+    assert [pacer.starts for pacer in pacers] == [2, 2]
+
+
 def test_pacers_must_match_the_routes() -> None:
     with pytest.raises(ValueError, match="one pacer for each route"):
         BundesagenturScraper("any", proxies=[None, "http://a.example:3128"], pacers=[_Pacer()])
