@@ -6,7 +6,8 @@ description included. Later pages and the sites that gather the jobs of many
 locations do not, so those descriptions come from the posting pages. A
 posting page without that data still shows the posting's text.
 ``include_descriptions=False`` skips the posting pages and keeps what the
-list embeds.
+list embeds. A site with one open job sends its list to that job, which is
+then read from its posting page.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import json
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar
+from urllib.parse import urlparse
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType, EmploymentType, Job, SalaryPeriod
@@ -148,11 +150,65 @@ class CareerPlugScraper(BaseScraper):
                     "GET", url, params=params, handled=_REDIRECTS,
                 )
         if response.status_code in _REDIRECTS:
+            only = self._only_job(response.headers.get("location", ""))
+            if only is not None and number == 1:
+                return _Page(jobs=await self._posting_job(only), last_page=1, has_next=False)
             # An unknown account is sent to the platform's own front page.
             raise CompanyNotFoundError(
                 f"CareerPlug ({self.company_slug}) has no hiring site at this address"
             )
         return self._parse_page(response.text)
+
+    def _only_job(self, location: str) -> str | None:
+        """The job a site with one open job sends its list to."""
+        target = urlparse(location)
+        if target.netloc and target.netloc.lower() != f"{self.company_slug}.careerplug.com":
+            return None
+        match = _JOB_PATH.match(target.path.rstrip("/"))
+        return match.group(1) if match else None
+
+    async def _posting_job(self, job_id: str) -> list[Job]:
+        """The one job of a site, from its posting page."""
+        url = JOB_URL.format(slug=self.company_slug, job_id=job_id)
+        async with self.make_fetcher() as fetch:
+            response = await fetch.request("GET", url, handled=frozenset({404}))
+        if response.status_code != 200:
+            # Closed between the two requests.
+            return []
+        posting = job_posting(response.text)
+        if _posting_id(posting) != job_id:
+            posting = {}
+        tree = parse_html(response.text)
+        title = str(posting.get("title") or "").strip() or _headline(tree)
+        if not title:
+            raise ScraperError(
+                f"CareerPlug ({self.company_slug}) sent its list to job {job_id}, "
+                "whose page shows no title"
+            )
+        address = _address(posting)
+        description = (
+            body_text(posting.get("description"))[:25_000]
+            if posting
+            else _page_description(response.text, job_id)
+        )
+        return [Job(
+            url=url,
+            title=title,
+            company=_organization(posting) or self.company_slug,
+            ats_type=self.ats,
+            ats_id=job_id,
+            location=", ".join(
+                part for part in (address.get("city"), address.get("region")) if part
+            ) or " ".join(_text(_by_class(tree, "job-location")).split()) or None,
+            country_iso=address.get("country") or _country(address.get("region")),
+            apply_url=url,
+            employment_type=_EMPLOYMENT.get(str(posting.get("employmentType") or "")),
+            description=description or None,
+            posted_at=_iso_datetime(posting.get("datePosted")),
+            fetched_at=datetime.now(UTC),
+            raw=_raw(posting, address.get("postal")),
+            **_salary(posting.get("baseSalary")),
+        )]
 
     def _parse_page(self, page_html: str) -> _Page:
         tree = parse_html(page_html)
@@ -459,6 +515,15 @@ def _country(region: str | None) -> str | None:
     if region in _CA_REGIONS:
         return "CA"
     return None
+
+
+def _headline(tree: Node) -> str:
+    """The title a posting page shows above the posting."""
+    heading = next(
+        (node for node in tree.walk() if node.tag == "h1" and "headline" in node.classes),
+        None,
+    )
+    return " ".join(_text(heading).split())
 
 
 def _site_name(tree: Node) -> str | None:
