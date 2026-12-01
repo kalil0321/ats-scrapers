@@ -366,3 +366,40 @@ def test_get_description_keeps_every_detail_field(httpx_mock) -> None:
     assert job.posted_at is not None and job.posted_at.date().isoformat() == "2026-11-20"
     assert job.requisition_id == "REQ-7"
     assert (job.salary_min, job.salary_max, job.salary_period) == (25.0, 30.0, "HOUR")
+
+
+def test_jobs_described_on_their_own_share_one_open_client(httpx_mock, monkeypatch) -> None:
+    import ats_scrapers.scrapers.jazzhr as jh
+
+    opened: list[object] = []
+    client = jh.httpx.Client
+
+    def counting(*args, **kwargs):
+        opened.append(kwargs)
+        return client(*args, **kwargs)
+
+    monkeypatch.setattr(jh.httpx, "Client", counting)
+    httpx_mock.add_response(url=URL, text=_listing([_row(job_id="D1"), _row(job_id="D2")]))
+    for job_id in ("D1", "D2"):
+        httpx_mock.add_response(
+            url=f"https://acme.applytojob.com/apply/jobs/details/{job_id}",
+            text='<div class="job_description"><p>Fix pipes.</p></div>',
+        )
+    scraper = JazzHRScraper("acme")
+    scraper.include_descriptions = False
+    jobs = scraper.fetch()
+
+    assert [scraper.get_description(job) for job in jobs] == ["Fix pipes.", "Fix pipes."]
+    assert len(opened) == 1
+
+
+def test_a_job_page_that_cannot_be_read_gives_no_description(httpx_mock) -> None:
+    httpx_mock.add_response(url=URL, text=_listing([_row(job_id="D1")]))
+    httpx_mock.add_exception(
+        httpx.ReadTimeout("timed out"), url="https://acme.applytojob.com/apply/jobs/details/D1",
+    )
+    scraper = JazzHRScraper("acme")
+    scraper.include_descriptions = False
+    [job] = scraper.fetch()
+
+    assert scraper.get_description(job) is None
