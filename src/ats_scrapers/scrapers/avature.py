@@ -417,7 +417,7 @@ class AvatureScraper(BaseScraper):
         if not job.description and browser is not None and reader in (None, "browser"):
 
             async def run() -> None:
-                await self._read_detail(job, lambda url: self._get_page_via_browser(browser, url))
+                await self._read_detail(job, lambda url: self._get_detail_via_browser(browser, url))
 
             with self._browser_detail_lock:
                 if self._browser_details >= BROWSER_DETAIL_PAGES:
@@ -426,7 +426,6 @@ class AvatureScraper(BaseScraper):
                         f"Avature ({self.company_slug}): {BROWSER_DETAIL_PAGES} job pages "
                         "already read in the cloud browser"
                     )
-                self._browser_details += 1
                 self._run_sync(run())
         return job.description
 
@@ -844,13 +843,18 @@ class AvatureScraper(BaseScraper):
     ) -> None:
         async def get(url: str) -> str | None:
             async with sem:
-                return await self._get_page_via_browser(browser, url)
+                return await self._get_detail_via_browser(browser, url)
 
-        with self._browser_detail_lock:
-            if self._browser_details >= BROWSER_DETAIL_PAGES:
-                return
-            self._browser_details += 1
-        await self._read_detail(job, get)
+        if self._browser_details < BROWSER_DETAIL_PAGES:
+            await self._read_detail(job, get)
+
+    async def _get_detail_via_browser(self, browser: CloudBrowser, url: str) -> str | None:
+        """A job page, or the widget it loads its body from, rendered in the
+        browser and counted against ``BROWSER_DETAIL_PAGES``; None past it."""
+        if self._browser_details >= BROWSER_DETAIL_PAGES:
+            return None
+        self._browser_details += 1
+        return await self._get_page_via_browser(browser, url)
 
     async def _get_page_via_browser(self, browser: CloudBrowser, url: str) -> str | None:
         try:

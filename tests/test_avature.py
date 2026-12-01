@@ -910,6 +910,67 @@ def test_a_board_read_in_the_browser_reads_its_job_pages_one_at_a_time_up_to_a_c
     assert all(job.description.startswith("Posting ") for job in described)
 
 
+def _widget_pages(count: int) -> tuple[list[str], dict[str, RenderedPage]]:
+    """Job pages that each load their body from a widget, and the widgets."""
+    urls = [f"https://acme.avature.net/careers/JobDetail/Engineer/{i}" for i in range(count)]
+    pages: dict[str, RenderedPage] = {}
+    for i, url in enumerate(urls):
+        widget = f"https://acme.avature.net/careers/JobDetailWidget?jobId={i}"
+        pages[url] = RenderedPage(
+            html='<div id="jobDetailWidget"></div><script>var widgets = {"jobDetailWidget": '
+            f'{{"jobDetailWidgetEnable": 1, "url": "{widget}"}}}};</script>',
+            url=url,
+        )
+        pages[widget] = RenderedPage(html=_detail_page(f"Posting {i}."), url=widget)
+    return urls, pages
+
+
+def test_every_browser_render_of_a_job_counts_against_the_cap(monkeypatch) -> None:
+    """A job page and the widget it loads are two renders."""
+    import ats_scrapers.scrapers.avature as av
+
+    monkeypatch.setattr(av, "BROWSER_DETAIL_PAGES", 5)
+    urls, pages = _widget_pages(4)
+    browser = FakeBrowser(pages)
+    scraper = AvatureScraper("acme", cloud_browser=browser)
+    scraper._reader = "browser"
+    jobs = scraper._parse_page(
+        "".join(f'<a href="{url}">Engineer {i}</a>' for i, url in enumerate(urls)),
+        "https://acme.avature.net", "acme",
+    )
+
+    texts = []
+    for job in jobs:
+        try:
+            texts.append(scraper.get_description(job))
+        except ScraperError:
+            texts.append("refused")
+
+    assert len(browser.requested) == 5
+    assert texts[:2] == ["Posting 0.", "Posting 1."]
+    assert texts[3] == "refused"
+
+
+def test_a_browser_fetch_counts_widget_renders_against_the_cap(
+    refused_to_httpcloak, monkeypatch,
+) -> None:
+    import ats_scrapers.scrapers.avature as av
+
+    monkeypatch.setattr(av, "BROWSER_DETAIL_PAGES", 5)
+    urls, pages = _widget_pages(4)
+    listing = "https://acme.avature.net/careers/SearchJobs/?jobOffset=0&jobRecordsPerPage=12"
+    pages[listing] = RenderedPage(
+        html="".join(f'<a href="{url}">Engineer {i}</a>' for i, url in enumerate(urls)), url=listing,
+    )
+    browser = FakeBrowser(pages)
+
+    read = AvatureScraper("acme", cloud_browser=browser).fetch()
+
+    assert len(read) == 4
+    assert len([url for url in browser.requested if url != listing]) == 5
+    assert sum(1 for job in read if job.description) == 2
+
+
 def test_cloud_browser_must_be_a_cloud_browser() -> None:
     with pytest.raises(TypeError, match="CloudBrowser"):
         AvatureScraper("acme", cloud_browser="wss://browser.example")  # type: ignore[arg-type]
