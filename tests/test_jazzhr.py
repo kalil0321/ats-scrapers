@@ -350,10 +350,11 @@ def test_get_description_keeps_every_detail_field(httpx_mock) -> None:
         '<html><script type="application/ld+json">{"@type": "JobPosting",'
         ' "description": "<p>Fix pipes.</p>", "employmentType": "FULL_TIME",'
         ' "datePosted": "2026-11-20", "uniqueJobCode": "REQ-7",'
+        ' "jobLocation": {"address": {"addressLocality": "Austin", "addressRegion": "TX"}},'
         ' "baseSalary": {"currency": "USD", "value": {"unitText": "HOUR",'
         ' "minValue": 25, "maxValue": 30}}}</script></html>'
     )
-    httpx_mock.add_response(url=URL, text=_listing([_row(job_id="D1")]))
+    httpx_mock.add_response(url=URL, text=_listing([_row(job_id="D1", location=None)]))
     httpx_mock.add_response(
         url="https://acme.applytojob.com/apply/jobs/details/D1", text=detail,
     )
@@ -366,6 +367,8 @@ def test_get_description_keeps_every_detail_field(httpx_mock) -> None:
     assert job.posted_at is not None and job.posted_at.date().isoformat() == "2026-11-20"
     assert job.requisition_id == "REQ-7"
     assert (job.salary_min, job.salary_max, job.salary_period) == (25.0, 30.0, "HOUR")
+    assert job.salary_currency == "USD"
+    assert job.location == "Austin, TX"
 
 
 def test_jobs_described_on_their_own_share_one_open_client(httpx_mock, monkeypatch) -> None:
@@ -403,3 +406,21 @@ def test_a_job_page_that_cannot_be_read_gives_no_description(httpx_mock) -> None
     [job] = scraper.fetch()
 
     assert scraper.get_description(job) is None
+
+
+def test_close_releases_the_open_client(httpx_mock) -> None:
+    httpx_mock.add_response(url=URL, text=_listing([_row(job_id="D1")]))
+    httpx_mock.add_response(
+        url="https://acme.applytojob.com/apply/jobs/details/D1",
+        text='<div class="job_description"><p>Fix pipes.</p></div>',
+    )
+    scraper = JazzHRScraper("acme")
+    scraper.include_descriptions = False
+    [job] = scraper.fetch()
+    scraper.get_description(job)
+    client = scraper._client
+    assert client is not None and not client.is_closed
+
+    scraper.close()
+
+    assert client.is_closed and scraper._client is None
