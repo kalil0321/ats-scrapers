@@ -878,6 +878,30 @@ def test_job_pages_in_the_cloud_browser_go_one_at_a_time_up_to_a_cap(monkeypatch
     assert all(text.startswith("Posting ") for text in read)
 
 
+def test_a_board_read_in_the_browser_reads_its_job_pages_one_at_a_time_up_to_a_cap(
+    refused_to_httpcloak, monkeypatch,
+) -> None:
+    import ats_scrapers.scrapers.avature as av
+
+    monkeypatch.setattr(av, "BROWSER_DETAIL_PAGES", 5)
+    listing = "https://acme.avature.net/careers/SearchJobs/?jobOffset=0&jobRecordsPerPage=12"
+    urls = [f"https://acme.avature.net/careers/JobDetail/Engineer/{i}" for i in range(8)]
+    browser = _OneAtATimeBrowser({
+        listing: RenderedPage(
+            html="".join(f'<a href="{url}">Engineer {i}</a>' for i, url in enumerate(urls)),
+            url=listing,
+        ),
+        **{url: RenderedPage(html=_detail_page(f"Posting {i}."), url=url) for i, url in enumerate(urls)},
+    })
+
+    read = AvatureScraper("acme", cloud_browser=browser).fetch()
+
+    assert len(read) == 8
+    described = [job for job in read if job.description]
+    assert len(described) == 5
+    assert all(job.description.startswith("Posting ") for job in described)
+
+
 def test_cloud_browser_must_be_a_cloud_browser() -> None:
     with pytest.raises(TypeError, match="CloudBrowser"):
         AvatureScraper("acme", cloud_browser="wss://browser.example")  # type: ignore[arg-type]

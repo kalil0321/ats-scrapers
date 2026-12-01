@@ -94,7 +94,7 @@ ROUTE_REST_SECONDS = 300.0
 # tenants are mid-sized (most under 200 jobs), so 6 keeps load light
 # without prolonging the per-tenant runtime.
 DETAIL_CONCURRENCY = 6
-# Job pages a cloud browser renders at once.
+# Listing pages a cloud browser renders at once.
 BROWSER_DETAIL_CONCURRENCY = 4
 # Listing pages requested at once; slices of a large board are read in parallel.
 LISTING_CONCURRENCY = 4
@@ -826,7 +826,8 @@ class AvatureScraper(BaseScraper):
         self._reader = "browser"
 
         if self.include_descriptions:
-            sem = asyncio.Semaphore(BROWSER_DETAIL_CONCURRENCY)
+            # Job pages go one at a time: see BROWSER_DETAIL_PAGES.
+            sem = asyncio.Semaphore(1)
             await asyncio.gather(*(
                 self._enrich_with_detail_via_browser(browser, sem, job)
                 for job in all_jobs
@@ -840,6 +841,10 @@ class AvatureScraper(BaseScraper):
             async with sem:
                 return await self._get_page_via_browser(browser, url)
 
+        with self._browser_detail_lock:
+            if self._browser_details >= BROWSER_DETAIL_PAGES:
+                return
+            self._browser_details += 1
         await self._read_detail(job, get)
 
     async def _get_page_via_browser(self, browser: CloudBrowser, url: str) -> str | None:
