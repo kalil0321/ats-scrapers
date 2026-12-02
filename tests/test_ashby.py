@@ -552,6 +552,11 @@ def test_non_country_codes_do_not_turn_into_location_countries(country) -> None:
          ("Atlanta, Georgia", "Atlanta", "US")),
         ("NYC, US or London, UK", {"addressCountry": "United States"},
          ("NYC, US or London, UK", None, "US")),
+        ("New York, United States, London, United Kingdom",
+         {"addressLocality": "New York", "addressCountry": "United States"},
+         ("New York, United States, London, United Kingdom", "New York", "US")),
+        ("Seoul, Korea, Republic of", {"addressLocality": "Shanghai", "addressCountry": "China"},
+         ("Seoul, Korea, Republic of", None, "KR")),
     ],
 )
 def test_country_a_location_is_named_for_wins_over_its_address(label, postal, expected) -> None:

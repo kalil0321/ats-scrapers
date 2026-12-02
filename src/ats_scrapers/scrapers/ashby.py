@@ -302,7 +302,16 @@ def _named_country(label: object) -> str | None:
     """The country a label for one place ends with: "Budapest, Hungary"."""
     if not isinstance(label, str) or any(sep in label for sep in (";", "|", "/", " or ")):
         return None
-    return COUNTRY_NAMES.get(label.rsplit(",", 1)[-1].strip().casefold())
+    parts = [part.strip().casefold() for part in label.split(",")]
+    # The longest ending that is a name: some hold a comma ("Korea, Republic of").
+    named = next(
+        (COUNTRY_NAMES[name] for start in range(len(parts))
+         if (name := ", ".join(parts[start:])) in COUNTRY_NAMES),
+        None,
+    )
+    # "New York, United States, London, United Kingdom" is two places.
+    others = {COUNTRY_NAMES[part] for part in parts if part in COUNTRY_NAMES}
+    return named if named and others <= {named} else None
 
 
 def _app_data(page: str, url: str) -> dict[str, Any]:
