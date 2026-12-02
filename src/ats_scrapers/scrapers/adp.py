@@ -25,6 +25,7 @@ from pydantic import HttpUrl
 
 from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType, EmploymentType, Job, SalaryPeriod
+from ats_scrapers.scrapers._job_places import _ALPHA2
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -429,7 +430,7 @@ def _country_iso(item: dict[str, Any], locations: list[str]) -> str | None:
     for location in locations:
         parts = [part.strip() for part in location.split(",")]
         tail = parts[-1].upper()
-        if len(tail) != 2 or not tail.isalpha():
+        if tail not in _ALPHA2:
             continue
         # ADP writes the country last ("Calgary, AB, CA", "ON, CA", "IN"), but
         # a place the employer named itself can end in a state instead:
@@ -443,7 +444,7 @@ def _country_iso(item: dict[str, Any], locations: list[str]) -> str | None:
 def _salary_range(
     item: dict[str, Any],
 ) -> tuple[float | None, float | None, str | None] | None:
-    """Bounds and currency, or None when the bounds contradict each other."""
+    """Bounds and currency, or None when there is no bound or they contradict."""
     pay_range = item.get("payGradeRange")
     if not isinstance(pay_range, dict):
         return None, None, None
@@ -459,7 +460,7 @@ def _salary_range(
                 currency = raw_currency.upper()
                 break
     if min_value is None and max_value is None:
-        return None, None, None
+        return None
     if (
         min_value is not None
         and max_value is not None

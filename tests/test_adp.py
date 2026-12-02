@@ -404,6 +404,7 @@ def _named_place(name: str) -> dict[str, object]:
         ("Philadelphia, PA", None),
         ("Glendale, CA", None),
         ("Nashville, TN", None),
+        ("Toronto, ON", None),
         ("Brooklyn, Brooklyn, NY, US", "US"),
         ("Calgary, AB, CA", "CA"),
         ("ON, CA", "CA"),
@@ -452,3 +453,4 @@ def test_zero_range_is_no_salary(httpx_mock) -> None:
     [job] = ADPWorkforceNowScraper(CAREERS_URL, include_descriptions=False).fetch()
 
     assert (job.salary_min, job.salary_max, job.salary_currency) == (None, None, None)
+    assert job.salary_period is None
