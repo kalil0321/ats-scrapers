@@ -218,9 +218,10 @@ def test_escaped_text_is_decoded(httpx_mock) -> None:
     escaped.update(
         title="Civil Engineer (PE) - Municipal &amp; Land Development",
         jobLocation="Fort Osage Career &amp; Tech Center, North Twyman Road, Independence, MO, USA",
+        payDetails="DOE &amp; certifications",
     )
     plain = _job(4060267)
-    plain.update(title="A&P Mechanic - MD87 Tanker Crew Chief")
+    plain.update(title="A&P Mechanic - MD87 Tanker Crew Chief", payDetails="Sales&copy bonus")
     _mock_listing(httpx_mock, [escaped, plain])
 
     first, second = ApplicantProScraper(TENANT, include_descriptions=False).fetch()
@@ -230,6 +231,8 @@ def test_escaped_text_is_decoded(httpx_mock) -> None:
         "Fort Osage Career & Tech Center, North Twyman Road, Independence, MO, USA"
     )
     assert second.title == "A&P Mechanic - MD87 Tanker Crew Chief"
+    assert first.salary_summary == "110,000 - 140,000 per year (DOE & certifications)"
+    assert second.salary_summary == "110,000 - 140,000 per year (Sales&copy bonus)"
 
 
 def test_euro_salary_uses_mapped_currency(httpx_mock) -> None:

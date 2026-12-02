@@ -375,6 +375,9 @@ def test_description_text_reads_encoded_markup_and_keeps_literal_brackets(
         ("Psychologue - service d&apos;addictologie F/H", "Psychologue - service d'addictologie F/H"),
         ("Gastheer / Gastvrouw &nbsp", "Gastheer / Gastvrouw"),
         ("FT & PT Cashier/Stocker", "FT & PT Cashier/Stocker"),
+        ("MAG-Schweißer (m/\u200bw/\u200bd) &#8203;– Stahlbau", "MAG-Schweißer (m/w/d) – Stahlbau"),
+        ("Gesundheit (m\u2060/\u2060w\u2060/\u2060d) \ufeff", "Gesundheit (m/w/d)"),
+        ("Research &not applicable", "Research &not applicable"),
     ],
 )
 def test_title_entities_are_decoded(title, expected) -> None:

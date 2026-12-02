@@ -55,7 +55,7 @@ from ats_scrapers import fetch as fetch_mod
 from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._engagement import engagement_from_label
-from ats_scrapers.scrapers._posting_detail import decode_encoded_tags
+from ats_scrapers.scrapers._posting_detail import decode_encoded_tags, decode_references
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -950,7 +950,7 @@ def _clean_title(value: object) -> str:
     """Some national services send titles HTML-escaped ("Sushi &amp; Wok")."""
     if not isinstance(value, str):
         return ""
-    return " ".join(re.sub(r"[​⁠﻿]", "", html.unescape(value)).split())
+    return " ".join(re.sub(r"[\u200b\u2060\ufeff]", "", decode_references(value)).split())
 
 
 def _clean_description_text(value: str) -> str | None:
