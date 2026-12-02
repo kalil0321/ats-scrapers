@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import re
 from datetime import UTC, datetime
@@ -489,7 +490,9 @@ def _required_text(value: object, field: str, tenant: str) -> str:
 def _clean_text(value: object) -> str | None:
     if value is None:
         return None
-    cleaned = " ".join(str(value).split())
+    # Titles, places and pay notes come HTML-escaped on some portals
+    # ("Municipal &amp; Land Development") and plain on others.
+    cleaned = " ".join(html.unescape(str(value)).split())
     return cleaned or None
 
 

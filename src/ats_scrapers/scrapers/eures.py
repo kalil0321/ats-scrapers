@@ -793,7 +793,7 @@ class EuresScraper(BaseScraper):
 
     def _parse(self, item: dict[str, Any]) -> Job | None:
         jv_id = item.get("id")
-        title = (item.get("title") or "").strip()
+        title = _clean_title(item.get("title"))
         if not jv_id or not title:
             return None
 
@@ -944,6 +944,13 @@ def _extract_detail_description(payload: object) -> str | None:
             if body := _description_field(profiles[language]):
                 return body
     return _description_field(payload.get("translation")) or _extract_description(payload)
+
+
+def _clean_title(value: object) -> str:
+    """Some national services send titles HTML-escaped ("Sushi &amp; Wok")."""
+    if not isinstance(value, str):
+        return ""
+    return " ".join(re.sub(r"[​⁠﻿]", "", html.unescape(value)).split())
 
 
 def _clean_description_text(value: str) -> str | None:
