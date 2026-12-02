@@ -80,6 +80,13 @@ _SALARY_PERIODS: dict[str, SalaryPeriod] = {
     "MONTH": "MONTH",
 }
 
+_US_STATES = frozenset({
+    "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DC", "DE", "FL", "GA", "HI", "ID",
+    "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD", "MA", "MI", "MN", "MS", "MO",
+    "MT", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA",
+    "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY",
+})
+
 _REGION_BY_COUNTRY = {
     "CA": "North America",
     "MX": "North America",
@@ -420,9 +427,16 @@ def _country_iso(item: dict[str, Any], locations: list[str]) -> str | None:
             if country and len(country) == 2:
                 return country.upper()
     for location in locations:
-        tail = location.rsplit(",", 1)[-1].strip().upper()
-        if len(tail) == 2 and tail.isalpha():
-            return tail
+        parts = [part.strip() for part in location.split(",")]
+        tail = parts[-1].upper()
+        if len(tail) != 2 or not tail.isalpha():
+            continue
+        # ADP writes the country last ("Calgary, AB, CA", "ON, CA", "IN"), but
+        # a place the employer named itself can end in a state instead:
+        # "Philadelphia, PA" is not in Panama.
+        if len(parts) == 2 and tail in _US_STATES and len(parts[0]) != 2:
+            continue
+        return tail
     return None
 
 
@@ -444,10 +458,11 @@ def _salary_range(
             if raw_currency and len(raw_currency) == 3:
                 currency = raw_currency.upper()
                 break
+    if min_value is None and max_value is None:
+        return None, None, None
     if (
         min_value is not None
         and max_value is not None
-        and max_value > 0
         and min_value > max_value
     ):
         if min_value > max_value * _SWAPPED_RANGE_MAX_RATIO:
@@ -461,6 +476,9 @@ def _amount(value: object) -> float | None:
         return None
     amount = value.get("amountValue")
     if isinstance(amount, bool) or not isinstance(amount, (int, float)):
+        return None
+    # A bound the employer left out comes as 0: "Up to 18.50" is 0 to 18.50.
+    if amount <= 0:
         return None
     return float(amount)
 

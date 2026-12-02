@@ -673,22 +673,26 @@ def _apply_google_salary(
     amount = value.get("value")
     if not currency or len(currency) != 3 or not isinstance(amount, dict):
         return
-    job.salary_currency = currency.upper()
-    minimum = amount.get("minValue")
-    maximum = amount.get("maxValue")
-    exact = amount.get("value")
-    if (
-        not isinstance(exact, bool)
-        and isinstance(exact, int | float)
-    ):
+    minimum = _pay_bound(amount.get("minValue"))
+    maximum = _pay_bound(amount.get("maxValue"))
+    exact = _pay_bound(amount.get("value"))
+    if exact is not None:
         minimum = exact if minimum is None else minimum
         maximum = exact if maximum is None else maximum
-    if not isinstance(minimum, bool) and isinstance(minimum, int | float):
-        job.salary_min = float(minimum)
-    if not isinstance(maximum, bool) and isinstance(maximum, int | float):
-        job.salary_max = float(maximum)
+    if minimum is None and maximum is None:
+        return
+    job.salary_currency = currency.upper()
+    job.salary_min = minimum
+    job.salary_max = maximum
     unit = _string(amount.get("unitText"))
     job.salary_period = _salary_period(unit or salary_summary)
+
+
+def _pay_bound(value: object) -> float | None:
+    """A bound the employer left out comes as 0: "$10.50 Hourly" is 10.50 to 0."""
+    if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
+        return None
+    return float(value)
 
 
 def _employment_type(value: object) -> EmploymentType | None:
