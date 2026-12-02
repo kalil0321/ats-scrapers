@@ -94,6 +94,47 @@ def test_maps_a_posting(httpx_mock) -> None:
     }
 
 
+@pytest.mark.parametrize(
+    ("place", "expected"),
+    [
+        # Recorded rows: Jibe's geocoded code against the country the employer wrote.
+        (
+            {"city": "Kwajalein", "state": None, "country": "Marshall Islands",
+             "country_code": "HK", "full_location": "Kwajalein, Marshall Islands"},
+            "MH",
+        ),
+        (
+            {"city": "Daniel Island", "state": "South Carolina", "country": "United States",
+             "country_code": "PR", "full_location": "Daniel Island, South Carolina"},
+            "US",
+        ),
+        (
+            {"city": "Kemptville", "state": "Ontario", "country": "CAN",
+             "country_code": "CN", "full_location": "Kemptville, CAN"},
+            "CA",
+        ),
+        (
+            {"city": "Balad", "state": None, "country": "Iraq",
+             "country_code": "IQ", "full_location": "Balad, Iraq"},
+            "IQ",
+        ),
+        (
+            {"city": "Houston", "state": "Texas", "country": None,
+             "country_code": "US", "full_location": "Houston, Texas"},
+            "US",
+        ),
+    ],
+)
+def test_country_the_employer_wrote_wins_over_the_geocoded_code(
+    httpx_mock, place: dict, expected: str,
+) -> None:
+    httpx_mock.add_response(url=API, json=_payload([_posting("62737", **place)], 1))
+
+    [job] = JibeScraper(HOST).fetch()
+
+    assert job.country_iso == expected
+
+
 def test_company_name_from_the_seed_wins(httpx_mock) -> None:
     httpx_mock.add_response(url=API, json=_payload([_posting("1")], 1))
 

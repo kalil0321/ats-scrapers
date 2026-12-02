@@ -36,7 +36,12 @@ from urllib.parse import quote
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType, CompensationComponent, Job, normalize_compensation_period
-from ats_scrapers.scrapers._job_places import distinct_places, job_location, workplace_type
+from ats_scrapers.scrapers._job_places import (
+    COUNTRY_NAMES,
+    distinct_places,
+    job_location,
+    workplace_type,
+)
 from ats_scrapers.scrapers._posting_fields import finite_number
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -281,9 +286,23 @@ def _ashby_place(item: dict[str, Any], *, primary: bool) -> JobLocation | None:
     postal = address.get("postalAddress", address) if isinstance(address, dict) else {}
     if not isinstance(postal, dict):
         postal = {}
-    return job_location(item.get("location"), city=postal.get("addressLocality"),
-                        region=postal.get("addressRegion"), country=postal.get("addressCountry"),
-                        primary=primary)
+    label = item.get("location")
+    place = job_location(label, city=postal.get("addressLocality"),
+                         region=postal.get("addressRegion"), country=postal.get("addressCountry"),
+                         primary=primary)
+    named = _named_country(label)
+    if place is None or named is None or place.country_iso in (None, named):
+        return place
+    # An address in another country than the location's name is another
+    # place: "Argentina" over an address in Colombia is in Argentina.
+    return job_location(label, country_code=named, primary=primary)
+
+
+def _named_country(label: object) -> str | None:
+    """The country a label for one place ends with: "Budapest, Hungary"."""
+    if not isinstance(label, str) or any(sep in label for sep in (";", "|", "/", " or ")):
+        return None
+    return COUNTRY_NAMES.get(label.rsplit(",", 1)[-1].strip().casefold())
 
 
 def _app_data(page: str, url: str) -> dict[str, Any]:
