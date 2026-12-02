@@ -10,7 +10,7 @@ from pathlib import Path
 # ("Emerson Career Site") must not stand in for the employer.
 _SITE_LABEL = re.compile(
     r"career\s*s?\s*(site|section|page|portal)|careersite|candidate\s*(experience|site)"
-    r"|external\s*(career|site|candidate)|experience\s*site|\bminimal\b|supplier portal",
+    r"|external\s*(career|site|candidate)|\bsites?\b|\bminimal\b|supplier portal",
     re.IGNORECASE,
 )
 
