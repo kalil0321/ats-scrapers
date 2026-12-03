@@ -194,7 +194,7 @@ class OracleScraper(BaseScraper):
         filled = job.model_copy(deep=True)
         for name in type(job).model_fields:
             value = getattr(read, name)
-            if name not in _CALLER_FIELDS and value is not None:
+            if name not in _CALLER_FIELDS and value is not None and value != "":
                 setattr(filled, name, value)
         filled.raw = {**(job.raw or {}), **(read.raw or {})}
         if deadline := _parse_iso(detail.get("ExternalPostedEndDate")):

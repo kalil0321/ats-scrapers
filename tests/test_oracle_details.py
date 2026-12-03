@@ -187,6 +187,16 @@ def test_a_known_description_is_kept_over_the_employers_boilerplate(httpx_mock) 
     assert result.description == "Build trading systems."
 
 
+def test_an_empty_location_keeps_the_known_one(httpx_mock) -> None:
+    payload = _live()
+    payload["items"][0]["PrimaryLocation"] = ""
+    httpx_mock.add_response(url=DETAIL.format(id=LIVE_ID), json=payload)
+
+    result = OracleScraper(SLUG).get_details(_job())
+
+    assert result.location == "Shanghai, China"
+
+
 def test_an_upper_case_host_in_the_id_is_the_same_tenant(httpx_mock) -> None:
     httpx_mock.add_response(url=DETAIL.format(id=LIVE_ID), json=_live())
 
