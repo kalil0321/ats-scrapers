@@ -166,6 +166,17 @@ class AshbyScraper(BaseScraper):
             read.application_deadline = _parse_iso(deadline)
         if detail.get("isListed") is False:  # reachable by its link, off the board
             read.raw = {**(read.raw or {}), "is_listed": False}
+        if job.raw:
+            read.raw = {**job.raw, **(read.raw or {})}
+        if read.locations and job.locations:
+            # The page names places only: a place the caller knows keeps its address.
+            known = {place.label: place for place in job.locations}
+            read.locations = [
+                known[place.label].model_copy(update={"is_primary": place.is_primary})
+                if place.label in known
+                else place
+                for place in read.locations
+            ]
         return with_known(read, job)
 
     async def _hosted_board_items(

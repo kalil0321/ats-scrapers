@@ -14,7 +14,7 @@ import httpx
 import pytest
 
 from ats_scrapers.exceptions import DetailFetchError
-from ats_scrapers.models import ATSType, Job
+from ats_scrapers.models import ATSType, Job, JobLocation
 from ats_scrapers.scrapers import AshbyScraper
 
 FIXTURES = Path(__file__).parent / "fixtures" / "ashby_details"
@@ -163,6 +163,22 @@ def test_get_details_needs_an_ats_id(httpx_mock) -> None:
 
     assert excinfo.value.status_code is None
     assert httpx_mock.get_requests() == []
+
+
+def test_known_addresses_and_raw_keys_are_kept(httpx_mock) -> None:
+    httpx_mock.add_response(url=f"{LIVE_URL}?embed=js", text=_fixture("live_posting.html"))
+    austin = JobLocation(label="Austin, TX", city="Austin", region="Texas", country_iso="US")
+    job = _job(locations=[austin], raw={"source": "api"})
+
+    read = AshbyScraper("1password").get_details(job)
+
+    assert read.locations is not None
+    assert [(p.label, p.city, p.country_iso) for p in read.locations] == [
+        ("Austin, TX", "Austin", "US")
+    ]
+    assert read.raw is not None
+    assert read.raw["source"] == "api"
+    assert read.raw["department"] == "GTM"
 
 
 def _hosted_job(**extra: object) -> Job:
