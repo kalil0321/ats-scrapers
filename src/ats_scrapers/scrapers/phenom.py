@@ -54,9 +54,8 @@ from ats_scrapers.exceptions import (
     PostingClosedError,
     ScraperError,
 )
-from ats_scrapers.fetch import borrowed_transport, proxy_url_from_env
 from ats_scrapers.models import ATSType, Job
-from ats_scrapers.scrapers._details import response_error, transport_error
+from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
 from ats_scrapers.scrapers._engagement import engagement_from_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -266,7 +265,10 @@ class PhenomScraper(BaseScraper):
         if response.status_code != 200:
             raise response_error("Phenom", url, response)
         posting = _posting_of(_page_job_detail(response.text), job_id)
-        read = self._parse_job(posting) if posting is not None else None
+        try:
+            read = self._parse_job(posting) if _titled(posting) else None
+        except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
+            raise response_error("Phenom", url, response, reason="a malformed posting") from exc
         if posting is None or read is None:
             if _INCAPSULA_MARKER in response.text:
                 reason = "an Imperva Incapsula bot challenge"
@@ -282,22 +284,7 @@ class PhenomScraper(BaseScraper):
         return read
 
     def _detail_get(self, url: str) -> httpx.Response:
-        transport = self.transport
-        if transport is not None and not isinstance(transport, httpx.BaseTransport):
-            raise TypeError(
-                "get_details sends synchronous requests: the transport must also be "
-                "an httpx.BaseTransport"
-            )
-        proxy = self.proxy if self.proxy is not None else proxy_url_from_env()
-        with httpx.Client(
-            timeout=self.timeout,
-            follow_redirects=True,
-            proxy=None if transport is not None else proxy or None,
-            transport=borrowed_transport(transport) if transport is not None else None,
-            # An explicit "" is a direct route: HTTPS_PROXY and friends must not apply.
-            trust_env=transport is None and proxy != "",
-        ) as client:
-            return client.get(url, headers=_BASE_HEADERS)
+        return detail_request(self, url, headers=_BASE_HEADERS)
 
     async def _fill_description(
         self,
@@ -679,6 +666,13 @@ def _page_job_detail(page: str) -> object:
     except ValueError:
         return None
     return ddo.get("jobDetail") if isinstance(ddo, dict) else None
+
+
+def _titled(posting: dict[str, Any] | None) -> bool:
+    """Whether a served posting names itself: a posting is live only when
+    its own answer gives its title."""
+    title = (posting or {}).get("title") or (posting or {}).get("jobTitle")
+    return isinstance(title, str) and bool(title.strip())
 
 
 def _posting_of(detail: object, job_id: str) -> dict[str, Any] | None:

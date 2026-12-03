@@ -228,6 +228,46 @@ def test_requests_go_through_the_scrapers_transport() -> None:
     assert seen == [LIVE_PAGE]
 
 
+def test_an_async_transport_carries_the_request() -> None:
+    seen: list[str] = []
+
+    class AsyncOnly(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            seen.append(str(request.url))
+            return httpx.Response(200, text=_fixture("ups_live.html"))
+
+    scraper = PhenomScraper(UPS)
+    scraper.transport = AsyncOnly()
+
+    assert scraper.get_details(_job()).title == LIVE_TITLE
+    assert seen == [LIVE_PAGE]
+
+
+def test_a_posting_without_a_title_is_not_live(httpx_mock) -> None:
+    page = _fixture("ups_live.html").replace(f'"title":"{LIVE_TITLE}"', '"title":""', 1)
+    httpx_mock.add_response(url=LIVE_PAGE, text=page)
+
+    with pytest.raises(DetailFetchError) as caught:
+        PhenomScraper(UPS).get_details(_job())
+
+    assert caught.value.status_code == 200
+    assert not isinstance(caught.value, PostingClosedError)
+
+
+def test_a_posting_the_parser_cannot_read_is_a_failure(httpx_mock, monkeypatch) -> None:
+    httpx_mock.add_response(url=LIVE_PAGE, text=_fixture("ups_live.html"))
+
+    def broken(self: PhenomScraper, item: object) -> None:
+        raise AttributeError("'list' object has no attribute 'get'")
+
+    monkeypatch.setattr(PhenomScraper, "_parse_job", broken)
+
+    with pytest.raises(DetailFetchError, match="malformed") as caught:
+        PhenomScraper(UPS).get_details(_job())
+
+    assert caught.value.status_code == 200
+
+
 def test_get_description_still_reads_the_posting_widget(httpx_mock) -> None:
     httpx_mock.add_response(url=f"{UPS}/us/en/search-results", text="<html></html>")
     httpx_mock.add_response(
