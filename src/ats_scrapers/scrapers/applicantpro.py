@@ -13,6 +13,7 @@ from ats_scrapers.models import ATSType, EmploymentType, Job, SalaryPeriod
 from ats_scrapers.scrapers._bs4 import bs4_soup
 from ats_scrapers.scrapers._htmltree import parse_html
 from ats_scrapers.scrapers._job_places import ISO3_TO_ISO2
+from ats_scrapers.scrapers._posting_detail import decode_references
 from ats_scrapers.scrapers._slug import require_host_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -489,7 +490,9 @@ def _required_text(value: object, field: str, tenant: str) -> str:
 def _clean_text(value: object) -> str | None:
     if value is None:
         return None
-    cleaned = " ".join(str(value).split())
+    # Titles, places and pay notes come HTML-escaped on some portals
+    # ("Municipal &amp; Land Development") and plain on others.
+    cleaned = " ".join(decode_references(str(value)).split())
     return cleaned or None
 
 
@@ -557,17 +560,21 @@ def _is_remote(value: str | None) -> bool | None:
 
 
 def _salary_period(frame: object, pay_type: object) -> SalaryPeriod | None:
-    normalized = f"{_clean_text(frame) or ''} {_clean_text(pay_type) or ''}".casefold()
-    for marker, period in (
-        ("hour", "HOUR"),
-        ("day", "DAY"),
-        ("week", "WEEK"),
-        ("month", "MONTH"),
-        ("year", "YEAR"),
-        ("salary", "YEAR"),
-    ):
-        if marker in normalized:
-            return period
+    # The frame ("per year") is the period of the amounts. The pay type is
+    # how the worker is paid: an "Hourly" (non-exempt) role can list a
+    # yearly range.
+    for value in (frame, pay_type):
+        normalized = (_clean_text(value) or "").casefold()
+        for marker, period in (
+            ("hour", "HOUR"),
+            ("day", "DAY"),
+            ("week", "WEEK"),
+            ("month", "MONTH"),
+            ("year", "YEAR"),
+            ("salary", "YEAR"),
+        ):
+            if marker in normalized:
+                return period
     return None
 
 

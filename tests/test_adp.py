@@ -383,3 +383,122 @@ def test_salary_mixing_pay_periods_is_dropped_but_posting_kept(httpx_mock) -> No
 def test_rejects_invalid_target_urls(url: str) -> None:
     with pytest.raises(ScraperError, match="ADP"):
         ADPWorkforceNowScraper(url).fetch()
+
+
+def _named_place(name: str) -> dict[str, object]:
+    """A location as ADP lists one the employer named itself: no address."""
+    return {
+        "address": {
+            "cityName": "",
+            "countrySubdivisionLevel1": {"codeValue": ""},
+            "postalCode": "",
+        },
+        "aliasNames": [],
+        "nameCode": {"shortName": name},
+    }
+
+
+@pytest.mark.parametrize(
+    ("place", "country"),
+    [
+        # Recorded place names from ADP boards, read with no other job.
+        ("Brooklyn, Brooklyn, NY, US", "US"),
+        ("Calgary, AB, CA", "CA"),
+        ("ON, CA", "CA"),
+        ("VA, US", "US"),
+        ("IN", "IN"),
+        ("London, GB", "GB"),
+        ("Houston, TX", "US"),
+        ("Toronto, ON", "CA"),
+        ("Remote India, IN", "IN"),
+        ("Remote - Germany, DE", "DE"),
+        ("Indianapolis, IN", None),
+        ("Philadelphia, PA", None),
+        ("Glendale, CA", None),
+        # Countries whose code is also a state or province code.
+        ("Berlin, DE", "DE"),
+        ("Mumbai, IN", "IN"),
+        ("Buenos Aires, AR", "AR"),
+        ("Amsterdam, NL", "NL"),
+        ("Berlin, PA", None),
+        ("LA, CA", "US"),
+    ],
+)
+def test_country_is_read_only_where_the_place_tells_it(
+    httpx_mock, place: str, country: str | None,
+) -> None:
+    item = _item()
+    item["requisitionLocations"] = [_named_place(place)]
+    httpx_mock.add_response(url=LISTING_RE, json=_page([item]))
+
+    [job] = ADPWorkforceNowScraper(CAREERS_URL, include_descriptions=False).fetch()
+
+    assert job.location == place
+    assert job.country_iso == country
+
+
+@pytest.mark.parametrize(
+    ("board_place", "place", "country"),
+    [
+        ("Pittsburgh, Pittsburgh, PA, US", "Philadelphia, PA", "US"),
+        ("San Diego, San Diego, CA, US", "Glendale, CA", "US"),
+        ("Fort Wayne, Fort Wayne, IN, US", "Indianapolis, IN", "US"),
+        ("Calgary, AB, CA", "Remote, CA", "CA"),
+        ("St. Johns, NL, CA", "Goose Bay, NL", "CA"),
+        ("Bengaluru, Karnataka, IN", "Remote, IN", "IN"),
+        # Other states or countries on the board say nothing about this code.
+        ("Brooklyn, Brooklyn, NY, US", "Philadelphia, PA", None),
+        ("Brooklyn, Brooklyn, NY, US", "Stuttgart, DE", None),
+        ("Bengaluru, Karnataka, IN", "Philadelphia, PA", None),
+    ],
+)
+def test_board_settles_a_code_that_is_a_state_and_a_country(
+    httpx_mock, board_place: str, place: str, country: str | None,
+) -> None:
+    settled, open_place = _item(item_id="1"), _item(item_id="2")
+    settled["requisitionLocations"] = [_named_place(board_place)]
+    open_place["requisitionLocations"] = [_named_place(place)]
+    httpx_mock.add_response(url=LISTING_RE, json=_page([settled, open_place]))
+
+    _, job = ADPWorkforceNowScraper(CAREERS_URL, include_descriptions=False).fetch()
+
+    assert job.country_iso == country
+    assert job.region == ({"US": "North America", "CA": "North America", "IN": "Asia"}.get(country or ""))
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "summary", "expected"),
+    [
+        (0, 18.5, "Up to 18.50 (USD) Hourly", (None, 18.5)),
+        (10.5, 0, "10.50 (USD) Hourly", (10.5, None)),
+    ],
+)
+def test_zero_bound_is_no_bound(httpx_mock, low, high, summary, expected) -> None:
+    item = _item()
+    item["payGradeRange"] = {
+        "minimumRate": {"amountValue": low, "currencyCode": "USD"},
+        "maximumRate": {"amountValue": high, "currencyCode": "USD"},
+    }
+    item["customFieldGroup"]["stringFields"][2]["stringValue"] = summary
+    httpx_mock.add_response(url=LISTING_RE, json=_page([item]))
+
+    [job] = ADPWorkforceNowScraper(CAREERS_URL, include_descriptions=False).fetch()
+
+    assert (job.salary_min, job.salary_max) == expected
+    assert job.salary_currency == "USD"
+    assert job.salary_period == "HOUR"
+    assert job.salary_summary == summary
+
+
+def test_zero_range_is_no_salary(httpx_mock) -> None:
+    item = _item()
+    item["payGradeRange"] = {
+        "minimumRate": {"amountValue": 0, "currencyCode": "USD"},
+        "maximumRate": {"amountValue": 0, "currencyCode": "USD"},
+    }
+    httpx_mock.add_response(url=LISTING_RE, json=_page([item]))
+
+    [job] = ADPWorkforceNowScraper(CAREERS_URL, include_descriptions=False).fetch()
+
+    assert (job.salary_min, job.salary_max, job.salary_currency) == (None, None, None)
+    assert job.salary_period is None

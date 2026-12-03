@@ -532,3 +532,42 @@ def test_non_country_codes_do_not_turn_into_location_countries(country) -> None:
     item = {**_job(location="European offices"), "address": {"postalAddress": {"addressCountry": country}}}
     [place] = AshbyScraper("acme")._parse_job(item).locations
     assert place.label == "European offices" and place.country_iso is None
+
+
+@pytest.mark.parametrize(
+    ("label", "postal", "expected"),
+    [
+        # Recorded: a site named for one country with an address in another.
+        ("Argentina", {"addressCountry": "Colombia"}, ("Argentina", None, "AR")),
+        (
+            "Budapest, Hungary",
+            {"addressRegion": "Hybrid", "addressCountry": "United Kingdom",
+             "addressLocality": "Budapest"},
+            ("Budapest, Hungary", None, "HU"),
+        ),
+        ("Hong Kong", {"addressCountry": "China"}, ("Hong Kong", None, "HK")),
+        ("Paris, France", {"addressLocality": "Paris", "addressCountry": "FR"},
+         ("Paris, France", "Paris", "FR")),
+        ("Atlanta, Georgia", {"addressLocality": "Atlanta", "addressCountry": "USA"},
+         ("Atlanta, Georgia", "Atlanta", "US")),
+        ("NYC, US or London, UK", {"addressCountry": "United States"},
+         ("NYC, US or London, UK", None, "US")),
+        ("New York, United States, London, United Kingdom",
+         {"addressLocality": "New York", "addressCountry": "United States"},
+         ("New York, United States, London, United Kingdom", "New York", "US")),
+        ("Seoul, Korea, Republic of", {"addressLocality": "Shanghai", "addressCountry": "China"},
+         ("Seoul, Korea, Republic of", None, "KR")),
+        ("Kinshasa, Congo, the Democratic Republic of the", {"addressCountry": "Congo"},
+         ("Kinshasa, Congo, the Democratic Republic of the", None, "CD")),
+        ("London, UK", {"addressCountry": "United States"}, ("London, UK", None, "GB")),
+        ("Paris, France and Madrid, Spain", {"addressLocality": "Berlin", "addressCountry": "Germany"},
+         ("Paris, France and Madrid, Spain", "Berlin", "DE")),
+        ("Hong Kong, China", {"addressCountry": "China"}, ("Hong Kong, China", None, "CN")),
+        # No country in the address: the label's fills it, and its city stays.
+        ("Budapest, Hungary", {"addressLocality": "Budapest"}, ("Budapest, Hungary", "Budapest", "HU")),
+    ],
+)
+def test_country_a_location_is_named_for_wins_over_its_address(label, postal, expected) -> None:
+    item = {**_job(location=label), "address": {"postalAddress": postal}}
+    [place] = AshbyScraper("acme")._parse_job(item).locations
+    assert (place.label, place.city, place.country_iso) == expected
