@@ -314,7 +314,7 @@ class WorkdayScraper(BaseScraper):
         description, so the locations and dates come back. Raises
         :class:`DetailFetchError` on any failure; never mutates ``job``.
         """
-        payload = self._detail_payload(job)
+        payload = self._detail_payload(job, require_title=True)
         enriched = job.model_copy(deep=True)
         self._apply_detail(enriched, payload)
         return enriched
@@ -334,7 +334,7 @@ class WorkdayScraper(BaseScraper):
         self._apply_detail(job, payload)
         return job.description
 
-    def _detail_payload(self, job: Job) -> dict[str, Any]:
+    def _detail_payload(self, job: Job, *, require_title: bool = False) -> dict[str, Any]:
         """GET one Workday detail payload on the kept connection.
 
         Raises :class:`DetailFetchError` on transport errors, non-200
@@ -383,8 +383,13 @@ class WorkdayScraper(BaseScraper):
             ) from exc
         if not isinstance(payload, dict):
             raise response_error("Workday", url, response, reason="an unexpected JSON payload")
-        if not isinstance(payload.get("jobPostingInfo"), dict):
+        info = payload.get("jobPostingInfo")
+        if not isinstance(info, dict):
             raise response_error("Workday", url, response, reason="no jobPostingInfo object")
+        title = info.get("title")
+        if require_title and not (isinstance(title, str) and title.strip()):
+            # A posting that answers is live only when its answer names it.
+            raise response_error("Workday", url, response, reason="a posting without a title")
         return payload
 
     def _apply_detail(self, job: Job, payload: object) -> None:

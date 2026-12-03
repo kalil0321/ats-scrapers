@@ -52,6 +52,7 @@ def _workday_job(**kwargs: Any) -> Job:
 def _detail_payload() -> dict[str, Any]:
     return {
         "jobPostingInfo": {
+            "title": "Engineer",
             "jobDescription": "<p>Build &amp; ship</p>",
             "location": "Seattle, WA",
             "additionalLocations": ["Redmond, WA"],
@@ -258,6 +259,17 @@ def test_workday_get_details_raises_on_non_dict_job_posting_info(httpx_mock) -> 
 
     assert excinfo.value.status_code == 200
     assert excinfo.value.url == DETAIL_URL
+
+
+@pytest.mark.parametrize("info", [{}, {"title": " ", "jobDescription": "<p>x</p>"}])
+def test_workday_get_details_raises_on_a_posting_without_a_title(httpx_mock, info) -> None:
+    httpx_mock.add_response(url=DETAIL_URL, json={"jobPostingInfo": info})
+
+    with pytest.raises(DetailFetchError) as excinfo:
+        WorkdayScraper(TENANT).get_details(_workday_job())
+
+    assert excinfo.value.status_code == 200
+    assert excinfo.value.body is not None
 
 
 def test_workday_get_details_raises_without_external_path(httpx_mock) -> None:
