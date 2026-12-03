@@ -93,6 +93,24 @@ def test_the_posting_id_comes_from_the_link_when_the_job_has_none(httpx_mock) ->
     assert result.title == LIVE_TITLE
 
 
+def test_the_links_posting_id_wins_over_a_stale_ats_id(httpx_mock) -> None:
+    httpx_mock.add_response(url=LIVE_PAGE, text=_fixture("ups_live.html"))
+
+    result = PhenomScraper(UPS).get_details(_job(ats_id="R00000000"))
+
+    assert result.title == LIVE_TITLE
+
+
+def test_the_callers_raw_fields_are_kept(httpx_mock) -> None:
+    httpx_mock.add_response(url=LIVE_PAGE, text=_fixture("ups_live.html"))
+    job = _job().model_copy(update={"raw": {"from_listing": "kept"}})
+
+    result = PhenomScraper(UPS).get_details(job)
+
+    assert result.raw is not None
+    assert result.raw["from_listing"] == "kept"
+
+
 def test_a_job_without_a_posting_id_is_not_requested(httpx_mock) -> None:
     with pytest.raises(DetailFetchError) as excinfo:
         PhenomScraper(UPS).get_details(_job(url=f"{UPS}/us/en/search-results", ats_id=None))

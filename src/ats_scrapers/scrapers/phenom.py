@@ -54,7 +54,7 @@ from ats_scrapers.exceptions import (
     PostingClosedError,
     ScraperError,
 )
-from ats_scrapers.fetch import borrowed_transport
+from ats_scrapers.fetch import borrowed_transport, proxy_url_from_env
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._details import response_error, transport_error
 from ats_scrapers.scrapers._engagement import engagement_from_label
@@ -239,6 +239,8 @@ class PhenomScraper(BaseScraper):
             for name in type(read).model_fields
             if name not in _IDENTITY_FIELDS and (value := getattr(read, name)) is not None
         }
+        if job.raw and read.raw:
+            updates["raw"] = {**job.raw, **read.raw}
         return job.model_copy(deep=True, update=updates)
 
     def _read_page(self, job: Job) -> Job:
@@ -250,7 +252,7 @@ class PhenomScraper(BaseScraper):
         # notice is in the markup of every job page, live ones included.
         path = urlparse(str(job.url)).path
         match = _JOB_PATH_RE.match(path)
-        job_id = job.ats_id or (unquote(match.group(2)) if match else "")
+        job_id = (unquote(match.group(2)) if match else "") or job.ats_id or ""
         if not job_id:
             raise DetailFetchError(
                 f"Phenom job has no posting id: {job.url}", status_code=None, url=str(job.url)
@@ -286,11 +288,14 @@ class PhenomScraper(BaseScraper):
                 "get_details sends synchronous requests: the transport must also be "
                 "an httpx.BaseTransport"
             )
+        proxy = self.proxy if self.proxy is not None else proxy_url_from_env()
         with httpx.Client(
             timeout=self.timeout,
             follow_redirects=True,
-            proxy=None if transport is not None else self.proxy,
+            proxy=None if transport is not None else proxy or None,
             transport=borrowed_transport(transport) if transport is not None else None,
+            # An explicit "" is a direct route: HTTPS_PROXY and friends must not apply.
+            trust_env=transport is None and proxy != "",
         ) as client:
             return client.get(url, headers=_BASE_HEADERS)
 
