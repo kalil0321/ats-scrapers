@@ -101,6 +101,13 @@ def test_live_posting_without_an_id_gets_the_url_one(httpx_mock) -> None:
     assert result.global_id == _job().global_id
 
 
+def test_a_job_whose_id_is_unchanged_keeps_its_global_id(httpx_mock) -> None:
+    httpx_mock.add_response(url=LIVE_URL, text=_fixture("site_live.html"))
+    job = _job()
+
+    assert SuccessFactorsScraper(SITE).get_details(job).global_id == job.global_id
+
+
 @pytest.mark.parametrize(
     ("url", "page", "message"),
     [

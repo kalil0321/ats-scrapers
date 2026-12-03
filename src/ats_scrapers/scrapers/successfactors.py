@@ -619,8 +619,10 @@ class SuccessFactorsScraper(BaseScraper):
         else:
             _apply_site_page(detail, url, response)
         detail.fetched_at = datetime.now(UTC)
-        # Validated again so ``global_id`` follows an ``ats_id`` the page filled.
-        return Job.model_validate(detail.model_dump())
+        if detail.ats_id != job.ats_id:
+            # Validated again so ``global_id`` follows the ``ats_id`` the page filled.
+            return Job.model_validate(detail.model_dump())
+        return detail
 
     def get_description(self, job: Job) -> str | None:
         """The listing's description, else the one on the job's page;
