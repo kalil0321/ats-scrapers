@@ -1,0 +1,15 @@
+{
+  "items": [],
+  "count": 0,
+  "hasMore": false,
+  "limit": 499,
+  "offset": 0,
+  "links": [
+    {
+      "rel": "self",
+      "href": "https://jpmc.fa.oraclecloud.com:443/hcmRestApi/resources/11.13.18.05/recruitingCEJobRequisitionDetails",
+      "name": "recruitingCEJobRequisitionDetails",
+      "kind": "collection"
+    }
+  ]
+}
