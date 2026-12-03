@@ -109,6 +109,7 @@ def test_the_callers_raw_fields_are_kept(httpx_mock) -> None:
 
     assert result.raw is not None
     assert result.raw["from_listing"] == "kept"
+    assert "jobSeqNo" in result.raw
 
 
 def test_a_job_without_a_posting_id_is_not_requested(httpx_mock) -> None:
