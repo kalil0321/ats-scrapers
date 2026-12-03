@@ -27,11 +27,16 @@ the site, whose certificate is checked instead.
 A recruiting-marketing feed holds every posting with its full text: a large
 employer's runs to hundreds of MB. It is written to a temporary file and
 parsed one ``<item>`` at a time.
+
+``get_details`` reads one posting's own page: its feed link on a
+recruiting-marketing site, ``/sfcareer/jobreqcareer?jobId=…&company=…`` on a
+legacy one.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import html
 import os
 import re
@@ -45,9 +50,17 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 from xml.etree import ElementTree as ET
 
-from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
+import httpx
+
+from ats_scrapers.exceptions import (
+    CompanyNotFoundError,
+    DetailFetchError,
+    PostingClosedError,
+    ScraperError,
+)
 from ats_scrapers.fetch import RetryExhaustedError, certificate_error
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
 from ats_scrapers.scrapers._engagement import engagement_from_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -105,6 +118,31 @@ _LEGACY_LOCATION_COUNTRIES = {
 }
 # Google Merchant namespace
 _GOOGLE_NS = {"g": "http://base.google.com/ns/1.0"}
+
+_PAGE_HEADERS = {
+    "User-Agent": "Mozilla/5.0",
+    "Accept": "text/html,application/xhtml+xml",
+}
+_JOB_SHELL_RE = re.compile(r'<div\b[^>]*\bclass="[^"]*\bjobDisplayShell\b[^>]*>', re.IGNORECASE)
+_JOB_POSTING_TYPE_RE = re.compile(r'itemtype="https?://schema\.org/JobPosting"', re.IGNORECASE)
+_JOB_MESSAGE_RE = re.compile(r'<(?P<tag>div)\b[^>]*\bclass="job"[^>]*>', re.IGNORECASE)
+_TITLE_START_RE = re.compile(
+    r'<(?P<tag>[a-z][a-z0-9]*)\b[^>]*\bitemprop="title"[^>]*>', re.IGNORECASE
+)
+_DESCRIPTION_START_RE = re.compile(
+    r'<(?P<tag>[a-z][a-z0-9]*)\b[^>]*\bitemprop="description"[^>]*>', re.IGNORECASE
+)
+_LEGACY_HEADING_RE = re.compile(
+    r'<h1\b[^>]*\bid="candidateProfileTitle"[^>]*>(.*?)</h1>', re.IGNORECASE | re.DOTALL
+)
+_LEGACY_DESCRIPTION_RE = re.compile(
+    r'<(?P<tag>div)\b[^>]*\bclass="[^"]*\bjoqReqDescription\b[^>]*>', re.IGNORECASE
+)
+_LEGACY_POSTED_RE = re.compile(r'\bid="postedOnFastDate"\s+value="(\d+)"')
+# A closed posting's notice is one sentence; a job body is far longer.
+_CLOSED_MESSAGE_LIMIT = 400
+_STYLE_RE = re.compile(r"<(style|script)\b[^>]*>.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
+_LEGACY_CLOSED_TEXT = "It has either been deleted or is no longer available for application."
 
 _EMPLOYMENT_TYPE_PATTERNS = {
     "intern": "INTERN",
@@ -312,18 +350,7 @@ class SuccessFactorsScraper(BaseScraper):
                 html.unescape(title_raw)
             )
             seen.add(requisition_id)
-            job_url = urlunparse(
-                (
-                    "https",
-                    feed_host,
-                    "/sfcareer/jobreqcareer",
-                    "",
-                    urlencode(
-                        {"jobId": requisition_id, "company": company_id}
-                    ),
-                    "",
-                )
-            )
+            job_url = _legacy_job_url(feed_host, requisition_id, company_id)
             description = None
             if self.include_descriptions:
                 replacements = {
@@ -556,6 +583,237 @@ class SuccessFactorsScraper(BaseScraper):
             application_deadline=application_deadline,
             fetched_at=datetime.now(UTC),
         )
+
+    def get_details(self, job: Job) -> Job:
+        """Read ``job``'s own page and return a filled copy; never mutates
+        ``job``.
+
+        Raises :class:`PostingClosedError` when the page says the posting is
+        closed and :class:`DetailFetchError` on any other answer that is not
+        the posting. No retry.
+        """
+        url = str(job.url)
+        legacy = _legacy_posting(url)
+        if legacy is not None:
+            host, company_id, requisition_id = legacy
+            url = _legacy_job_url(host, requisition_id, company_id)
+        elif _is_legacy_host(urlparse(url).hostname or ""):
+            raise DetailFetchError(
+                f"SuccessFactors job URL names no requisition: {url}",
+                status_code=None,
+                url=url,
+            )
+        response = self._detail_response(url)
+        if response.status_code != 200:
+            location = response.headers.get("Location")
+            reason = f"{response.status_code} to {location}" if location else None
+            raise response_error("SuccessFactors", url, response, reason=reason)
+        detail = job.model_copy(deep=True)
+        try:
+            if legacy is not None:
+                self._apply_legacy_page(detail, url, response, legacy)
+            else:
+                _apply_site_page(detail, url, response)
+        except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
+            raise response_error("SuccessFactors", url, response, reason="a malformed page") from exc
+        detail.fetched_at = datetime.now(UTC)
+        if detail.ats_id != job.ats_id:
+            # Validated again so ``global_id`` follows the ``ats_id`` the page filled.
+            return Job.model_validate(detail.model_dump())
+        return detail
+
+    def get_description(self, job: Job) -> str | None:
+        """The listing's description, else the one on the job's page;
+        ``None`` when the page cannot be read or the posting is closed."""
+        if job.description:
+            return job.description
+        try:
+            return self.get_details(job).description
+        except (DetailFetchError, PostingClosedError):
+            return None
+
+    def _detail_response(self, url: str) -> httpx.Response:
+        """GET one job page without following redirects.
+
+        A custom domain whose certificate lapsed is read from SAP's name for
+        it, as the feed is.
+        """
+        host = urlparse(url).hostname or ""
+        try:
+            return detail_request(self, url, headers=_PAGE_HEADERS, follow_redirects=False)
+        except httpx.HTTPError as exc:
+            sap_host = self._run_sync(_sap_host_after_certificate_failure(host, exc))
+            if sap_host is None:
+                raise transport_error("SuccessFactors", url, exc) from exc
+        target = urlunparse(urlparse(url)._replace(netloc=sap_host))
+        try:
+            return detail_request(
+                self, target, headers={**_PAGE_HEADERS, "Host": host}, follow_redirects=False
+            )
+        except httpx.HTTPError as exc:
+            raise transport_error("SuccessFactors", target, exc) from exc
+
+    def _apply_legacy_page(
+        self,
+        job: Job,
+        url: str,
+        response: httpx.Response,
+        posting: tuple[str, str, str],
+    ) -> None:
+        # A removed requisition answers 200 with an empty title and a message
+        # in place of the job. Only the English message is matched: other
+        # locales and other empty pages stay unknown.
+        _, company_id, requisition_id = posting
+        page = response.text
+        heading = _LEGACY_HEADING_RE.search(page)
+        title = _clean_description(heading[1]) if heading else None
+        if not title:
+            if heading and _LEGACY_CLOSED_TEXT in page:
+                raise PostingClosedError(
+                    f"SuccessFactors requisition {requisition_id} of {company_id} "
+                    f"is closed: {url}"
+                )
+            raise response_error(
+                "SuccessFactors", url, response, reason="a page without the requisition"
+            )
+        # "Career Opportunities: {title} ({id})", the label in the site's language.
+        title = re.sub(rf"\s*\({re.escape(requisition_id)}\)$", "", title)
+        title = title.split(": ", 1)[-1]
+        job.title, title_location = _split_legacy_title_location(title)
+        job.location = title_location or _legacy_row_location(page, requisition_id) or job.location
+        job.company = self.company_name or job.company
+        job.ats_id = job.ats_id or f"{company_id}:{requisition_id}"
+        job.requisition_id = requisition_id
+        if description := _page_text(_element_html(page, _LEGACY_DESCRIPTION_RE)):
+            job.description = description
+        if posted := _LEGACY_POSTED_RE.search(page):
+            with contextlib.suppress(OverflowError, OSError, ValueError):
+                job.posted_at = datetime.fromtimestamp(int(posted[1]) / 1000, UTC)
+
+
+def _apply_site_page(job: Job, url: str, response: httpx.Response) -> None:
+    """Fill ``job`` from a recruiting-marketing job page."""
+    # A live posting's page marks its job as a schema.org JobPosting. A closed
+    # one answers 200 with the same element untyped and the site's "position
+    # filled" message instead of a description; anything less stays unknown.
+    # An id the site never had redirects to /errorpage/, as a server error does.
+    page = response.text
+    shell = _JOB_SHELL_RE.search(page)
+    if shell is None:
+        raise response_error("SuccessFactors", url, response, reason="a page without a job")
+    if not _JOB_POSTING_TYPE_RE.search(shell[0]):
+        if _DESCRIPTION_START_RE.search(page):
+            raise response_error(
+                "SuccessFactors", url, response, reason="an untyped job with a description"
+            )
+        message = _page_text(_element_html(page, _JOB_MESSAGE_RE, shell.end()))
+        if not message or len(message) > _CLOSED_MESSAGE_LIMIT:
+            # A job body in place of a one-line notice: a template without
+            # schema.org markup, not a closed posting.
+            raise response_error(
+                "SuccessFactors", url, response, reason="an untyped job without a closed notice"
+            )
+        raise PostingClosedError(f"SuccessFactors posting is closed ({message}): {url}")
+    title_text = _clean_description(_element_html(page, _TITLE_START_RE))
+    if not title_text:
+        # A posting is live only when its own page names it.
+        raise response_error("SuccessFactors", url, response, reason="a job without a title")
+    job.title, title_location = _split_title_location(title_text)
+    if location := title_location or _meta_content(page, "streetAddress"):
+        job.location = location
+    if company := _meta_content(page, "hiringOrganization"):
+        job.company = company
+    if description := _page_text(_element_html(page, _DESCRIPTION_START_RE)):
+        job.description = description
+    if posted := _parse_page_date(_meta_content(page, "datePosted")):
+        job.posted_at = posted
+    if deadline := _parse_page_date(_meta_content(page, "validThrough")):
+        job.application_deadline = deadline
+    if not job.ats_id:
+        job.ats_id = urlparse(url).path.rstrip("/").rsplit("/", 1)[-1] or None
+
+
+def _legacy_row_location(page: str, requisition_id: str) -> str | None:
+    """The place in a legacy page's requisition row, the first bold value after
+    the requisition id: ``<b>29113</b> - Posted <b id=...></b> - <b>Peoria, AZ</b>``."""
+    row = re.search(rf"<b>\s*{re.escape(requisition_id)}\s*</b>(.*?)</div>", page, re.DOTALL)
+    if row is None:
+        return None
+    values = (_first_text(html.unescape(v)) for v in re.findall(r"<b>([^<]*)</b>", row[1]))
+    return next((v for v in values if v), None)
+
+
+def _page_text(value: str | None) -> str | None:
+    """Text of a page fragment, without its style and script blocks."""
+    return _clean_description(_STYLE_RE.sub(" ", value)) if value else None
+
+
+def _legacy_job_url(host: str, requisition_id: str, company_id: str) -> str:
+    return urlunparse(
+        (
+            "https",
+            host,
+            "/sfcareer/jobreqcareer",
+            "",
+            urlencode({"jobId": requisition_id, "company": company_id}),
+            "",
+        )
+    )
+
+
+def _legacy_posting(url: str) -> tuple[str, str, str] | None:
+    """Host, company id and requisition id of a legacy career job URL."""
+    parsed = urlparse(url)
+    host = parsed.hostname or ""
+    if not _is_legacy_host(host):
+        return None
+    query = parse_qs(parsed.query)
+    company = _first_text(next(iter(query.get("company", [])), None))
+    requisition = _first_text(
+        next(iter(query.get("jobId") or query.get("career_job_req_id") or []), None)
+    )
+    if not company or not requisition:
+        return None
+    return host, company, requisition
+
+
+def _meta_content(page: str, name: str) -> str | None:
+    match = re.search(
+        rf'<meta\b(?=[^>]*\bitemprop="{name}")[^>]*\bcontent="([^"]*)"', page, re.IGNORECASE
+    )
+    return _first_text(html.unescape(match[1])) if match else None
+
+
+def _element_html(page: str, start: re.Pattern[str], pos: int = 0) -> str | None:
+    """The inner HTML of the first element whose start tag ``start`` matches
+    (its ``tag`` group naming the element), or ``None`` when it never closes."""
+    opening = start.search(page, pos)
+    if opening is None:
+        return None
+    tags = re.compile(rf"<(/?){opening['tag']}\b[^>]*>", re.IGNORECASE)
+    depth = 1
+    for tag in tags.finditer(page, opening.end()):
+        if tag[1]:
+            depth -= 1
+            if depth == 0:
+                return page[opening.end() : tag.start()]
+        elif not tag[0].endswith("/>"):
+            depth += 1
+    return None
+
+
+def _parse_page_date(value: str | None) -> datetime | None:
+    """A job page's Java date, such as ``Thu Nov 19 02:00:00 UTC 2026``."""
+    parts = (value or "").split()
+    if len(parts) != 6 or parts[4] not in {"UTC", "GMT"}:
+        return None
+    _, month, day, clock, _, year = parts
+    try:
+        return datetime.strptime(f"{month} {day} {year} {clock}", "%b %d %Y %H:%M:%S").replace(
+            tzinfo=UTC
+        )
+    except ValueError:
+        return None
 
 
 def _split_title_location(raw: str) -> tuple[str, str | None]:
