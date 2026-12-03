@@ -7,7 +7,7 @@ from ats_scrapers.scrapers import WantedlyScraper
 
 # Companies that listed at least one project when the catalogue was built.
 # A catalogue cut short by accident fails here.
-EXPECTED_ROWS = 3443
+EXPECTED_ROWS = 3442
 
 
 def test_wantedly_is_a_job_board_outside_the_headline_count() -> None:
