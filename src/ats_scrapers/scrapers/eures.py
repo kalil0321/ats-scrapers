@@ -340,7 +340,8 @@ class EuresScraper(BaseScraper):
             if description := _extract_detail_description(payload):
                 fields["description"] = description
             return Job.model_validate({**job.model_dump(exclude={"global_id"}), **fields})
-        except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
+        # ValidationError is a ValueError; a timestamp out of range raises the other two.
+        except (AttributeError, TypeError, ValueError, OverflowError, OSError) as exc:
             raise DetailFetchError(
                 f"EURES detail for {jv_id} is malformed: {exc}",
                 status_code=200,

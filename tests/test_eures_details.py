@@ -178,6 +178,18 @@ def test_an_answer_without_the_vacancys_id_is_not_live(httpx_mock, answer_id) ->
     assert excinfo.value.status_code == 200
 
 
+@pytest.mark.parametrize("created", [10**20])
+def test_an_out_of_range_creation_date_is_a_failure(httpx_mock, created) -> None:
+    payload = json.loads(_fixture("live.json"))
+    payload["creationDate"] = created
+    httpx_mock.add_response(url=API.format(LIVE_ID), json=payload)
+
+    with pytest.raises(DetailFetchError, match="malformed") as excinfo:
+        EuresScraper("eures").get_details(_job(LIVE_ID, ats_id=LIVE_ID))
+
+    assert excinfo.value.status_code == 200
+
+
 def test_a_payload_the_parser_cannot_read_is_a_failure(httpx_mock, monkeypatch) -> None:
     httpx_mock.add_response(url=API.format(LIVE_ID), json=json.loads(_fixture("live.json")))
 
