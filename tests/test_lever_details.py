@@ -167,7 +167,7 @@ def test_unexpected_payload_is_not_a_posting(httpx_mock) -> None:
         LeverScraper("spotify").get_details(_job())
 
     assert caught.value.status_code == 200
-    assert "unexpected JSON payload" in str(caught.value)
+    assert "does not name the posting" in str(caught.value)
 
 
 def test_get_description_keeps_a_listed_description(httpx_mock) -> None:
@@ -195,3 +195,39 @@ def test_get_description_of_a_closed_posting_is_none(httpx_mock) -> None:
     )
 
     assert LeverScraper("spotify").get_description(_job(CLOSED_ID)) is None
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"id": "00000000-0000-4000-8000-000000000001"},
+        {"text": " "},
+        {"categories": "Engineering"},
+        {"salaryRange": [1, 2]},
+    ],
+)
+def test_a_partial_or_malformed_posting_is_not_live(httpx_mock, change) -> None:
+    httpx_mock.add_response(url=DETAIL.format(LIVE_ID), json={**_live_item(), **change})
+
+    with pytest.raises(DetailFetchError) as caught:
+        LeverScraper("spotify").get_details(_job())
+
+    assert caught.value.status_code == 200
+    assert caught.value.body is not None
+
+
+def test_an_async_transport_carries_both_requests() -> None:
+    seen: list[tuple[str, str]] = []
+
+    class AsyncOnly(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            seen.append((request.method, str(request.url)))
+            if request.method == "HEAD":
+                return httpx.Response(200)
+            return httpx.Response(200, json=_live_item())
+
+    scraper = LeverScraper("spotify")
+    scraper.transport = AsyncOnly()
+
+    assert scraper.get_details(_job()).ats_id == LIVE_ID
+    assert seen == [("GET", DETAIL.format(LIVE_ID)), ("HEAD", BOARD)]

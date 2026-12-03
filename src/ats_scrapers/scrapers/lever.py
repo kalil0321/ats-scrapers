@@ -38,9 +38,9 @@ from ats_scrapers.exceptions import (
 )
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._details import (
+    detail_request,
     json_text,
     response_error,
-    sync_client,
     transport_error,
     with_known,
 )
@@ -169,21 +169,18 @@ class LeverScraper(BaseScraper):
         posting is taken down, and :class:`PostingClosedError` when its
         board page is closed; never mutates ``job``."""
         region = self._job_region(job)
-        with sync_client(self) as client:
-            item = self._detail_item(client, job, region)
-            self._check_board_page(client, region, job)
-        return with_known(self._parse_job(item), job)
+        read = self._read_posting(job, region)
+        self._check_board_page(region, job)
+        return with_known(read, job)
 
     def get_description(self, job: Job) -> str | None:
         """The listing carries descriptions; a job without one is read again."""
         if job.description:
             return job.description
         try:
-            with sync_client(self) as client:
-                item = self._detail_item(client, job, self._job_region(job))
+            return self._read_posting(job, self._job_region(job)).description
         except DetailFetchError:
             return None
-        return self._parse_job(item).description
 
     def _job_region(self, job: Job) -> str:
         """The region of the board host in ``job.url``, where the posting
@@ -191,8 +188,8 @@ class LeverScraper(BaseScraper):
         host = (urlparse(str(job.url)).hostname or "").lower()
         return BOARD_HOSTS.get(host, self.region)
 
-    def _detail_item(self, client: httpx.Client, job: Job, region: str) -> dict[str, Any]:
-        """GET one posting. No retry."""
+    def _read_posting(self, job: Job, region: str) -> Job:
+        """GET one posting and parse it. No retry."""
         posting_id = (job.ats_id or "").strip()
         if not posting_id:
             raise DetailFetchError("Lever job has no ats_id", status_code=None, url=str(job.url))
@@ -202,7 +199,7 @@ class LeverScraper(BaseScraper):
             posting_id=quote(posting_id, safe=""),
         )
         try:
-            response = client.get(url)
+            response = detail_request(self, url)
         except httpx.HTTPError as exc:
             raise transport_error("Lever", url, exc) from exc
         # A posting taken down answers 404 {"ok":false,"error":"Document not found"},
@@ -220,18 +217,26 @@ class LeverScraper(BaseScraper):
             ) from exc
         if not (
             isinstance(item, dict)
-            and all(isinstance(item.get(key), str) for key in ("id", "text", "hostedUrl"))
+            and item.get("id") == posting_id
+            and all(isinstance(item.get(key), str) for key in ("text", "hostedUrl"))
+            and item["text"].strip()
         ):
-            raise response_error("Lever", url, response, reason="an unexpected JSON payload")
-        return item
+            # A posting is live only when its own answer names it: its id and title.
+            raise response_error(
+                "Lever", url, response, reason="a payload that does not name the posting"
+            )
+        try:
+            return self._parse_job(item)
+        except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
+            raise response_error("Lever", url, response, reason="a malformed posting") from exc
 
-    def _check_board_page(self, client: httpx.Client, region: str, job: Job) -> None:
+    def _check_board_page(self, region: str, job: Job) -> None:
         """A board whose public page is closed (404) still serves its postings
         through the API. Unlike afetch's best-effort check, a page that cannot
         be read fails: a posting is not called open on a guess."""
         url = self._board_url(region)
         try:
-            response = client.head(url)
+            response = detail_request(self, url, method="HEAD")
         except httpx.HTTPError as exc:
             raise transport_error("Lever", url, exc) from exc
         if response.status_code == 404:

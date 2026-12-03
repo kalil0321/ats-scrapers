@@ -168,3 +168,32 @@ def test_get_description_of_a_closed_posting_is_none(httpx_mock) -> None:
     )
 
     assert GreenhouseScraper("anthropic").get_description(_job(CLOSED_ID)) is None
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"id": 999}, {"id": None}, {"title": " "}, {"departments": 7}],
+)
+def test_a_partial_or_malformed_posting_is_not_live(httpx_mock, change) -> None:
+    httpx_mock.add_response(url=DETAIL.format(LIVE_ID), json={**_live_item(), **change})
+
+    with pytest.raises(DetailFetchError) as caught:
+        GreenhouseScraper("anthropic").get_details(_job())
+
+    assert caught.value.status_code == 200
+    assert caught.value.body is not None
+
+
+def test_an_async_transport_carries_the_request() -> None:
+    seen: list[str] = []
+
+    class AsyncOnly(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            seen.append(str(request.url))
+            return httpx.Response(200, json=_live_item())
+
+    scraper = GreenhouseScraper("anthropic")
+    scraper.transport = AsyncOnly()
+
+    assert scraper.get_details(_job()).ats_id == LIVE_ID
+    assert seen == [DETAIL.format(LIVE_ID)]

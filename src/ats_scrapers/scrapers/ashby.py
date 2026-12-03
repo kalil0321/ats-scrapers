@@ -62,7 +62,7 @@ HOSTED_DETAIL_CONCURRENCY = 4
 HOSTED_OPENABLE_PROBES = 3
 # Statuses a posting-page read hands back unretried. get_description leaves
 # the transient ones to the fetcher's retries; get_details retries nothing.
-_DETAIL_STATUSES = frozenset(range(400, 600))
+_DETAIL_STATUSES = frozenset(range(300, 600))
 _TRANSIENT_STATUSES = frozenset({408, 429, *range(500, 600)})
 
 _INTERVAL_MAP = {
@@ -157,11 +157,28 @@ class AshbyScraper(BaseScraper):
                 return await _read_posting(fetch, job_url + EMBED_QUERY, _DETAIL_STATUSES)
 
         detail = self._run_sync(run())
-        item = _hosted_item({"id": job.ats_id, "title": job.title}, detail, job_url, {})
-        del item["_hosted_board"]
-        if EMBED_QUERY in str(job.url):  # the listing linked the embed view
-            _link_to_embed_view(item, None)
-        read = self._parse_job(item)
+        title = detail.get("title")
+        if detail.get("id") != job.ats_id or not (isinstance(title, str) and title.strip()):
+            # A posting is live only when its own page names it: its id and title.
+            raise DetailFetchError(
+                f"Ashby detail returned a posting that does not name {job.ats_id}",
+                status_code=200,
+                url=job_url + EMBED_QUERY,
+                body=json.dumps(detail)[:2048],
+            )
+        try:
+            item = _hosted_item({"id": job.ats_id, "title": title}, detail, job_url, {})
+            del item["_hosted_board"]
+            if EMBED_QUERY in str(job.url):  # the listing linked the embed view
+                _link_to_embed_view(item, None)
+            read = self._parse_job(item)
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:  # ValidationError too
+            raise DetailFetchError(
+                f"Ashby detail returned a malformed posting for {job.ats_id}: {exc}",
+                status_code=200,
+                url=job_url + EMBED_QUERY,
+                body=json.dumps(detail)[:2048],
+            ) from exc
         if isinstance(deadline := detail.get("applicationDeadline"), str):
             read.application_deadline = _parse_iso(deadline)
         if job.raw:

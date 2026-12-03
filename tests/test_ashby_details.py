@@ -7,6 +7,7 @@ OpenAI posting that now answers 404.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -153,6 +154,37 @@ def test_200_without_a_posting_is_a_failed_read(httpx_mock, page: str) -> None:
         AshbyScraper("1password").get_details(_job())
 
     assert excinfo.value.status_code == 200
+
+
+def _page_with_posting(posting: dict[str, object]) -> str:
+    page = _fixture("live_posting.html")
+    start = page.index("{", page.index("window.__appData"))
+    data, end = json.JSONDecoder().raw_decode(page, start)
+    return page[:start] + json.dumps({**data, "posting": posting}) + page[end:]
+
+
+@pytest.mark.parametrize(
+    "posting",
+    [{}, {"id": "09d97355-0437-4054-8604-73920c0beb1a", "title": "Other"}, {"id": LIVE_ID}],
+)
+def test_a_posting_that_does_not_name_the_job_is_not_live(httpx_mock, posting) -> None:
+    httpx_mock.add_response(url=f"{LIVE_URL}?embed=js", text=_page_with_posting(posting))
+
+    with pytest.raises(DetailFetchError, match="does not name") as caught:
+        AshbyScraper("1password").get_details(_job())
+
+    assert caught.value.status_code == 200
+    assert caught.value.body is not None
+
+
+def test_a_final_redirect_keeps_its_status_and_body(httpx_mock) -> None:
+    httpx_mock.add_response(url=f"{LIVE_URL}?embed=js", status_code=304, text="not modified")
+
+    with pytest.raises(DetailFetchError) as caught:
+        AshbyScraper("1password").get_details(_job())
+
+    assert caught.value.status_code == 304
+    assert caught.value.body == "not modified"
 
 
 def test_get_details_needs_an_ats_id(httpx_mock) -> None:

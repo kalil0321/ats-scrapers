@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import html as html_mod
+import json
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -121,16 +122,27 @@ class SmartRecruitersScraper(BaseScraper):
                 return await _detail_payload(fetch, url)
 
         detail = self._run_sync(run())
-        if detail.get("active") is False:
-            raise PostingClosedError(f"SmartRecruiters posting {url} is closed (active: false)")
-        if not isinstance(detail.get("id"), str) or not isinstance(detail.get("name"), str):
+        name = detail.get("name")
+        if detail.get("id") != job.ats_id or not (isinstance(name, str) and name.strip()):
+            # A posting is live only when its own answer names it: its id and title.
             raise DetailFetchError(
-                f"SmartRecruiters detail returned a posting without id or name for {url}",
+                f"SmartRecruiters detail returned a posting that does not name {job.ats_id}",
                 status_code=200,
                 url=url,
+                body=json.dumps(detail)[:2048],
             )
-        read = self._parse_job(detail)
-        _apply_detail_to_job(read, detail)
+        if detail.get("active") is False:
+            raise PostingClosedError(f"SmartRecruiters posting {url} is closed (active: false)")
+        try:
+            read = self._parse_job(detail)
+            _apply_detail_to_job(read, detail)
+        except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
+            raise DetailFetchError(
+                f"SmartRecruiters detail returned a malformed posting for {url}: {exc}",
+                status_code=200,
+                url=url,
+                body=json.dumps(detail)[:2048],
+            ) from exc
         return with_known(read, job)
 
     async def afetch(self) -> list[Job]:

@@ -22,6 +22,9 @@ from ats_scrapers.scrapers._details import with_known
 
 FIXTURES = Path(__file__).parent / "fixtures" / "smartrecruiters_details"
 API = "https://api.smartrecruiters.com/v1/companies/smartrecruiters/postings"
+# The company the recorded 400 was asked under; the posting is SmartRecruiters' own.
+OTHER_COMPANY = "no-such-company-zz9"
+OTHER_API = f"https://api.smartrecruiters.com/v1/companies/{OTHER_COMPANY}/postings"
 LIVE_ID = "744000164793960"
 CLOSED_ID = "743999879397763"
 
@@ -99,10 +102,10 @@ def test_closed_posting_raises_posting_closed(httpx_mock) -> None:
 
 def test_posting_of_another_company_is_a_400_with_its_code(httpx_mock) -> None:
     body = _fixture("wrong_company.json")
-    httpx_mock.add_response(url=f"{API}/{LIVE_ID}", status_code=400, text=body)
+    httpx_mock.add_response(url=f"{OTHER_API}/{LIVE_ID}", status_code=400, text=body)
 
     with pytest.raises(DetailFetchError) as excinfo:
-        SmartRecruitersScraper("smartrecruiters").get_details(_job())
+        SmartRecruitersScraper(OTHER_COMPANY).get_details(_job())
 
     assert excinfo.value.status_code == 400
     assert excinfo.value.error_code == "ILLEGAL_ARGUMENT"
@@ -169,10 +172,10 @@ def test_get_description_reads_the_same_payload(httpx_mock) -> None:
 
 def test_get_description_returns_none_on_failure(httpx_mock) -> None:
     httpx_mock.add_response(
-        url=f"{API}/{LIVE_ID}", status_code=400, text=_fixture("wrong_company.json")
+        url=f"{OTHER_API}/{LIVE_ID}", status_code=400, text=_fixture("wrong_company.json")
     )
 
-    assert SmartRecruitersScraper("smartrecruiters").get_description(_job()) is None
+    assert SmartRecruitersScraper(OTHER_COMPANY).get_description(_job()) is None
 
 
 def test_a_moved_posting_does_not_keep_the_old_places_fields() -> None:
@@ -194,3 +197,50 @@ def test_a_moved_posting_does_not_keep_the_old_places_fields() -> None:
 
     assert (moved.country_iso, moved.lat, moved.uuid) == (None, None, known.uuid)
     assert (stayed.country_iso, stayed.lat) == ("FR", 48.85)
+
+
+@pytest.mark.parametrize("change", [{"id": "744000000000000"}, {"id": None}, {"name": " "}])
+def test_a_posting_that_does_not_name_the_job_is_not_live(httpx_mock, change) -> None:
+    payload = {**json.loads(_fixture("live_posting.json")), **change}
+    httpx_mock.add_response(url=f"{API}/{LIVE_ID}", json=payload)
+
+    with pytest.raises(DetailFetchError, match="does not name") as excinfo:
+        SmartRecruitersScraper("smartrecruiters").get_details(_job())
+
+    assert excinfo.value.status_code == 200
+    assert excinfo.value.body is not None
+
+
+def test_a_posting_the_parser_cannot_read_is_a_failure(httpx_mock, monkeypatch) -> None:
+    httpx_mock.add_response(url=f"{API}/{LIVE_ID}", json=json.loads(_fixture("live_posting.json")))
+
+    def broken(self: SmartRecruitersScraper, item: object) -> None:
+        raise AttributeError("'str' object has no attribute 'get'")
+
+    monkeypatch.setattr(SmartRecruitersScraper, "_parse_job", broken)
+
+    with pytest.raises(DetailFetchError, match="malformed") as excinfo:
+        SmartRecruitersScraper("smartrecruiters").get_details(_job())
+
+    assert excinfo.value.status_code == 200
+
+
+def test_a_new_attendance_does_not_keep_the_old_remote_flag() -> None:
+    def job(**fields: Any) -> Job:
+        return Job(
+            url="https://jobs.smartrecruiters.com/Acme/1",
+            title="Engineer",
+            company="Acme",
+            ats_type=ATSType.SMARTRECRUITERS,
+            ats_id="1",
+            location="Paris, France",
+            **fields,
+        )
+
+    known = job(workplace_type="remote", is_remote=True)
+
+    hybrid = with_known(job(workplace_type="hybrid"), known)
+    silent = with_known(job(), known)
+
+    assert (hybrid.workplace_type, hybrid.is_remote) == ("hybrid", None)
+    assert (silent.workplace_type, silent.is_remote) == ("remote", True)

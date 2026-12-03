@@ -50,49 +50,79 @@ def json_text(response: Any, key: str) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
-# Fields that describe the place in ``location``: kept from the caller only
-# while the posting stays where it was.
+# Fields kept from the caller only while the posting stays as it was: the
+# place in ``location``, and the attendance.
 _PLACE_FIELDS = frozenset({"country_iso", "region", "lat", "lon", "locations"})
+_ATTENDANCE_FIELDS = frozenset({"workplace_type", "is_remote"})
 
 
 def with_known(read: Job, job: Job) -> Job:
     """``read`` with the fields it left empty taken from ``job``, such as the
     caller's ``uuid`` or a date only the listing gives."""
-    moved = read.location is not None and read.location != job.location
+    stale: set[str] = set()
+    if read.location is not None and read.location != job.location:
+        stale |= _PLACE_FIELDS
+    if read.workplace_type is not None or read.is_remote is not None:
+        stale |= _ATTENDANCE_FIELDS
     missing = {
         name: copy.deepcopy(value)
         for name in type(job).model_fields
         if getattr(read, name) is None
         and (value := getattr(job, name)) is not None
-        and not (moved and name in _PLACE_FIELDS)
+        and name not in stale
     }
     return read.model_copy(update=missing) if missing else read
 
 
-def sync_client(scraper: BaseScraper) -> httpx.Client:
-    """A short-lived synchronous client on ``scraper``'s route: its transport
-    (which must then be an ``httpx.BaseTransport``), else its proxy, else
-    the proxy the environment names."""
+def detail_request(
+    scraper: BaseScraper,
+    url: str,
+    *,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+    follow_redirects: bool = True,
+) -> httpx.Response:
+    """Send one detail request on ``scraper``'s route: its transport, sync or
+    async, else its proxy, else the proxy the environment names (``""`` is a
+    direct route). Raises ``httpx.HTTPError`` when no answer came."""
     transport = scraper.transport
+    if transport is not None and not isinstance(transport, httpx.BaseTransport):
+        return scraper._run_sync(
+            _async_request(scraper, transport, method, url, headers, follow_redirects)
+        )
     if transport is not None:
-        if not isinstance(transport, httpx.BaseTransport):
-            raise TypeError(
-                "get_details sends synchronous requests: the transport must also be "
-                "an httpx.BaseTransport"
-            )
-        return httpx.Client(
+        client = httpx.Client(
             timeout=scraper.timeout,
-            follow_redirects=True,
+            follow_redirects=follow_redirects,
             transport=borrowed_transport(transport),
         )
-    proxy = scraper.proxy if scraper.proxy is not None else proxy_url_from_env()
-    return httpx.Client(
+    else:
+        proxy = scraper.proxy if scraper.proxy is not None else proxy_url_from_env()
+        client = httpx.Client(
+            timeout=scraper.timeout,
+            follow_redirects=follow_redirects,
+            proxy=proxy or None,
+            # An explicit "" is a direct route: HTTPS_PROXY and friends must not apply.
+            trust_env=proxy != "",
+        )
+    with client:
+        return client.request(method, url, headers=headers)
+
+
+async def _async_request(
+    scraper: BaseScraper,
+    transport: httpx.AsyncBaseTransport,
+    method: str,
+    url: str,
+    headers: dict[str, str] | None,
+    follow_redirects: bool,
+) -> httpx.Response:
+    async with httpx.AsyncClient(
         timeout=scraper.timeout,
-        follow_redirects=True,
-        proxy=proxy or None,
-        # An explicit "" is a direct route: HTTPS_PROXY and friends must not apply.
-        trust_env=proxy != "",
-    )
+        follow_redirects=follow_redirects,
+        transport=borrowed_transport(transport),
+    ) as client:
+        return await client.request(method, url, headers=headers)
 
 
 def _text(response: Any) -> str | None:

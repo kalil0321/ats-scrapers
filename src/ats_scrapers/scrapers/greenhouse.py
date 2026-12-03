@@ -27,9 +27,9 @@ import httpx
 from ats_scrapers.exceptions import DetailFetchError
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._details import (
+    detail_request,
     json_text,
     response_error,
-    sync_client,
     transport_error,
     with_known,
 )
@@ -86,25 +86,24 @@ class GreenhouseScraper(BaseScraper):
         the listing parses it. Raises :class:`DetailFetchError` on any
         failure, status 404 once the posting is taken down; never mutates
         ``job``."""
-        item = self._detail_item(job)
+        item, read = self._read_posting(job)
         name = item.get("company_name")
         company = self.company_name or (
             name.strip() if isinstance(name, str) and name.strip() else job.company
         )
-        read = self._parse_job(item).model_copy(update={"company": company})
-        return with_known(read, job)
+        return with_known(read.model_copy(update={"company": company}), job)
 
     def get_description(self, job: Job) -> str | None:
         """The listing carries descriptions; a job without one is read again."""
         if job.description:
             return job.description
         try:
-            return self._parse_job(self._detail_item(job)).description
+            return self._read_posting(job)[1].description
         except DetailFetchError:
             return None
 
-    def _detail_item(self, job: Job) -> dict[str, Any]:
-        """GET one posting. One request, no retry."""
+    def _read_posting(self, job: Job) -> tuple[dict[str, Any], Job]:
+        """GET one posting and parse it. One request, no retry."""
         job_id = (job.ats_id or "").strip()
         if not (job_id.isascii() and job_id.isdigit()):
             raise DetailFetchError(
@@ -114,8 +113,7 @@ class GreenhouseScraper(BaseScraper):
             )
         url = DETAIL_TEMPLATE.format(slug=quote(self.company_slug, safe=""), job_id=job_id)
         try:
-            with sync_client(self) as client:
-                response = client.get(url)
+            response = detail_request(self, url)
         except httpx.HTTPError as exc:
             raise transport_error("Greenhouse", url, exc) from exc
         # A posting taken down answers 404 {"status":404,"error":"Job not found"},
@@ -131,14 +129,22 @@ class GreenhouseScraper(BaseScraper):
             raise response_error(
                 "Greenhouse", url, response, reason=f"non-JSON (content-type {content_type})"
             ) from exc
+        title = item.get("title") if isinstance(item, dict) else None
         if not (
             isinstance(item, dict)
-            and item.get("id") is not None
-            and isinstance(item.get("title"), str)
+            and str(item.get("id")) == job_id
+            and isinstance(title, str)
+            and title.strip()
             and isinstance(item.get("absolute_url"), str)
         ):
-            raise response_error("Greenhouse", url, response, reason="an unexpected JSON payload")
-        return item
+            # A posting is live only when its own answer names it: its id and title.
+            raise response_error(
+                "Greenhouse", url, response, reason="a payload that does not name the posting"
+            )
+        try:
+            return item, self._parse_job(item)
+        except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
+            raise response_error("Greenhouse", url, response, reason="a malformed posting") from exc
 
     def _parse_job(self, item: dict[str, Any]) -> Job:
         offices = item.get("offices") or []
