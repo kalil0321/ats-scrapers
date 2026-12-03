@@ -154,6 +154,41 @@ class BaseScraper(ABC):
         """
         return job.description
 
+    def get_details(self, job: Job) -> Job:
+        """Return an enriched copy of ``job`` from the provider's per-job detail
+        request (description, and for providers that expose them a resolved
+        top-level ``location`` and posting dates); never mutates the input.
+
+        Contract: providers that override this method raise
+        :class:`~ats_scrapers.exceptions.PostingClosedError` when the source
+        says the posting is closed (a marker in its answer, or a redirect
+        that only removed postings get), and
+        :class:`~ats_scrapers.exceptions.DetailFetchError` when the detail
+        request fails, with the answer's status (``None`` when no HTTP
+        response was received), the start of its body and the source's
+        error code, so callers can tell a 404 (posting gone) from a 429
+        (rate-limited). They send as few requests as the source allows and
+        never retry. The default implementation adapts
+        :meth:`get_description` and therefore returns ``job`` unchanged when
+        the provider could not fetch, because existing ``get_description``
+        implementations swallow errors.
+
+        Implementers: one helper owns the detail request. A provider with a
+        native ``get_details`` also defines ``get_description`` on top of
+        that same helper, catching ``DetailFetchError`` and
+        ``PostingClosedError`` and returning ``None``; a provider with only
+        ``get_description`` inherits this default. Never let ``get_details``
+        and ``get_description`` call each other in a cycle.
+        """
+        # Legacy get_description overrides may mutate their argument in place
+        # (HERP fills description, location and dates), so the hook gets a
+        # detached copy and the caller's job is never touched.
+        candidate = job.model_copy(deep=True)
+        description = self.get_description(candidate) or candidate.description
+        if description and description != job.description:
+            candidate = candidate.model_copy(update={"description": description[:25_000]})
+        return candidate if candidate != job else job
+
     def enrich_descriptions(self, jobs: list[Job]) -> list[Job]:
         """Fill missing descriptions in ``jobs`` when the provider supports it.
 

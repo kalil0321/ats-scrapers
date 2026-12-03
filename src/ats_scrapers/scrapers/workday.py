@@ -55,9 +55,10 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
+from ats_scrapers.exceptions import CompanyNotFoundError, DetailFetchError, ScraperError
 from ats_scrapers.fetch import Engine, HostPacer, _cloak_available, borrowed_transport
 from ats_scrapers.models import ATSType, Job, JobLocation, WorkplaceType
+from ats_scrapers.scrapers._details import json_text, response_error, transport_error
 from ats_scrapers.scrapers._job_places import distinct_places, job_location, workplace_type
 from ats_scrapers.scrapers._posting_detail import body_text
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -262,12 +263,10 @@ class WorkdayScraper(BaseScraper):
             )
         company = match.group("company")
         display_company = self.company_name or company
-        instance = match.group("instance")
-        site = match.group("site")
-        api = f"https://{company}.{instance}.myworkdayjobs.com/wday/cxs/{company}/{site}/jobs"
         # The detail endpoint shares the cxs prefix but takes a job-relative
         # path: GET /wday/cxs/{co}/{site}{externalPath}.
-        detail_prefix = f"https://{company}.{instance}.myworkdayjobs.com/wday/cxs/{company}/{site}"
+        detail_prefix = _detail_prefix(match)
+        api = f"{detail_prefix}/jobs"
         base = self.company_slug.split("/wday/")[0].rstrip("/")
 
         self._deadline = (
@@ -306,35 +305,92 @@ class WorkdayScraper(BaseScraper):
             return None
         return max(0.0, self._deadline - time.monotonic())
 
+    def get_details(self, job: Job) -> Job:
+        """Fetch the Workday detail payload for ``job`` and return an
+        enriched copy: description, every location, attendance, hiring
+        organization and posting dates.
+
+        Always performs the request, even when ``job`` already has a
+        description, so the locations and dates come back. Raises
+        :class:`DetailFetchError` on any failure; never mutates ``job``.
+        """
+        payload = self._detail_payload(job, require_title=True)
+        enriched = job.model_copy(deep=True)
+        self._apply_detail(enriched, payload)
+        return enriched
+
     def get_description(self, job: Job) -> str | None:
+        """Fill ``job`` from its detail payload and return the description.
+
+        Updates ``job`` in place, and returns ``None`` when the detail
+        request fails.
+        """
         if job.description:
             return job.description
-        match = URL_PATTERN.match(self.company_slug.rstrip("/"))
-        if not match:
-            return None
-        company = match.group("company")
-        instance = match.group("instance")
-        site = match.group("site")
-        detail_prefix = f"https://{company}.{instance}.myworkdayjobs.com/wday/cxs/{company}/{site}"
-        external_path = (job.raw or {}).get("externalPath") or _external_path(job.url)
-        if not external_path:
-            return None
-        url = f"{detail_prefix}{external_path}"
         try:
-            client = self._detail_client(url)
-            if self.pacer is not None:
-                self.pacer.wait_sync(url)
-            response = client.get(url, headers=DETAIL_HEADERS)
-        except httpx.HTTPError:
-            return None
-        if response.status_code != 200:
-            return None
-        try:
-            payload = response.json()
-        except ValueError:
+            payload = self._detail_payload(job)
+        except DetailFetchError:
             return None
         self._apply_detail(job, payload)
         return job.description
+
+    def _detail_payload(self, job: Job, *, require_title: bool = False) -> dict[str, Any]:
+        """GET one Workday detail payload on the kept connection.
+
+        Raises :class:`DetailFetchError` on transport errors, non-200
+        statuses (a bot challenge included), non-JSON bodies and payloads
+        of an unexpected shape. No retry.
+        """
+        match = URL_PATTERN.match(self.company_slug.rstrip("/"))
+        if not match:
+            raise DetailFetchError(
+                f"Workday company_slug is not a tenant URL: {self.company_slug!r}",
+                status_code=None,
+                url=str(job.url),
+            )
+        external_path = (job.raw or {}).get("externalPath") or _external_path(job.url)
+        if not external_path:
+            raise DetailFetchError(
+                "Workday job has no externalPath",
+                status_code=None,
+                url=str(job.url),
+            )
+        url = f"{_detail_prefix(match)}{external_path}"
+        try:
+            client = self._detail_client(url)
+        except ScraperError as exc:  # httpcloak could not start a session
+            raise DetailFetchError(str(exc), status_code=None, url=url) from exc
+        try:
+            if self.pacer is not None:
+                self.pacer.wait_sync(url)
+            response = client.get(url, headers=DETAIL_HEADERS)
+        except httpx.HTTPError as exc:
+            raise transport_error("Workday", url, exc) from exc
+        # A posting taken down answers 404, or 403 with error code S22
+        # ("permission denied", Workday's own answer, not Cloudflare's).
+        if _challenged(response):
+            raise response_error("Workday", url, response, reason="a bot challenge")
+        if response.status_code != 200:
+            code = json_text(response, "errorCode")
+            reason = f"{response.status_code} {code}" if code else None
+            raise response_error("Workday", url, response, reason=reason, error_code=code)
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            content_type = response.headers.get("Content-Type", "unknown")
+            raise response_error(
+                "Workday", url, response, reason=f"non-JSON (content-type {content_type})"
+            ) from exc
+        if not isinstance(payload, dict):
+            raise response_error("Workday", url, response, reason="an unexpected JSON payload")
+        info = payload.get("jobPostingInfo")
+        if not isinstance(info, dict):
+            raise response_error("Workday", url, response, reason="no jobPostingInfo object")
+        title = info.get("title")
+        if require_title and not (isinstance(title, str) and title.strip()):
+            # A posting that answers is live only when its answer names it.
+            raise response_error("Workday", url, response, reason="a posting without a title")
+        return payload
 
     def _apply_detail(self, job: Job, payload: object) -> None:
         if not isinstance(payload, dict) or not isinstance(info := payload.get("jobPostingInfo"), dict):
@@ -999,6 +1055,7 @@ class WorkdayScraper(BaseScraper):
         )
 
 
+
 def _challenged(response: Any) -> bool:
     """Whether Cloudflare answered with its bot check. A client that cannot run
     the check gets it again on every retry."""
@@ -1168,6 +1225,14 @@ def _listing_posted_day(label: object, now: datetime) -> datetime | None:
     back = 0 if today else 1 if yesterday else int(days)
     day = now.astimezone(UTC).date() - timedelta(days=back)
     return datetime(day.year, day.month, day.day, tzinfo=UTC)
+
+
+def _detail_prefix(match: re.Match[str]) -> str:
+    """The cxs prefix (``.../wday/cxs/{co}/{site}``) of a matched careers URL."""
+    company = match.group("company")
+    instance = match.group("instance")
+    site = match.group("site")
+    return f"https://{company}.{instance}.myworkdayjobs.com/wday/cxs/{company}/{site}"
 
 
 def _external_path(url: object) -> str | None:
