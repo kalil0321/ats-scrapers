@@ -45,15 +45,18 @@ from __future__ import annotations
 
 import asyncio
 import html
+import json
 import logging
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, ClassVar
+from urllib.parse import quote, unquote, urlsplit
 
 from ats_scrapers import fetch as fetch_mod
-from ats_scrapers.exceptions import ScraperError
+from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._details import json_text, response_error, transport_error
 from ats_scrapers.scrapers._engagement import engagement_from_label
 from ats_scrapers.scrapers._posting_detail import decode_encoded_tags, decode_references
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -75,6 +78,11 @@ DETAIL_URL_FMT = (
 DETAIL_API_URL_FMT = (
     "https://europa.eu/eures/api/jv-searchengine/public/jv/id/{jv_id}?requestLang=en&preferredLang=en"
 )
+# Detail answers returned as they are, for their status and body: all of them
+# for ``get_details``; ``get_description`` leaves 408, 429 and 5xx to the
+# fetcher's retries.
+_DETAIL_ANSWERS = frozenset(range(300, 600))
+_DETAIL_FINAL_ANSWERS = _DETAIL_ANSWERS - {408, 429} - frozenset(range(500, 600))
 PAGE_SIZE = 50  # API caps `resultsPerPage` at 50 (>50 returns 400).
 # ``page`` x ``resultsPerPage`` above 10,000 returns 400, whatever the size.
 PAGE_LIMIT = 200
@@ -298,17 +306,89 @@ class EuresScraper(BaseScraper):
                 return cleaned
         if not job.ats_id:
             return None
-        return self._run_sync(self._aget_description(job))
-
-    async def _aget_description(self, job: Job) -> str | None:
         try:
-            async with self.make_fetcher(follow_redirects=False) as fetcher:
-                payload = await fetcher.get_json(
-                    DETAIL_API_URL_FMT.format(jv_id=job.ats_id)
-                )
-        except (ScraperError, ValueError):
+            payload = self._run_sync(self._adetail_payload(job.ats_id, retry=True))
+        except (DetailFetchError, PostingClosedError):
             return None
         return _extract_detail_description(payload)
+
+    def get_details(self, job: Job) -> Job:
+        """Read the vacancy from the detail API and return a copy of ``job``
+        with the listing fields and the description; never mutates ``job``.
+
+        Works from ``job.ats_id`` or the portal URL. One request, no retry.
+        Raises :class:`DetailFetchError` on any failure: a vacancy taken
+        down answers 404 with error code ``se.jv.error.notAvailable``.
+        """
+        jv_id = _vacancy_id(job)
+        if not jv_id:
+            raise DetailFetchError(
+                "EURES job has no vacancy id", status_code=None, url=str(job.url)
+            )
+        payload = self._run_sync(self._adetail_payload(jv_id, vacancy=True))
+        try:
+            read = self._parse(_listing_row(payload, jv_id, job))
+            if read is None:
+                raise ValueError("no title")
+            fields = {
+                name: value
+                for name, value in read
+                if value is not None and name not in ("global_id", "raw", "url")
+            }
+            if read.raw or job.raw:
+                fields["raw"] = {**(job.raw or {}), **(read.raw or {})}
+            if description := _extract_detail_description(payload):
+                fields["description"] = description
+            return Job.model_validate({**job.model_dump(exclude={"global_id"}), **fields})
+        # ValidationError is a ValueError; a timestamp out of range raises the other two.
+        except (AttributeError, TypeError, ValueError, OverflowError, OSError) as exc:
+            raise DetailFetchError(
+                f"EURES detail for {jv_id} is malformed: {exc}",
+                status_code=200,
+                url=_detail_api_url(jv_id),
+                body=json.dumps(payload)[:2048],
+            ) from exc
+
+    async def _adetail_payload(
+        self, jv_id: str, *, retry: bool = False, vacancy: bool = False
+    ) -> dict[str, Any]:
+        """GET one vacancy from the detail API: one request, or with
+        ``retry`` the fetcher's retries of 408, 429, 5xx and network errors.
+        With ``vacancy``, an answer must carry ``jv_id`` and a titled profile.
+
+        A vacancy that left the index answers 404 with the body
+        ``{"errorType": "NOT_FOUND", "errorMessage": "se.jv.error.notAvailable"}``,
+        as an id that never existed does. A live one has no status or
+        closing date of its own (``employmentPeriod`` is the contract's).
+        """
+        url = _detail_api_url(jv_id)
+        try:
+            # A 307 is the CDN timing out (see ``_search``), never the vacancy.
+            async with self.make_fetcher(
+                follow_redirects=False, retries=None if retry else 1
+            ) as fetcher:
+                response = await fetcher.request(
+                    "GET", url, handled=_DETAIL_FINAL_ANSWERS if retry else _DETAIL_ANSWERS
+                )
+        except ScraperError as exc:
+            raise transport_error("EURES", url, exc) from exc
+        if response.status_code != 200:
+            code = json_text(response, "errorMessage")
+            reason = f"{response.status_code} {code}" if code else None
+            raise response_error("EURES", url, response, reason=reason, error_code=code)
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise response_error("EURES", url, response, reason="non-JSON") from exc
+        profiles = payload.get("jvProfiles") if isinstance(payload, dict) else None
+        if not (isinstance(payload, dict) and isinstance(profiles, dict) and profiles):
+            raise response_error("EURES", url, response, reason="no vacancy profile")
+        if vacancy and (
+            payload.get("id") != jv_id or not any(map(_titled, profiles.values()))
+        ):
+            # A vacancy is live only when its own answer names it: its id and a title.
+            raise response_error("EURES", url, response, reason="an answer that does not name it")
+        return payload
 
     async def fetch_stream(self) -> AsyncGenerator[Job, None]:
         """Stream jobs as they're parsed.
@@ -944,6 +1024,68 @@ def _extract_detail_description(payload: object) -> str | None:
             if body := _description_field(profiles[language]):
                 return body
     return _description_field(payload.get("translation")) or _extract_description(payload)
+
+
+def _detail_api_url(jv_id: str) -> str:
+    return DETAIL_API_URL_FMT.format(jv_id=quote(jv_id, safe=""))
+
+
+def _vacancy_id(job: Job) -> str | None:
+    """The vacancy id: ``ats_id``, else the end of the portal URL."""
+    if job.ats_id:
+        return job.ats_id
+    _, marker, rest = urlsplit(str(job.url)).path.partition("/jv-details/")
+    jv_id = unquote(rest.strip("/")) if marker else ""
+    return jv_id or None
+
+
+
+def _titled(profile: object) -> bool:
+    title = profile.get("title") if isinstance(profile, dict) else None
+    return isinstance(title, str) and bool(title.strip())
+
+
+def _listing_row(payload: dict[str, Any], jv_id: str, job: Job) -> dict[str, Any]:
+    """A detail payload in the shape of a search row, for ``_parse``. The
+    original language's profile holds what the search rows carry."""
+    profiles = payload["jvProfiles"]
+    preferred = payload.get("preferredLanguage")
+    profile = profiles.get(preferred) if isinstance(preferred, str) else None
+    if not _titled(profile):
+        profile = next((p for p in profiles.values() if _titled(p)), {})
+    title = profile.get("title")
+    employer = profile.get("employer")
+    name = employer.get("name") if isinstance(employer, dict) else None
+    row = {
+        key: profile.get(key)
+        for key in ("numberOfPosts", "euresFlag", "positionOfferingCode", "positionScheduleCodes")
+    }
+    row.update(
+        id=payload.get("id") or jv_id,
+        # No fallback to the caller's title: a vacancy is live only when its own
+        # answer names it, and a row without a title fails in ``get_details``.
+        title=title,
+        employerName=name if isinstance(name, str) else job.company,
+        locationMap=_location_map(profile.get("locations")),
+        creationDate=payload.get("creationDate"),
+        lastModificationDate=payload.get("lastModificationDate"),
+    )
+    return row
+
+
+def _location_map(locations: object) -> dict[str, list[str]]:
+    """The search rows' ``locationMap`` from a profile's ``locations``:
+    ``{"countryCode": "de", "region": "deg0t"}`` becomes ``{"DE": ["DEG0T"]}``."""
+    out: dict[str, list[str]] = {}
+    for place in locations if isinstance(locations, list) else ():
+        country = place.get("countryCode") if isinstance(place, dict) else None
+        if not isinstance(country, str) or not country.strip():
+            continue
+        regions = out.setdefault(country.strip().upper(), [])
+        region = place.get("region")
+        if isinstance(region, str) and region.strip() and region.strip().upper() not in regions:
+            regions.append(region.strip().upper())
+    return out
 
 
 def _clean_title(value: object) -> str:
