@@ -560,17 +560,21 @@ def _is_remote(value: str | None) -> bool | None:
 
 
 def _salary_period(frame: object, pay_type: object) -> SalaryPeriod | None:
-    normalized = f"{_clean_text(frame) or ''} {_clean_text(pay_type) or ''}".casefold()
-    for marker, period in (
-        ("hour", "HOUR"),
-        ("day", "DAY"),
-        ("week", "WEEK"),
-        ("month", "MONTH"),
-        ("year", "YEAR"),
-        ("salary", "YEAR"),
-    ):
-        if marker in normalized:
-            return period
+    # The frame ("per year") is the period of the amounts. The pay type is
+    # how the worker is paid: an "Hourly" (non-exempt) role can list a
+    # yearly range.
+    for value in (frame, pay_type):
+        normalized = (_clean_text(value) or "").casefold()
+        for marker, period in (
+            ("hour", "HOUR"),
+            ("day", "DAY"),
+            ("week", "WEEK"),
+            ("month", "MONTH"),
+            ("year", "YEAR"),
+            ("salary", "YEAR"),
+        ):
+            if marker in normalized:
+                return period
     return None
 
 
