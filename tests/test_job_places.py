@@ -30,6 +30,8 @@ from ats_scrapers.scrapers._job_places import country_from_name, job_location, l
         ("Paris, France & Madrid, Spain", None),
         ("Paris, France; Madrid, Spain", None),
         ("NYC, US or London, UK", None),
+        ("NYC, US OR London, UK", None),
+        ("Paris, France AND Madrid, Spain", None),
         ("Atlanta, Georgia", None),
         ("Remote", None),
     ],

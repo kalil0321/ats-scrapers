@@ -199,7 +199,9 @@ def label_country(label: object, *, alpha3: bool = False) -> str | None:
     "Kinshasa, Congo, the Democratic Republic of the"), or None when the label
     may name several places or ends in no country. Alpha-3 codes count only
     for sources that write them: in free text "Indianapolis, IND" is Indiana."""
-    if not isinstance(label, str) or any(sep in label for sep in (";", "|", "/", " or ")):
+    if not isinstance(label, str) or any(
+        sep in label.casefold() for sep in (";", "|", "/", " or ")
+    ):
         return None
     parts = [part.strip() for part in label.split(",")]
     # The longest ending that names a country: some names hold a comma.
