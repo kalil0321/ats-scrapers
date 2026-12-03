@@ -51,6 +51,7 @@ from urllib.parse import quote, urlparse
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._job_places import country_from_name
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -276,12 +277,7 @@ class JibeScraper(BaseScraper):
         if language_tag:
             url += f"?lang={quote(language_tag, safe='-')}"
 
-        country_code = _text(data.get("country_code"))
-        country_iso = (
-            country_code.upper()
-            if country_code and len(country_code) == 2 and country_code.isalpha()
-            else None
-        )
+        country_iso = _country_iso(data)
         location = _location(data)
         commitment = _text(data.get("employment_type"))
         apply_url = _text(data.get("apply_url"))
@@ -415,6 +411,16 @@ def _text(value: object) -> str | None:
         return None
     cleaned = " ".join(value.split())
     return cleaned or None
+
+
+def _country_iso(data: dict[str, Any]) -> str | None:
+    # ``country_code`` comes from Jibe's geocoder, which misplaces some sites
+    # (Kwajalein in Hong Kong, Daniel Island in Puerto Rico). The country the
+    # employer wrote wins when it can be read.
+    if named := country_from_name(data.get("country")):
+        return named
+    code = _text(data.get("country_code"))
+    return code.upper() if code and len(code) == 2 and code.isalpha() else None
 
 
 def _location(data: dict[str, Any]) -> str | None:
