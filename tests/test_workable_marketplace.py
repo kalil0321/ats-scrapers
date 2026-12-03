@@ -185,6 +185,16 @@ def test_unknown_country_left_unset(httpx_mock) -> None:
     assert j.location == "Nowhere, Atlantis"
 
 
+@pytest.mark.parametrize(
+    ("country", "expected"),
+    [("Russia", "RU"), ("United States of America", "US"), ("UK", "GB"), ("Georgia", "GE")],
+)
+def test_country_names_and_aliases_are_read(httpx_mock, country, expected) -> None:
+    job = _job(location={"city": "Somewhere", "countryName": country})
+    httpx_mock.add_response(url=API_RE, json=_page([job], None, 1))
+    assert _scraper().fetch()[0].country_iso == expected
+
+
 def test_on_site_and_unknown_workplace(httpx_mock) -> None:
     httpx_mock.add_response(
         url=API_RE,

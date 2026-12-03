@@ -56,6 +56,15 @@ def decode_encoded_tags(value: str) -> str:
     return html.unescape(value)
 
 
+_REFERENCE = re.compile(r"&(?:#[0-9]+;|#[xX][0-9A-Fa-f]+;|[A-Za-z][A-Za-z0-9]*;|nbsp\b)")
+
+
+def decode_references(value: str) -> str:
+    """Decode character references in text sent HTML-escaped. Only complete
+    ones: ``html.unescape`` alone turns "Research &not applicable" into "¬"."""
+    return _REFERENCE.sub(lambda match: html.unescape(match.group()), value)
+
+
 def body_text(value: object) -> str:
     if not isinstance(value, str) or not value.strip():
         return ""

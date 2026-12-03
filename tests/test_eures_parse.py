@@ -362,3 +362,25 @@ def test_description_text_reads_encoded_markup_and_keeps_literal_brackets(
     value: str, expected: str,
 ) -> None:
     assert _clean_description_text(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        # Recorded titles as EURES serves them.
+        ("Kitchen Chef wanted for Asian Restaurant- Sushi &amp; Wok",
+         "Kitchen Chef wanted for Asian Restaurant- Sushi & Wok"),
+        ("Betongarbetare till Gotland &#8211; Gratis boende och bra lön",
+         "Betongarbetare till Gotland – Gratis boende och bra lön"),
+        ("Psychologue - service d&apos;addictologie F/H", "Psychologue - service d'addictologie F/H"),
+        ("Gastheer / Gastvrouw &nbsp", "Gastheer / Gastvrouw"),
+        ("FT & PT Cashier/Stocker", "FT & PT Cashier/Stocker"),
+        ("MAG-Schweißer (m/\u200bw/\u200bd) &#8203;– Stahlbau", "MAG-Schweißer (m/w/d) – Stahlbau"),
+        ("Gesundheit (m\u2060/\u2060w\u2060/\u2060d) \ufeff", "Gesundheit (m/w/d)"),
+        ("Research &not applicable", "Research &not applicable"),
+    ],
+)
+def test_title_entities_are_decoded(title, expected) -> None:
+    job = EuresScraper("eures")._parse(_base_item(title=title))
+    assert job is not None
+    assert job.title == expected

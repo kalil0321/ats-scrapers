@@ -517,6 +517,53 @@ def test_single_value_salary_populates_both_bounds(httpx_mock) -> None:
     assert job.salary_period == "HOUR"
 
 
+def _detail_with_pay(job_id: int, salary_range: str, pay: dict[str, object]) -> dict[str, object]:
+    payload = _detail(job_id)
+    google_job = json.loads(payload["jobPosting"]["googleJobJson"])
+    google_job["baseSalary"]["value"] = {"@type": "QuantitativeValue", **pay}
+    payload["jobPosting"]["googleJobJson"] = json.dumps(google_job)
+    payload["jobPosting"]["salaryRange"] = salary_range
+    return payload
+
+
+def test_zero_bound_is_no_bound(httpx_mock) -> None:
+    # Recorded: Paycom sends "$10.50 Hourly" as 10.5 to 0.
+    _mock_listing(httpx_mock, [_preview(1)])
+    httpx_mock.add_response(
+        url=(
+            "https://portal-applicant-tracking.us-cent.paycomonline.net"
+            "/api/ats/job-postings/1"
+        ),
+        json=_detail_with_pay(
+            1, "$10.50 Hourly", {"minValue": 10.5, "maxValue": 0, "unitText": "HOUR"},
+        ),
+    )
+
+    job = PaycomScraper(TOKEN).fetch()[0]
+
+    assert (job.salary_min, job.salary_max) == (10.5, None)
+    assert job.salary_currency == "USD"
+    assert job.salary_period == "HOUR"
+    assert job.salary_summary == "$10.50 Hourly"
+
+
+def test_zero_range_is_no_salary(httpx_mock) -> None:
+    _mock_listing(httpx_mock, [_preview(1)])
+    httpx_mock.add_response(
+        url=(
+            "https://portal-applicant-tracking.us-cent.paycomonline.net"
+            "/api/ats/job-postings/1"
+        ),
+        json=_detail_with_pay(1, "", {"minValue": 0, "maxValue": 0, "unitText": "HOUR"}),
+    )
+
+    job = PaycomScraper(TOKEN).fetch()[0]
+
+    assert (job.salary_min, job.salary_max) == (None, None)
+    assert job.salary_currency is None
+    assert job.salary_period is None
+
+
 def test_retired_portal_is_not_found(httpx_mock) -> None:
     missing_url = (
         "https://www.paycomonline.net/v4/ats/web.php/Jobs/JobsNotExist/"

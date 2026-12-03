@@ -58,7 +58,7 @@ from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, Scrape
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._details import json_text, response_error, transport_error
 from ats_scrapers.scrapers._engagement import engagement_from_label
-from ats_scrapers.scrapers._posting_detail import decode_encoded_tags
+from ats_scrapers.scrapers._posting_detail import decode_encoded_tags, decode_references
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -873,7 +873,7 @@ class EuresScraper(BaseScraper):
 
     def _parse(self, item: dict[str, Any]) -> Job | None:
         jv_id = item.get("id")
-        title = (item.get("title") or "").strip()
+        title = _clean_title(item.get("title"))
         if not jv_id or not title:
             return None
 
@@ -1086,6 +1086,13 @@ def _location_map(locations: object) -> dict[str, list[str]]:
         if isinstance(region, str) and region.strip() and region.strip().upper() not in regions:
             regions.append(region.strip().upper())
     return out
+
+
+def _clean_title(value: object) -> str:
+    """Some national services send titles HTML-escaped ("Sushi &amp; Wok")."""
+    if not isinstance(value, str):
+        return ""
+    return " ".join(re.sub(r"[\u200b\u2060\ufeff]", "", decode_references(value)).split())
 
 
 def _clean_description_text(value: str) -> str | None:

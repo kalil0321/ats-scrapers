@@ -212,6 +212,52 @@ def test_remote_canadian_job_maps_geography_and_salary(httpx_mock) -> None:
     assert job.employment_type == "CONTRACT"
 
 
+@pytest.mark.parametrize(
+    ("pay_type", "frame", "low", "high", "period"),
+    [
+        # Recorded: an hourly-paid (non-exempt) role listed with a yearly range.
+        ("Hourly", "per year", "80000", "110000", "YEAR"),
+        ("Hourly", "per hour", "30", "40", "HOUR"),
+        ("Salary", "per year", "68000", "95000", "YEAR"),
+        ("Hourly", "", "30", "40", "HOUR"),
+    ],
+)
+def test_frame_sets_the_salary_period_before_the_pay_type(
+    httpx_mock, pay_type: str, frame: str, low: str, high: str, period: str,
+) -> None:
+    item = _job()
+    item.update(payType=pay_type, payTypeFrame=frame, minSalary=low, maxSalary=high)
+    _mock_listing(httpx_mock, [item])
+
+    job = ApplicantProScraper(TENANT, include_descriptions=False).fetch()[0]
+
+    assert job.salary_period == period
+    assert (job.salary_min, job.salary_max) == (float(low), float(high))
+
+
+def test_escaped_text_is_decoded(httpx_mock) -> None:
+    # Recorded: the portal escapes some titles and places, not others.
+    escaped = _job(4060266)
+    escaped.update(
+        title="Civil Engineer (PE) - Municipal &amp; Land Development",
+        jobLocation="Fort Osage Career &amp; Tech Center, North Twyman Road, Independence, MO, USA",
+        payDetails="DOE &amp; certifications",
+    )
+    plain = _job(4060267)
+    plain.update(title="A&P Mechanic - MD87 Tanker Crew Chief", payDetails="Sales&copy bonus")
+    _mock_listing(httpx_mock, [escaped, plain])
+
+    first, second = ApplicantProScraper(TENANT, include_descriptions=False).fetch()
+
+    assert first.title == "Civil Engineer (PE) - Municipal & Land Development"
+    assert first.location == (
+        "Fort Osage Career & Tech Center, North Twyman Road, Independence, MO, USA"
+    )
+    assert second.title == "A&P Mechanic - MD87 Tanker Crew Chief"
+    assert first.salary_summary == "110,000 - 140,000 per year (DOE & certifications)"
+    assert second.salary_summary == "110,000 - 140,000 per year (Sales&copy bonus)"
+
+
 def test_euro_salary_uses_mapped_currency(httpx_mock) -> None:
     item = _job()
     item.update(
