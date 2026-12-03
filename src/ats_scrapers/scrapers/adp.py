@@ -29,6 +29,7 @@ from ats_scrapers.scrapers._job_places import _ALPHA2, COUNTRY_NAMES
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from typing import Any
 
     from ats_scrapers.fetch import Fetcher
@@ -447,16 +448,36 @@ def _country_iso(item: dict[str, Any], locations: list[str]) -> str | None:
 
 
 def _settle_countries(jobs: list[Job]) -> None:
-    """Give a country to jobs whose places could not tell it alone, from the
-    countries the board's other places settle."""
-    board = frozenset(job.country_iso for job in jobs if job.country_iso)
-    for job in jobs:
-        if job.country_iso is not None or not job.location:
-            continue
-        places = (job.raw or {}).get("all_locations") or [job.location]
-        if isinstance(places, list) and (country := _places_country(places, board)):
+    """Give a country to jobs whose places could not tell it alone, from what
+    the board's other places settle."""
+    places = [_job_places(job) for job in jobs]
+    board = _board_codes(place for job_places in places for place in job_places)
+    for job, job_places in zip(jobs, places, strict=True):
+        if job.country_iso is None and (country := _places_country(job_places, board)):
             job.country_iso = country
             job.region = _REGION_BY_COUNTRY.get(country)
+
+
+def _job_places(job: Job) -> list[str]:
+    places = (job.raw or {}).get("all_locations")
+    if isinstance(places, list):
+        return [place for place in places if isinstance(place, str)]
+    return [job.location] if job.location else []
+
+
+def _board_codes(places: Iterable[str]) -> frozenset[str]:
+    """What a board's places settle on their own: each country ("DE") and
+    each US state or Canadian province ("US:PA", "CA:NL")."""
+    seen: set[str] = set()
+    for place in places:
+        if not (country := _place_country(place, frozenset())):
+            continue
+        seen.add(country)
+        parts = [part.strip().upper() for part in place.split(",")]
+        division = parts[-2] if len(parts) >= 2 and parts[-1] == country else parts[-1]
+        if division in {"US": _US_STATES, "CA": _CA_PROVINCES}.get(country, ()):
+            seen.add(f"{country}:{division}")
+    return frozenset(seen)
 
 
 def _places_country(locations: list[str], board: frozenset[str]) -> str | None:
@@ -472,7 +493,7 @@ def _place_country(location: str, board: frozenset[str]) -> str | None:
     ADP writes a country last ("Calgary, AB, CA", "VA, US", "IN"). A place
     the employer named itself ("Philadelphia, PA", "Toronto, ON") ends in a
     state or province instead, and some of those codes are countries too.
-    ``board`` holds the countries the board's other places settle.
+    ``board`` holds what the board's other places settle (see ``_board_codes``).
     """
     parts = [part.strip() for part in location.split(",")]
     head, tail = parts[0], parts[-1].upper()
@@ -503,8 +524,12 @@ def _place_country(location: str, board: frozenset[str]) -> str | None:
     }
     if len(named & candidates) == 1:
         return next(iter(named & candidates))
-    # "Philadelphia, PA" on a board whose other places are all in the US.
-    on_board = candidates & board
+    # "Philadelphia, PA" where the board writes "Pittsburgh, PA, US" elsewhere.
+    # A board's other countries alone say nothing about this place.
+    on_board = {
+        country for country in candidates
+        if (country if country == tail else f"{country}:{tail}") in board
+    }
     return next(iter(on_board)) if len(on_board) == 1 else None
 
 

@@ -440,12 +440,15 @@ def test_country_is_read_only_where_the_place_tells_it(
 @pytest.mark.parametrize(
     ("board_place", "place", "country"),
     [
-        ("Brooklyn, Brooklyn, NY, US", "Philadelphia, PA", "US"),
-        ("Brooklyn, Brooklyn, NY, US", "Glendale, CA", "US"),
-        ("Brooklyn, Brooklyn, NY, US", "Indianapolis, IN", "US"),
+        ("Pittsburgh, Pittsburgh, PA, US", "Philadelphia, PA", "US"),
+        ("San Diego, San Diego, CA, US", "Glendale, CA", "US"),
+        ("Fort Wayne, Fort Wayne, IN, US", "Indianapolis, IN", "US"),
         ("Calgary, AB, CA", "Remote, CA", "CA"),
         ("St. Johns, NL, CA", "Goose Bay, NL", "CA"),
         ("Bengaluru, Karnataka, IN", "Remote, IN", "IN"),
+        # Other states or countries on the board say nothing about this code.
+        ("Brooklyn, Brooklyn, NY, US", "Philadelphia, PA", None),
+        ("Brooklyn, Brooklyn, NY, US", "Stuttgart, DE", None),
         ("Bengaluru, Karnataka, IN", "Philadelphia, PA", None),
     ],
 )
