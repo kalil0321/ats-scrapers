@@ -28,20 +28,34 @@ characters. The full text comes from the same endpoint, one job at a time::
 
 ``afetch`` reads it for every such job when ``include_descriptions`` is set;
 otherwise ``get_description`` reads it on demand.
+
+``get_details`` reads the job page instead, which embeds the same
+``jobDetail`` block in ``phApp.ddo`` and needs no session::
+
+    GET {base_url}/{country}/{lang}/job/{jobId}
 """
 
 from __future__ import annotations
 
 import asyncio
 import html
+import json
 import logging
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
-from urllib.parse import urlparse
+from urllib.parse import quote, unquote, urlparse
 
-from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
+import httpx
+
+from ats_scrapers.exceptions import (
+    CompanyNotFoundError,
+    DetailFetchError,
+    PostingClosedError,
+    ScraperError,
+)
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
 from ats_scrapers.scrapers._engagement import engagement_from_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -67,6 +81,13 @@ logger = logging.getLogger(__name__)
 _CSRF_RE = re.compile(r'"csrfToken"\s*:\s*"([^"]+)"')
 _SITE_PATH_RE = re.compile(r"^/([a-z]{2,6})/([a-z]{2})(?:/|$)")
 _PAGE_BASE_URL_RE = re.compile(r'"baseUrl"\s*:\s*"(https?://[^"]+)"')
+_DDO_RE = re.compile(r"phApp\.ddo\s*=\s*")
+# A job link's site path and posting id: /{country}/{lang}/job/{id}[/{slug}]
+_JOB_PATH_RE = re.compile(r"^(/[a-z]{2,6}/[a-z]{2})/job/([^/?#]+)")
+# Values of a served posting's ``postingStatus`` that say it is closed.
+_CLOSED_POSTING_STATUSES = frozenset({"closed", "expired", "filled"})
+# Fields a detail read leaves as the caller's job has them.
+_IDENTITY_FIELDS = frozenset({"url", "company", "ats_type", "ats_id", "global_id", "uuid"})
 
 # Akamai in front of some sites holds a request whose agent is a bare
 # "Mozilla/5.0" until it times out.
@@ -203,6 +224,69 @@ class PhenomScraper(BaseScraper):
             logger.warning("Phenom (%s) session could not be opened: %s", self.base_url, exc)
             return self._teasers.get(job.ats_id)
 
+    def get_details(self, job: Job) -> Job:
+        """Read ``job``'s page and return a filled copy: title, location,
+        category, dates and the full description. Never mutates ``job``.
+
+        Raises :class:`DetailFetchError` when the answer is not the posting
+        (410 for a removed one) and :class:`PostingClosedError` when the
+        posting's own status says it is closed.
+        """
+        read = self._read_page(job)
+        updates = {
+            name: value
+            for name in type(read).model_fields
+            if name not in _IDENTITY_FIELDS and (value := getattr(read, name)) is not None
+        }
+        if job.raw and read.raw:
+            updates["raw"] = {**job.raw, **read.raw}
+        return job.model_copy(deep=True, update=updates)
+
+    def _read_page(self, job: Job) -> Job:
+        """The posting of ``job``'s page, parsed as a listing row. One GET, no retry."""
+        # A removed posting's page answers 410 with no job in its data
+        # (``phApp.ddo.jobDetail`` with ``hits: 0``). A live posting asked for
+        # under a /{country}/{lang} it is not published in answers the same,
+        # so the path comes from the job's own link. The "job has been filled"
+        # notice is in the markup of every job page, live ones included.
+        path = urlparse(str(job.url)).path
+        match = _JOB_PATH_RE.match(path)
+        job_id = (unquote(match.group(2)) if match else "") or job.ats_id or ""
+        if not job_id:
+            raise DetailFetchError(
+                f"Phenom job has no posting id: {job.url}", status_code=None, url=str(job.url)
+            )
+        site_path = match.group(1) if match else self._site_path()
+        url = f"{self.base_url}{site_path}/job/{quote(job_id, safe='')}"
+        try:
+            response = self._detail_get(url)
+        except httpx.HTTPError as exc:
+            raise transport_error("Phenom", url, exc) from exc
+        if response.status_code != 200:
+            raise response_error("Phenom", url, response)
+        posting = _posting_of(_page_job_detail(response.text), job_id)
+        # The posting's own status says it is closed, with or without its title.
+        status = (posting or {}).get("postingStatus")
+        if isinstance(status, str) and status.strip().lower() in _CLOSED_POSTING_STATUSES:
+            raise PostingClosedError(f"Phenom posting {url} has status {status}")
+        try:
+            read = self._parse_job(posting) if posting is not None and _titled(posting) else None
+        except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
+            raise response_error("Phenom", url, response, reason="a malformed posting") from exc
+        if posting is None or read is None:
+            if _INCAPSULA_MARKER in response.text:
+                reason = "an Imperva Incapsula bot challenge"
+            else:
+                moved = f" at {response.url}" if str(response.url) != url else ""
+                reason = f"a page without the posting{moved}"
+            raise response_error("Phenom", url, response, reason=reason)
+        if read.description is None:
+            read.description = _clean_description(posting.get("descriptionTeaser"))
+        return read
+
+    def _detail_get(self, url: str) -> httpx.Response:
+        return detail_request(self, url, headers=_BASE_HEADERS)
+
     async def _fill_description(
         self,
         fetch: Fetcher,
@@ -260,12 +344,8 @@ class PhenomScraper(BaseScraper):
             "POST", f"{self.base_url}/widgets", json=payload, headers=headers
         )
         body = response.json()
-        detail = body.get("jobDetail") if isinstance(body, dict) else None
-        data = detail.get("data") if isinstance(detail, dict) else None
-        posting = data.get("job") if isinstance(data, dict) else None
-        if not isinstance(posting, dict) or str(posting.get("jobId") or "") != job_id:
-            return None
-        return _clean_description(posting.get("description"))
+        posting = _posting_of(body.get("jobDetail") if isinstance(body, dict) else None, job_id)
+        return _clean_description(posting.get("description")) if posting is not None else None
 
     async def _collect(
         self,
@@ -575,6 +655,34 @@ def _format_location(item: dict[str, Any]) -> str | None:
     if isinstance(direct, str) and direct.strip():
         return direct.strip()
     return None
+
+
+def _page_job_detail(page: str) -> object:
+    """The ``jobDetail`` block a job page embeds in ``phApp.ddo``."""
+    match = _DDO_RE.search(page)
+    if match is None:
+        return None
+    try:
+        ddo, _ = json.JSONDecoder().raw_decode(page, match.end())
+    except ValueError:
+        return None
+    return ddo.get("jobDetail") if isinstance(ddo, dict) else None
+
+
+def _titled(posting: dict[str, Any] | None) -> bool:
+    """Whether a served posting names itself: a posting is live only when
+    its own answer gives its title."""
+    title = (posting or {}).get("title") or (posting or {}).get("jobTitle")
+    return isinstance(title, str) and bool(title.strip())
+
+
+def _posting_of(detail: object, job_id: str) -> dict[str, Any] | None:
+    """The job a ``jobDetail`` block holds, when it is ``job_id``'s."""
+    data = detail.get("data") if isinstance(detail, dict) else None
+    posting = data.get("job") if isinstance(data, dict) else None
+    if not isinstance(posting, dict) or str(posting.get("jobId") or "") != job_id:
+        return None
+    return posting
 
 
 def _clean_description(value: object) -> str | None:
