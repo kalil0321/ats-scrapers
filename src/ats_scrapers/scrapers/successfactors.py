@@ -58,14 +58,9 @@ from ats_scrapers.exceptions import (
     PostingClosedError,
     ScraperError,
 )
-from ats_scrapers.fetch import (
-    RetryExhaustedError,
-    borrowed_transport,
-    certificate_error,
-    proxy_url_from_env,
-)
+from ats_scrapers.fetch import RetryExhaustedError, certificate_error
 from ats_scrapers.models import ATSType, Job
-from ats_scrapers.scrapers._details import response_error, transport_error
+from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
 from ats_scrapers.scrapers._engagement import engagement_from_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -614,10 +609,13 @@ class SuccessFactorsScraper(BaseScraper):
             reason = f"{response.status_code} to {location}" if location else None
             raise response_error("SuccessFactors", url, response, reason=reason)
         detail = job.model_copy(deep=True)
-        if legacy is not None:
-            self._apply_legacy_page(detail, url, response, legacy)
-        else:
-            _apply_site_page(detail, url, response)
+        try:
+            if legacy is not None:
+                self._apply_legacy_page(detail, url, response, legacy)
+            else:
+                _apply_site_page(detail, url, response)
+        except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
+            raise response_error("SuccessFactors", url, response, reason="a malformed page") from exc
         detail.fetched_at = datetime.now(UTC)
         if detail.ats_id != job.ats_id:
             # Validated again so ``global_id`` follows the ``ats_id`` the page filled.
@@ -641,41 +639,19 @@ class SuccessFactorsScraper(BaseScraper):
         it, as the feed is.
         """
         host = urlparse(url).hostname or ""
-        with self._page_client() as client:
-            try:
-                return client.get(url)
-            except httpx.HTTPError as exc:
-                sap_host = self._run_sync(_sap_host_after_certificate_failure(host, exc))
-                if sap_host is None:
-                    raise transport_error("SuccessFactors", url, exc) from exc
-            target = urlunparse(urlparse(url)._replace(netloc=sap_host))
-            try:
-                return client.get(target, headers={"Host": host})
-            except httpx.HTTPError as exc:
-                raise transport_error("SuccessFactors", target, exc) from exc
-
-    def _page_client(self) -> httpx.Client:
-        """A client on the scraper's route that does not follow redirects."""
-        transport = self.transport
-        if transport is not None:
-            if not isinstance(transport, httpx.BaseTransport):
-                raise TypeError(
-                    "get_details sends synchronous requests: the transport must also be "
-                    "an httpx.BaseTransport"
-                )
-            return httpx.Client(
-                timeout=self.timeout,
-                headers=_PAGE_HEADERS,
-                transport=borrowed_transport(transport),
+        try:
+            return detail_request(self, url, headers=_PAGE_HEADERS, follow_redirects=False)
+        except httpx.HTTPError as exc:
+            sap_host = self._run_sync(_sap_host_after_certificate_failure(host, exc))
+            if sap_host is None:
+                raise transport_error("SuccessFactors", url, exc) from exc
+        target = urlunparse(urlparse(url)._replace(netloc=sap_host))
+        try:
+            return detail_request(
+                self, target, headers={**_PAGE_HEADERS, "Host": host}, follow_redirects=False
             )
-        proxy = self.proxy if self.proxy is not None else proxy_url_from_env()
-        return httpx.Client(
-            timeout=self.timeout,
-            headers=_PAGE_HEADERS,
-            proxy=proxy or None,
-            # An explicit "" is a direct route: HTTPS_PROXY and friends must not apply.
-            trust_env=proxy != "",
-        )
+        except httpx.HTTPError as exc:
+            raise transport_error("SuccessFactors", target, exc) from exc
 
     def _apply_legacy_page(
         self,
@@ -704,7 +680,7 @@ class SuccessFactorsScraper(BaseScraper):
         title = re.sub(rf"\s*\({re.escape(requisition_id)}\)$", "", title)
         title = title.split(": ", 1)[-1]
         job.title, title_location = _split_legacy_title_location(title)
-        job.location = job.location or title_location
+        job.location = title_location or _legacy_row_location(page, requisition_id) or job.location
         job.company = self.company_name or job.company
         job.ats_id = job.ats_id or f"{company_id}:{requisition_id}"
         job.requisition_id = requisition_id
@@ -738,10 +714,11 @@ def _apply_site_page(job: Job, url: str, response: httpx.Response) -> None:
                 "SuccessFactors", url, response, reason="an untyped job without a closed notice"
             )
         raise PostingClosedError(f"SuccessFactors posting is closed ({message}): {url}")
-    if title_text := _clean_description(_element_html(page, _TITLE_START_RE)):
-        job.title, title_location = _split_title_location(title_text)
-    else:
-        title_location = None
+    title_text = _clean_description(_element_html(page, _TITLE_START_RE))
+    if not title_text:
+        # A posting is live only when its own page names it.
+        raise response_error("SuccessFactors", url, response, reason="a job without a title")
+    job.title, title_location = _split_title_location(title_text)
     if location := title_location or _meta_content(page, "streetAddress"):
         job.location = location
     if company := _meta_content(page, "hiringOrganization"):
@@ -754,6 +731,16 @@ def _apply_site_page(job: Job, url: str, response: httpx.Response) -> None:
         job.application_deadline = deadline
     if not job.ats_id:
         job.ats_id = urlparse(url).path.rstrip("/").rsplit("/", 1)[-1] or None
+
+
+def _legacy_row_location(page: str, requisition_id: str) -> str | None:
+    """The place in a legacy page's requisition row, the first bold value after
+    the requisition id: ``<b>29113</b> - Posted <b id=...></b> - <b>Peoria, AZ</b>``."""
+    row = re.search(rf"<b>\s*{re.escape(requisition_id)}\s*</b>(.*?)</div>", page, re.DOTALL)
+    if row is None:
+        return None
+    values = (_first_text(html.unescape(v)) for v in re.findall(r"<b>([^<]*)</b>", row[1]))
+    return next((v for v in values if v), None)
 
 
 def _page_text(value: str | None) -> str | None:

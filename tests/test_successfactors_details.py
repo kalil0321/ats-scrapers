@@ -212,6 +212,32 @@ def test_untyped_job_with_a_body_in_place_of_a_notice_is_not_closed(httpx_mock) 
     assert not isinstance(caught.value, PostingClosedError)
 
 
+def test_a_typed_job_without_a_title_is_not_live(httpx_mock) -> None:
+    page = _fixture("site_live.html").replace('itemprop="title"', 'data-was="title"', 1)
+    httpx_mock.add_response(url=LIVE_URL, text=page)
+
+    with pytest.raises(DetailFetchError, match="without a title") as caught:
+        SuccessFactorsScraper(SITE).get_details(_job())
+
+    assert caught.value.status_code == 200
+    assert not isinstance(caught.value, PostingClosedError)
+
+
+def test_an_async_transport_carries_the_request() -> None:
+    seen: list[str] = []
+
+    class AsyncOnly(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            seen.append(str(request.url))
+            return httpx.Response(200, text=_fixture("site_live.html"))
+
+    scraper = SuccessFactorsScraper(SITE)
+    scraper.transport = AsyncOnly()
+
+    assert scraper.get_details(_job()).title == "IAM Engineer (a)"
+    assert seen == [LIVE_URL]
+
+
 def _certificate_failure() -> httpx.ConnectError:
     error = ssl.SSLCertVerificationError(1, "certificate verify failed")
     try:
@@ -259,6 +285,14 @@ def test_live_requisition_is_returned_filled(httpx_mock) -> None:
     )
     assert result.fetched_at is not None
     assert job == before
+
+
+def test_the_requisition_row_gives_a_missing_location(httpx_mock) -> None:
+    httpx_mock.add_response(url=LEGACY_LIVE_URL, text=_fixture("legacy_live.html"))
+
+    result = SuccessFactorsScraper(LEGACY_SLUG).get_details(_legacy_job(location=None))
+
+    assert result.location == "Peoria, AZ (ATA-PE)"
 
 
 def test_an_out_of_range_posting_date_is_left_out(httpx_mock) -> None:
