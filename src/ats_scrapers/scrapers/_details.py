@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+import httpx
 
 from ats_scrapers.exceptions import DetailFetchError
+from ats_scrapers.fetch import borrowed_transport, proxy_url_from_env
+
+if TYPE_CHECKING:
+    from ats_scrapers.scrapers.base import BaseScraper
 
 
 def response_error(
@@ -40,6 +46,57 @@ def json_text(response: Any, key: str) -> str | None:
         return None
     value = body.get(key) if isinstance(body, dict) else None
     return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def detail_request(
+    scraper: BaseScraper,
+    url: str,
+    *,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+    follow_redirects: bool = True,
+) -> httpx.Response:
+    """Send one detail request on ``scraper``'s route: its transport, sync or
+    async, else its proxy, else the proxy the environment names (``""`` is a
+    direct route). Raises ``httpx.HTTPError`` when no answer came."""
+    transport = scraper.transport
+    if transport is not None and not isinstance(transport, httpx.BaseTransport):
+        return scraper._run_sync(
+            _async_request(scraper, transport, method, url, headers, follow_redirects)
+        )
+    if transport is not None:
+        client = httpx.Client(
+            timeout=scraper.timeout,
+            follow_redirects=follow_redirects,
+            transport=borrowed_transport(transport),
+        )
+    else:
+        proxy = scraper.proxy if scraper.proxy is not None else proxy_url_from_env()
+        client = httpx.Client(
+            timeout=scraper.timeout,
+            follow_redirects=follow_redirects,
+            proxy=proxy or None,
+            # An explicit "" is a direct route: HTTPS_PROXY and friends must not apply.
+            trust_env=proxy != "",
+        )
+    with client:
+        return client.request(method, url, headers=headers)
+
+
+async def _async_request(
+    scraper: BaseScraper,
+    transport: httpx.AsyncBaseTransport,
+    method: str,
+    url: str,
+    headers: dict[str, str] | None,
+    follow_redirects: bool,
+) -> httpx.Response:
+    async with httpx.AsyncClient(
+        timeout=scraper.timeout,
+        follow_redirects=follow_redirects,
+        transport=borrowed_transport(transport),
+    ) as client:
+        return await client.request(method, url, headers=headers)
 
 
 def _text(response: Any) -> str | None:
