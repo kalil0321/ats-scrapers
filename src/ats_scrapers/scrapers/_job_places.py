@@ -6,8 +6,7 @@ from collections.abc import Iterable
 
 from ats_scrapers.models import JobLocation, WorkplaceType
 
-# ISO 3166-1 English short names, with common forms. Georgia is left out:
-# as the last part of a place it is far more often the US state.
+# English country names: ISO 3166-1 short names and their common forms.
 COUNTRY_NAMES = {
     "afghanistan": "AF", "albania": "AL", "algeria": "DZ", "american samoa": "AS", "andorra": "AD",
     "angola": "AO", "anguilla": "AI", "antarctica": "AQ", "antigua and barbuda": "AG",
@@ -17,46 +16,43 @@ COUNTRY_NAMES = {
     "bhutan": "BT", "bolivia": "BO", "bolivia, plurinational state of": "BO",
     "bonaire, sint eustatius and saba": "BQ", "bosnia and herzegovina": "BA", "botswana": "BW",
     "bouvet island": "BV", "brazil": "BR", "british indian ocean territory": "IO",
-    "british virgin islands": "VG", "brunei": "BN", "brunei darussalam": "BN", "bulgaria": "BG",
-    "burkina faso": "BF", "burundi": "BI", "cabo verde": "CV", "cambodia": "KH", "cameroon": "CM",
-    "canada": "CA", "cape verde": "CV", "cayman islands": "KY", "central african republic": "CF",
-    "chad": "TD", "chile": "CL", "china": "CN", "christmas island": "CX",
-    "cocos (keeling) islands": "CC", "colombia": "CO", "comoros": "KM", "congo": "CG",
-    "congo, the democratic republic of the": "CD", "cook islands": "CK", "costa rica": "CR",
-    "croatia": "HR", "cuba": "CU", "curaçao": "CW", "cyprus": "CY", "czech republic": "CZ",
-    "czechia": "CZ", "côte d'ivoire": "CI", "democratic republic of the congo": "CD",
-    "denmark": "DK", "djibouti": "DJ", "dominica": "DM", "dominican republic": "DO",
-    "ecuador": "EC", "egypt": "EG", "el salvador": "SV", "equatorial guinea": "GQ",
-    "eritrea": "ER", "estonia": "EE", "eswatini": "SZ", "ethiopia": "ET",
-    "falkland islands (malvinas)": "FK", "faroe islands": "FO", "fiji": "FJ", "finland": "FI",
-    "france": "FR", "french guiana": "GF", "french polynesia": "PF",
-    "french southern territories": "TF", "gabon": "GA", "gambia": "GM", "germany": "DE",
-    "ghana": "GH", "gibraltar": "GI", "greece": "GR", "greenland": "GL", "grenada": "GD",
-    "guadeloupe": "GP", "guam": "GU", "guatemala": "GT", "guernsey": "GG", "guinea": "GN",
-    "guinea-bissau": "GW", "guyana": "GY", "haiti": "HT",
+    "brunei darussalam": "BN", "bulgaria": "BG", "burkina faso": "BF", "burundi": "BI",
+    "cabo verde": "CV", "cambodia": "KH", "cameroon": "CM", "canada": "CA", "cayman islands": "KY",
+    "central african republic": "CF", "chad": "TD", "chile": "CL", "china": "CN",
+    "christmas island": "CX", "cocos (keeling) islands": "CC", "colombia": "CO", "comoros": "KM",
+    "congo": "CG", "congo, the democratic republic of the": "CD", "cook islands": "CK",
+    "costa rica": "CR", "croatia": "HR", "cuba": "CU", "curaçao": "CW", "cyprus": "CY",
+    "czech republic": "CZ", "czechia": "CZ", "côte d'ivoire": "CI", "denmark": "DK",
+    "djibouti": "DJ", "dominica": "DM", "dominican republic": "DO", "ecuador": "EC", "egypt": "EG",
+    "el salvador": "SV", "equatorial guinea": "GQ", "eritrea": "ER", "estonia": "EE",
+    "eswatini": "SZ", "ethiopia": "ET", "falkland islands (malvinas)": "FK", "faroe islands": "FO",
+    "fiji": "FJ", "finland": "FI", "france": "FR", "french guiana": "GF", "french polynesia": "PF",
+    "french southern territories": "TF", "gabon": "GA", "gambia": "GM", "georgia": "GE",
+    "germany": "DE", "ghana": "GH", "gibraltar": "GI", "greece": "GR", "greenland": "GL",
+    "grenada": "GD", "guadeloupe": "GP", "guam": "GU", "guatemala": "GT", "guernsey": "GG",
+    "guinea": "GN", "guinea-bissau": "GW", "guyana": "GY", "haiti": "HT",
     "heard island and mcdonald islands": "HM", "holy see (vatican city state)": "VA",
     "honduras": "HN", "hong kong": "HK", "hungary": "HU", "iceland": "IS", "india": "IN",
     "indonesia": "ID", "iran": "IR", "iran, islamic republic of": "IR", "iraq": "IQ",
-    "ireland": "IE", "isle of man": "IM", "israel": "IL", "italy": "IT", "ivory coast": "CI",
-    "jamaica": "JM", "japan": "JP", "jersey": "JE", "jordan": "JO", "kazakhstan": "KZ",
-    "kenya": "KE", "kiribati": "KI", "korea, democratic people's republic of": "KP",
-    "korea, republic of": "KR", "kuwait": "KW", "kyrgyzstan": "KG",
-    "lao people's democratic republic": "LA", "laos": "LA", "latvia": "LV", "lebanon": "LB",
-    "lesotho": "LS", "liberia": "LR", "libya": "LY", "liechtenstein": "LI", "lithuania": "LT",
-    "luxembourg": "LU", "macao": "MO", "macau": "MO", "madagascar": "MG", "malawi": "MW",
-    "malaysia": "MY", "maldives": "MV", "mali": "ML", "malta": "MT", "marshall islands": "MH",
-    "martinique": "MQ", "mauritania": "MR", "mauritius": "MU", "mayotte": "YT", "mexico": "MX",
-    "micronesia": "FM", "micronesia, federated states of": "FM", "moldova": "MD",
-    "moldova, republic of": "MD", "monaco": "MC", "mongolia": "MN", "montenegro": "ME",
-    "montserrat": "MS", "morocco": "MA", "mozambique": "MZ", "myanmar": "MM", "namibia": "NA",
-    "nauru": "NR", "nepal": "NP", "netherlands": "NL", "new caledonia": "NC", "new zealand": "NZ",
-    "nicaragua": "NI", "niger": "NE", "nigeria": "NG", "niue": "NU", "norfolk island": "NF",
-    "north korea": "KP", "north macedonia": "MK", "northern mariana islands": "MP", "norway": "NO",
-    "oman": "OM", "pakistan": "PK", "palau": "PW", "palestine": "PS", "palestine, state of": "PS",
-    "panama": "PA", "papua new guinea": "PG", "paraguay": "PY", "peru": "PE", "philippines": "PH",
-    "pitcairn": "PN", "poland": "PL", "portugal": "PT", "puerto rico": "PR", "qatar": "QA",
-    "republic of the congo": "CG", "romania": "RO", "russia": "RU", "russian federation": "RU",
-    "rwanda": "RW", "réunion": "RE", "saint barthélemy": "BL",
+    "ireland": "IE", "isle of man": "IM", "israel": "IL", "italy": "IT", "jamaica": "JM",
+    "japan": "JP", "jersey": "JE", "jordan": "JO", "kazakhstan": "KZ", "kenya": "KE",
+    "kiribati": "KI", "korea, democratic people's republic of": "KP", "korea, republic of": "KR",
+    "kuwait": "KW", "kyrgyzstan": "KG", "lao people's democratic republic": "LA", "laos": "LA",
+    "latvia": "LV", "lebanon": "LB", "lesotho": "LS", "liberia": "LR", "libya": "LY",
+    "liechtenstein": "LI", "lithuania": "LT", "luxembourg": "LU", "macao": "MO",
+    "madagascar": "MG", "malawi": "MW", "malaysia": "MY", "maldives": "MV", "mali": "ML",
+    "malta": "MT", "marshall islands": "MH", "martinique": "MQ", "mauritania": "MR",
+    "mauritius": "MU", "mayotte": "YT", "mexico": "MX", "micronesia, federated states of": "FM",
+    "moldova": "MD", "moldova, republic of": "MD", "monaco": "MC", "mongolia": "MN",
+    "montenegro": "ME", "montserrat": "MS", "morocco": "MA", "mozambique": "MZ", "myanmar": "MM",
+    "namibia": "NA", "nauru": "NR", "nepal": "NP", "netherlands": "NL", "new caledonia": "NC",
+    "new zealand": "NZ", "nicaragua": "NI", "niger": "NE", "nigeria": "NG", "niue": "NU",
+    "norfolk island": "NF", "north korea": "KP", "north macedonia": "MK",
+    "northern mariana islands": "MP", "norway": "NO", "oman": "OM", "pakistan": "PK",
+    "palau": "PW", "palestine, state of": "PS", "panama": "PA", "papua new guinea": "PG",
+    "paraguay": "PY", "peru": "PE", "philippines": "PH", "pitcairn": "PN", "poland": "PL",
+    "portugal": "PT", "puerto rico": "PR", "qatar": "QA", "romania": "RO",
+    "russian federation": "RU", "rwanda": "RW", "réunion": "RE", "saint barthélemy": "BL",
     "saint helena, ascension and tristan da cunha": "SH", "saint kitts and nevis": "KN",
     "saint lucia": "LC", "saint martin (french part)": "MF", "saint pierre and miquelon": "PM",
     "saint vincent and the grenadines": "VC", "samoa": "WS", "san marino": "SM",
@@ -70,14 +66,23 @@ COUNTRY_NAMES = {
     "tajikistan": "TJ", "tanzania": "TZ", "tanzania, united republic of": "TZ", "thailand": "TH",
     "timor-leste": "TL", "togo": "TG", "tokelau": "TK", "tonga": "TO", "trinidad and tobago": "TT",
     "tunisia": "TN", "turkey": "TR", "turkmenistan": "TM", "turks and caicos islands": "TC",
-    "tuvalu": "TV", "türkiye": "TR", "u.s. virgin islands": "VI", "uganda": "UG", "ukraine": "UA",
-    "united arab emirates": "AE", "united kingdom": "GB", "united states": "US",
-    "united states minor outlying islands": "UM", "united states of america": "US",
-    "uruguay": "UY", "uzbekistan": "UZ", "vanuatu": "VU", "vatican city": "VA", "venezuela": "VE",
+    "tuvalu": "TV", "türkiye": "TR", "uganda": "UG", "ukraine": "UA", "united arab emirates": "AE",
+    "united kingdom": "GB", "united states": "US", "united states minor outlying islands": "UM",
+    "uruguay": "UY", "uzbekistan": "UZ", "vanuatu": "VU", "venezuela": "VE",
     "venezuela, bolivarian republic of": "VE", "viet nam": "VN", "vietnam": "VN",
-    "virgin islands (u.s.)": "VI", "virgin islands, british": "VG", "virgin islands, u.s.": "VI",
-    "wallis and futuna": "WF", "western sahara": "EH", "yemen": "YE", "zambia": "ZM",
-    "zimbabwe": "ZW", "åland islands": "AX",
+    "virgin islands, british": "VG", "virgin islands, u.s.": "VI", "wallis and futuna": "WF",
+    "western sahara": "EH", "yemen": "YE", "zambia": "ZM", "zimbabwe": "ZW", "åland islands": "AX",
+}
+
+# Other ways employers write a country.
+COUNTRY_ALIASES = {
+    "britain": "GB", "british virgin islands": "VG", "brunei": "BN", "burma": "MM",
+    "cape verde": "CV", "democratic republic of the congo": "CD", "east timor": "TL",
+    "great britain": "GB", "holland": "NL", "ivory coast": "CI", "macau": "MO", "macedonia": "MK",
+    "micronesia": "FM", "palestine": "PS", "republic of the congo": "CG", "russia": "RU",
+    "swaziland": "SZ", "u.s. virgin islands": "VI", "uae": "AE", "uk": "GB",
+    "united states of america": "US", "us": "US", "usa": "US", "vatican city": "VA",
+    "virgin islands (u.s.)": "VI",
 }
 
 # ISO 3166-1 assigned alpha-2 codes. Regional labels such as EU have no
@@ -173,6 +178,46 @@ def _text(value: object) -> str | None:
     return None
 
 
+def country_from_name(value: object) -> str | None:
+    """The country a country field names: an English name, a common alias or
+    an ISO 3166-1 alpha-3 code written in capitals ("DEU")."""
+    if not isinstance(value, str) or not (text := value.strip()):
+        return None
+    key = text.casefold()
+    if len(text) == 3 and text.isupper() and (code := ISO3_TO_ISO2.get(text)):
+        return code
+    return COUNTRY_NAMES.get(key) or COUNTRY_ALIASES.get(key)
+
+
+# A place that ends in "Georgia" is far more often in the US state.
+_STATE_NAMES = frozenset({"georgia"})
+_JOINS = (" and ", " & ")
+
+
+def label_country(label: object) -> str | None:
+    """The country a label for one place ends with ("Budapest, Hungary",
+    "Kinshasa, Congo, the Democratic Republic of the"), or None when the label
+    may name several places or ends in no country."""
+    if not isinstance(label, str) or any(sep in label for sep in (";", "|", "/", " or ")):
+        return None
+    parts = [part.strip() for part in label.split(",")]
+    # The longest ending that names a country: some names hold a comma.
+    for start in range(len(parts)):
+        ending = ", ".join(parts[start:])
+        if ending.casefold() not in _STATE_NAMES and (code := country_from_name(ending)):
+            break
+    else:
+        return None
+    before = parts[:start]
+    if any(join in part.casefold() for part in before for join in _JOINS):
+        return None  # "Paris, France and Madrid, Spain"
+    # "New York, United States, London, United Kingdom" is two places, while a
+    # leading city may share a country's name ("Lebanon, Ohio, United States").
+    if any(country_from_name(part) for part in before[1:] if part.casefold() not in _STATE_NAMES):
+        return None
+    return code
+
+
 def job_location(
     label: object = None, *, city: object = None, region: object = None,
     country: object = None, country_code: object = None, primary: object = None,
@@ -185,10 +230,7 @@ def job_location(
     if code and code.isascii() and code.upper() in _ALPHA2:
         iso = code.upper()
     elif nation:
-        if nation.casefold() in {"usa", "united states of america"}:
-            iso = "US"
-        else:
-            iso = COUNTRY_NAMES.get(nation.casefold())
+        iso = country_from_name(nation)
     name = _text(label)
     if name and name.casefold() in _MODE_LABELS:
         name = None

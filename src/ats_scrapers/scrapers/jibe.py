@@ -51,7 +51,7 @@ from urllib.parse import quote, urlparse
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType, Job
-from ats_scrapers.scrapers._job_places import COUNTRY_NAMES, ISO3_TO_ISO2
+from ats_scrapers.scrapers._job_places import country_from_name
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -417,10 +417,7 @@ def _country_iso(data: dict[str, Any]) -> str | None:
     # ``country_code`` comes from Jibe's geocoder, which misplaces some sites
     # (Kwajalein in Hong Kong, Daniel Island in Puerto Rico). The country the
     # employer wrote wins when it can be read.
-    country = _text(data.get("country"))
-    if country and (
-        named := ISO3_TO_ISO2.get(country.upper()) or COUNTRY_NAMES.get(country.casefold())
-    ):
+    if named := country_from_name(data.get("country")):
         return named
     code = _text(data.get("country_code"))
     return code.upper() if code and len(code) == 2 and code.isalpha() else None

@@ -557,6 +557,14 @@ def test_non_country_codes_do_not_turn_into_location_countries(country) -> None:
          ("New York, United States, London, United Kingdom", "New York", "US")),
         ("Seoul, Korea, Republic of", {"addressLocality": "Shanghai", "addressCountry": "China"},
          ("Seoul, Korea, Republic of", None, "KR")),
+        ("Kinshasa, Congo, the Democratic Republic of the", {"addressCountry": "Congo"},
+         ("Kinshasa, Congo, the Democratic Republic of the", None, "CD")),
+        ("London, UK", {"addressCountry": "United States"}, ("London, UK", None, "GB")),
+        ("Paris, France and Madrid, Spain", {"addressLocality": "Paris", "addressCountry": "France"},
+         ("Paris, France and Madrid, Spain", "Paris", "FR")),
+        ("Hong Kong, China", {"addressCountry": "China"}, ("Hong Kong, China", None, "CN")),
+        # No country in the address: the label's fills it, and its city stays.
+        ("Budapest, Hungary", {"addressLocality": "Budapest"}, ("Budapest, Hungary", "Budapest", "HU")),
     ],
 )
 def test_country_a_location_is_named_for_wins_over_its_address(label, postal, expected) -> None:

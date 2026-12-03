@@ -123,6 +123,22 @@ def test_maps_a_posting(httpx_mock) -> None:
              "country_code": "US", "full_location": "Houston, Texas"},
             "US",
         ),
+        (
+            {"city": "London", "state": None, "country": "UK",
+             "country_code": "US", "full_location": "London, UK"},
+            "GB",
+        ),
+        (
+            {"city": "Dubai", "state": None, "country": "UAE",
+             "country_code": "SA", "full_location": "Dubai, UAE"},
+            "AE",
+        ),
+        # A structured country field, not a place label: Georgia is the country.
+        (
+            {"city": "Tbilisi", "state": None, "country": "Georgia",
+             "country_code": "US", "full_location": "Tbilisi, Georgia"},
+            "GE",
+        ),
     ],
 )
 def test_country_the_employer_wrote_wins_over_the_geocoded_code(

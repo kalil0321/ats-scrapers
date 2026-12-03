@@ -1,0 +1,64 @@
+"""Tests for the country names shared by place-reading scrapers."""
+
+from __future__ import annotations
+
+import pytest
+
+from ats_scrapers.scrapers._job_places import country_from_name, job_location, label_country
+
+
+@pytest.mark.parametrize(
+    ("label", "country"),
+    [
+        ("Budapest, Hungary", "HU"),
+        ("Seoul, Korea, Republic of", "KR"),
+        ("Kinshasa, Congo, the Democratic Republic of the", "CD"),
+        ("Kralendijk, Bonaire, Sint Eustatius and Saba", "BQ"),
+        ("Port of Spain, Trinidad and Tobago", "TT"),
+        ("London, UK", "GB"),
+        ("Toronto, CAN", "CA"),
+        ("Hong Kong", "HK"),
+        # A leading city or region may share a country's name.
+        ("Hong Kong, China", "CN"),
+        ("Lebanon, Ohio, United States", "US"),
+        ("Peru, Indiana, United States", "US"),
+        # Several places, or none that names a country.
+        ("New York, United States, London, United Kingdom", None),
+        ("Paris, France and Madrid, Spain", None),
+        ("Paris, France & Madrid, Spain", None),
+        ("Paris, France; Madrid, Spain", None),
+        ("NYC, US or London, UK", None),
+        ("Atlanta, Georgia", None),
+        ("Remote", None),
+    ],
+)
+def test_label_country(label: str, country: str | None) -> None:
+    assert label_country(label) == country
+
+
+@pytest.mark.parametrize(
+    ("value", "country"),
+    [
+        ("Georgia", "GE"),
+        ("United Kingdom", "GB"),
+        ("Great Britain", "GB"),
+        ("UK", "GB"),
+        ("USA", "US"),
+        ("UAE", "AE"),
+        ("Holland", "NL"),
+        ("Burma", "MM"),
+        ("Swaziland", "SZ"),
+        ("East Timor", "TL"),
+        ("Macedonia", "MK"),
+        ("DEU", "DE"),
+        ("Can", None),
+        ("European Union", None),
+    ],
+)
+def test_country_from_name(value: str, country: str | None) -> None:
+    assert country_from_name(value) == country
+
+
+def test_a_structured_country_field_reads_aliases() -> None:
+    place = job_location("London office", city="London", country="UK")
+    assert place is not None and place.country_iso == "GB"

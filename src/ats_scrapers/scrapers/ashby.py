@@ -37,9 +37,9 @@ from urllib.parse import quote
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType, CompensationComponent, Job, normalize_compensation_period
 from ats_scrapers.scrapers._job_places import (
-    COUNTRY_NAMES,
     distinct_places,
     job_location,
+    label_country,
     workplace_type,
 )
 from ats_scrapers.scrapers._posting_fields import finite_number
@@ -287,31 +287,17 @@ def _ashby_place(item: dict[str, Any], *, primary: bool) -> JobLocation | None:
     if not isinstance(postal, dict):
         postal = {}
     label = item.get("location")
-    place = job_location(label, city=postal.get("addressLocality"),
-                         region=postal.get("addressRegion"), country=postal.get("addressCountry"),
-                         primary=primary)
-    named = _named_country(label)
-    if place is None or named is None or place.country_iso in (None, named):
+    city, region = postal.get("addressLocality"), postal.get("addressRegion")
+    place = job_location(label, city=city, region=region,
+                         country=postal.get("addressCountry"), primary=primary)
+    named = label_country(label)
+    if place is None or named is None or place.country_iso == named:
         return place
+    if place.country_iso is None:
+        return job_location(label, city=city, region=region, country_code=named, primary=primary)
     # An address in another country than the location's name is another
     # place: "Argentina" over an address in Colombia is in Argentina.
     return job_location(label, country_code=named, primary=primary)
-
-
-def _named_country(label: object) -> str | None:
-    """The country a label for one place ends with: "Budapest, Hungary"."""
-    if not isinstance(label, str) or any(sep in label for sep in (";", "|", "/", " or ")):
-        return None
-    parts = [part.strip().casefold() for part in label.split(",")]
-    # The longest ending that is a name: some hold a comma ("Korea, Republic of").
-    named = next(
-        (COUNTRY_NAMES[name] for start in range(len(parts))
-         if (name := ", ".join(parts[start:])) in COUNTRY_NAMES),
-        None,
-    )
-    # "New York, United States, London, United Kingdom" is two places.
-    others = {COUNTRY_NAMES[part] for part in parts if part in COUNTRY_NAMES}
-    return named if named and others <= {named} else None
 
 
 def _app_data(page: str, url: str) -> dict[str, Any]:

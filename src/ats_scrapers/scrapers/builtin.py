@@ -46,10 +46,10 @@ from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.fetch import borrowed_transport, proxy_url_from_env
 from ats_scrapers.models import ATSType, Job, normalize_compensation_period
 from ats_scrapers.scrapers._job_places import (
-    COUNTRY_NAMES,
-    ISO3_TO_ISO2,
+    country_from_name,
     distinct_places,
     job_location,
+    label_country,
 )
 from ats_scrapers.scrapers._posting_detail import job_posting
 from ats_scrapers.scrapers._posting_fields import finite_number
@@ -677,19 +677,9 @@ def _attendance(label: str) -> tuple[WorkplaceType | None, bool | None]:
     return workplace, remote
 
 
-def _country_iso(name: object) -> str | None:
-    """A country written as Built In writes it: ``USA``, ``DEU``, ``UK`` or ``Germany``."""
-    if not isinstance(name, str):
-        return None
-    code = name.strip().upper()
-    if code == "UK":
-        return "GB"
-    return ISO3_TO_ISO2.get(code) or COUNTRY_NAMES.get(name.strip().casefold())
-
-
 def _card_place(label: str) -> JobLocation | None:
     """A card place: ``Boise, ID, USA``, ``Zürich, CHE`` or ``Germany``."""
-    return job_location(label, country_code=_country_iso(label.rsplit(",", 1)[-1]))
+    return job_location(label, country_code=label_country(label))
 
 
 def _set_places(job: Job, places: list[JobLocation | None]) -> None:
@@ -745,7 +735,7 @@ def _posting_place(place: dict[str, Any]) -> JobLocation | None:
         city=address.get("addressLocality"),
         region=address.get("addressRegion"),
         country=country,
-        country_code=_country_iso(country),
+        country_code=country_from_name(country),
     )
 
 
