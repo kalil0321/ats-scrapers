@@ -25,7 +25,7 @@ from pydantic import HttpUrl
 
 from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType, EmploymentType, Job, SalaryPeriod
-from ats_scrapers.scrapers._job_places import _ALPHA2
+from ats_scrapers.scrapers._job_places import _ALPHA2, COUNTRY_NAMES
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -87,6 +87,21 @@ _US_STATES = frozenset({
     "MT", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA",
     "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY",
 })
+_CA_PROVINCES = frozenset({
+    "AB", "BC", "MB", "NB", "NL", "NS", "NT", "NU", "ON", "PE", "QC", "SK", "YT",
+})
+# Large cities in countries whose code is also a US state or Canadian
+# province code, so "Berlin, DE" is not read as Delaware.
+_KNOWN_CITIES = {
+    "berlin": "DE", "munich": "DE", "hamburg": "DE", "frankfurt": "DE",
+    "mumbai": "IN", "bangalore": "IN", "bengaluru": "IN", "delhi": "IN", "new delhi": "IN",
+    "hyderabad": "IN", "chennai": "IN", "pune": "IN", "noida": "IN", "gurugram": "IN",
+    "gurgaon": "IN", "kolkata": "IN", "buenos aires": "AR", "bogota": "CO", "bogotá": "CO",
+    "medellin": "CO", "medellín": "CO", "tel aviv": "IL", "jerusalem": "IL", "jakarta": "ID",
+    "casablanca": "MA", "rabat": "MA", "amsterdam": "NL", "rotterdam": "NL", "lima": "PE",
+    "bratislava": "SK", "panama city": "PA", "tunis": "TN", "valletta": "MT", "baku": "AZ",
+    "tirana": "AL", "la": "US", "los angeles": "US",
+}
 
 _REGION_BY_COUNTRY = {
     "CA": "North America",
@@ -250,6 +265,7 @@ class ADPWorkforceNowScraper(BaseScraper):
                 offset += len(items)
                 if offset >= total:
                     break
+            _settle_countries(jobs)
 
             if self.include_descriptions and jobs:
                 semaphore = asyncio.Semaphore(DETAIL_CONCURRENCY)
@@ -427,18 +443,69 @@ def _country_iso(item: dict[str, Any], locations: list[str]) -> str | None:
             country = _nested_string(address, "countryCode", "codeValue")
             if country and len(country) == 2:
                 return country.upper()
+    return _places_country(locations, frozenset())
+
+
+def _settle_countries(jobs: list[Job]) -> None:
+    """Give a country to jobs whose places could not tell it alone, from the
+    countries the board's other places settle."""
+    board = frozenset(job.country_iso for job in jobs if job.country_iso)
+    for job in jobs:
+        if job.country_iso is not None or not job.location:
+            continue
+        places = (job.raw or {}).get("all_locations") or [job.location]
+        if isinstance(places, list) and (country := _places_country(places, board)):
+            job.country_iso = country
+            job.region = _REGION_BY_COUNTRY.get(country)
+
+
+def _places_country(locations: list[str], board: frozenset[str]) -> str | None:
     for location in locations:
-        parts = [part.strip() for part in location.split(",")]
-        tail = parts[-1].upper()
-        if tail not in _ALPHA2:
-            continue
-        # ADP writes the country last ("Calgary, AB, CA", "ON, CA", "IN"), but
-        # a place the employer named itself can end in a state instead:
-        # "Philadelphia, PA" is not in Panama.
-        if len(parts) == 2 and tail in _US_STATES and len(parts[0]) != 2:
-            continue
-        return tail
+        if country := _place_country(location, board):
+            return country
     return None
+
+
+def _place_country(location: str, board: frozenset[str]) -> str | None:
+    """The country of one place name, or None when it cannot be told.
+
+    ADP writes a country last ("Calgary, AB, CA", "VA, US", "IN"). A place
+    the employer named itself ("Philadelphia, PA", "Toronto, ON") ends in a
+    state or province instead, and some of those codes are countries too.
+    ``board`` holds the countries the board's other places settle.
+    """
+    parts = [part.strip() for part in location.split(",")]
+    head, tail = parts[0], parts[-1].upper()
+    if len(parts) != 2:
+        return tail if tail in _ALPHA2 else None
+    if head.upper() in _CA_PROVINCES and tail == "CA":
+        return "CA"
+    if head.upper() in _US_STATES and tail == "US":
+        return "US"
+    candidates = {
+        country
+        for country, codes in (("US", _US_STATES), ("CA", _CA_PROVINCES))
+        if tail in codes
+    }
+    if tail in _ALPHA2:
+        candidates.add(tail)
+    if len(candidates) <= 1:
+        return next(iter(candidates), None)
+    # "Berlin, DE", "Remote India, IN" or "LA, CA": the city or the head's own
+    # words settle it.
+    city = _KNOWN_CITIES.get(head.casefold())
+    if city in candidates:
+        return city
+    words = head.casefold()
+    named = {
+        code for name, code in COUNTRY_NAMES.items()
+        if re.search(rf"\b{re.escape(name)}\b", words)
+    }
+    if len(named & candidates) == 1:
+        return next(iter(named & candidates))
+    # "Philadelphia, PA" on a board whose other places are all in the US.
+    on_board = candidates & board
+    return next(iter(on_board)) if len(on_board) == 1 else None
 
 
 def _salary_range(

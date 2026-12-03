@@ -401,18 +401,30 @@ def _named_place(name: str) -> dict[str, object]:
 @pytest.mark.parametrize(
     ("place", "country"),
     [
-        ("Philadelphia, PA", None),
-        ("Glendale, CA", None),
-        ("Nashville, TN", None),
-        ("Toronto, ON", None),
+        # Recorded place names from ADP boards, read with no other job.
         ("Brooklyn, Brooklyn, NY, US", "US"),
         ("Calgary, AB, CA", "CA"),
         ("ON, CA", "CA"),
-        ("London, GB", "GB"),
+        ("VA, US", "US"),
         ("IN", "IN"),
+        ("London, GB", "GB"),
+        ("Houston, TX", "US"),
+        ("Toronto, ON", "CA"),
+        ("Remote India, IN", "IN"),
+        ("Remote - Germany, DE", "DE"),
+        ("Indianapolis, IN", None),
+        ("Philadelphia, PA", None),
+        ("Glendale, CA", None),
+        # Countries whose code is also a state or province code.
+        ("Berlin, DE", "DE"),
+        ("Mumbai, IN", "IN"),
+        ("Buenos Aires, AR", "AR"),
+        ("Amsterdam, NL", "NL"),
+        ("Berlin, PA", None),
+        ("LA, CA", "US"),
     ],
 )
-def test_country_is_the_last_code_only_where_adp_writes_one(
+def test_country_is_read_only_where_the_place_tells_it(
     httpx_mock, place: str, country: str | None,
 ) -> None:
     item = _item()
@@ -425,21 +437,54 @@ def test_country_is_the_last_code_only_where_adp_writes_one(
     assert job.country_iso == country
 
 
-def test_zero_bound_is_no_bound(httpx_mock) -> None:
+@pytest.mark.parametrize(
+    ("board_place", "place", "country"),
+    [
+        ("Brooklyn, Brooklyn, NY, US", "Philadelphia, PA", "US"),
+        ("Brooklyn, Brooklyn, NY, US", "Glendale, CA", "US"),
+        ("Brooklyn, Brooklyn, NY, US", "Indianapolis, IN", "US"),
+        ("Calgary, AB, CA", "Remote, CA", "CA"),
+        ("St. Johns, NL, CA", "Goose Bay, NL", "CA"),
+        ("Bengaluru, Karnataka, IN", "Remote, IN", "IN"),
+        ("Bengaluru, Karnataka, IN", "Philadelphia, PA", None),
+    ],
+)
+def test_board_settles_a_code_that_is_a_state_and_a_country(
+    httpx_mock, board_place: str, place: str, country: str | None,
+) -> None:
+    settled, open_place = _item(item_id="1"), _item(item_id="2")
+    settled["requisitionLocations"] = [_named_place(board_place)]
+    open_place["requisitionLocations"] = [_named_place(place)]
+    httpx_mock.add_response(url=LISTING_RE, json=_page([settled, open_place]))
+
+    _, job = ADPWorkforceNowScraper(CAREERS_URL, include_descriptions=False).fetch()
+
+    assert job.country_iso == country
+    assert job.region == ({"US": "North America", "CA": "North America", "IN": "Asia"}.get(country or ""))
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "summary", "expected"),
+    [
+        (0, 18.5, "Up to 18.50 (USD) Hourly", (None, 18.5)),
+        (10.5, 0, "10.50 (USD) Hourly", (10.5, None)),
+    ],
+)
+def test_zero_bound_is_no_bound(httpx_mock, low, high, summary, expected) -> None:
     item = _item()
     item["payGradeRange"] = {
-        "minimumRate": {"amountValue": 0, "currencyCode": "USD"},
-        "maximumRate": {"amountValue": 18.5, "currencyCode": "USD"},
+        "minimumRate": {"amountValue": low, "currencyCode": "USD"},
+        "maximumRate": {"amountValue": high, "currencyCode": "USD"},
     }
-    item["customFieldGroup"]["stringFields"][2]["stringValue"] = "Up to 18.50 (USD) Hourly"
+    item["customFieldGroup"]["stringFields"][2]["stringValue"] = summary
     httpx_mock.add_response(url=LISTING_RE, json=_page([item]))
 
     [job] = ADPWorkforceNowScraper(CAREERS_URL, include_descriptions=False).fetch()
 
-    assert (job.salary_min, job.salary_max) == (None, 18.5)
+    assert (job.salary_min, job.salary_max) == expected
     assert job.salary_currency == "USD"
     assert job.salary_period == "HOUR"
-    assert job.salary_summary == "Up to 18.50 (USD) Hourly"
+    assert job.salary_summary == summary
 
 
 def test_zero_range_is_no_salary(httpx_mock) -> None:
