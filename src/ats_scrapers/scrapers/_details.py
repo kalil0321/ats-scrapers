@@ -61,7 +61,7 @@ def with_known(read: Job, job: Job) -> Job:
     caller's ``uuid`` or a date only the listing gives."""
     stale: set[str] = set()
     if read.location is not None and read.location != job.location:
-        stale |= _PLACE_FIELDS
+        stale |= _PLACE_FIELDS | _ATTENDANCE_FIELDS
     if read.workplace_type is not None or read.is_remote is not None:
         stale |= _ATTENDANCE_FIELDS
     missing = {
