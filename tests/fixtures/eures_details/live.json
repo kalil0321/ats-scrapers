@@ -1,0 +1,54 @@
+{
+ "id": "MTAwMDEtMTAwNDA5NjkzMi1TIDE",
+ "reference": "10001-1004096932-S",
+ "documentId": "10001-1004096932-S",
+ "connectionPointId": 1,
+ "source": "DE001",
+ "creationDate": 1796165870876,
+ "lastModificationDate": null,
+ "preferredLanguage": "de",
+ "jvProfiles": {
+  "de": {
+   "languageVersion": "de",
+   "title": "KAUFMÄNNISCHER MITARBEITER – EINKAUF (M/W/D) (Industriekaufmann/-frau)",
+   "numberOfPosts": 1,
+   "euresFlag": false,
+   "positionOfferingCode": "directhire",
+   "positionScheduleCodes": [
+    "fulltime",
+    "parttime"
+   ],
+   "employmentPeriod": {
+    "startDate": 1796083200000,
+    "startDateText": null,
+    "endDate": null,
+    "endDateText": null,
+    "periodDescription": "Das Stellenangebot ist unbefristet"
+   },
+   "description": "Arbeitgeber:Die Saveway GmbH &amp; Co. KG ist ein international agierendes und expandierendes Unternehmen mit Niederlassungen in Japan, den USA und Südafrika. Der deutsche Hauptsitz befindet sich in Ilmenau/Thüringen. Seit 1992 entwickeln, produzieren und vertreiben wir individuell angepasste Messtechnik für Schmelz-, Warmhalte- und Behandlungsanlagen. Weltweit schätzen Kunden aus der Gießerei-, Stahl-, Hütten- und Glasindustrie unsere Produkte, die durch unseren qualifizierten After-Sales-Service abgerundet werden. Aktuell suchen wir Sie zur Verstärkung unseres Teams.Stellenbeschreibung:Ihre Aufgaben:- operativer Einkauf: Beschaffung technischer Güter (Waren, Rohstoffe) und Dienstleistungen, Verhandlung&nbsp;&nbsp;des optimalen Marktpreises, der Konditionen und Verträge- Lieferantenmanagement: Identifikation, Qualifizierung und Entwicklung neuer Partner für Rohstoffe, Verpackungsmaterialien und Lohnfertigung – national wie international, Überprüfung der Lieferketten und Überwachung des Lieferverlaufs, Prüfung von Einkaufs- und Lieferbedingungen- Kosten- und Prozessoptimierung: Effiziente Bedarfsermittlung, Angebotsvergleiche, Bestellabwicklung und Terminüberwachung sowie Maßnahmen zur Kostensenkung durch Volumenbündelung und Prozessverbesserung- Reklamationsmanagement: Abwicklung von Reklamationen und Retouren- Zusammenarbeit &amp; Reporting: Enge Abstimmung mit Vertrieb, Entwicklung &amp; Produktion sowie Monitoring einkaufsrelevanter Kennzahlen zur Optimierung der Beschaffungsstrategie- Dokumentations-, Artikel- und Stammdatenpflege- Zollabwicklungen (Organisation des Transportes und Erledigung von Zollformalitäten), Prüfung und Pflege der Zollanforderungen- Durchführung von Nachkalkulationen- Vertretung für die Auftragsabwicklung (von Angebotserstellung bis Auftragseingang + Fakturierung für das In- und AuslandIhr Profil:- eine erfolgreich abgeschlossene kaufmännische Ausbildung (z.B. Industriekauffrau/-mann, Kaufmann/-frau Groß- und Einzelhandel) oder eine vergleichbare Qualifikation- sichere Softwarekenntnisse in MS Office (Word, Excel, Outlook)- Verhandlungsgeschick und Freude an der Kommunikation mit Kunden &amp; Lieferanten- Technisches Verständnis und analytische Fähigkeiten- idealerweise Erfahrungen im Bereich Zoll, Außenwirtschaft, Exportkontrolle und USt- Kenntnisse im Umgang mit der Software Sage und AEB-Kenntnisse sind von Vorteil- Selbstständige, strukturierte Arbeitsweise in Kombination mit einer ausgeprägten „Hands-on“-Mentalität- Teamplayer-Mentalität- Zuverlässigkeit und Gewissenhaftigkeit- Kunden -und firmenorientierte Arbeitsweise- Verhandlungssichere Deutsch- und gute EnglischkenntnisseWas wir bieten:- Interessante, abwechslungsreiche und vielseitige Tätigkeitsfelder- zukunftsträchtige/langfristige Perspektive in einem stetig wachsenden, familiengeführten Unternehmen- Intensive individuelle Einarbeitungsphase- flache Hierarchien, schnelle und kurze Entscheidungswege- leistungsorientierte Entlohnung mit Erfolgsbeteiligung- Handlungs- und Gestaltungsspielraum- Gemeinsame Team- und Firmenevents- Unbefristeter Arbeitsvertrag- Urlaubs- und Weihnachtsgeld- interne und externe Weiterbildungs-Möglichkeiten- betriebliche Altersvorsorge- flexible Arbeitszeiten- betriebliches Gesundheitsmanagement (Dienstradleasing BusinessBike, Gesundheitstage, Obstkorb uvm.)- Beteiligung an KITA-Gebühren- Saveway Ideenprozess (betriebliches Vorschlagswesen) - Möglichkeit, eigene Ideen einzubringen Mitgestaltung der Prozesse, Ziele und Vorgehensweisen- Firmenfuhrpark- Kostenfreie Parkplätze- kostenlose Heißgetränkeversorgung",
+   "locations": [
+    {
+     "countryCode": "de",
+     "region": "deg0t",
+     "cityName": "Ilmenau, Thüringen",
+     "postalCode": "98693",
+     "addressLines": [],
+     "buildingAddress": null
+    }
+   ],
+   "employer": {
+    "name": "Saveway GmbH & Co. KG",
+    "legalID": null,
+    "organisationSizeCode": "medium-sizedenterprise",
+    "organisationOwnershipTypeCode": null,
+    "website": "http://www.saveway-germany.de/",
+    "sectorCodes": [
+     "c26.5.1"
+    ],
+    "description": ""
+   }
+  }
+ },
+ "translationType": "FIRST_LANGUAGE",
+ "translation": null
+}
