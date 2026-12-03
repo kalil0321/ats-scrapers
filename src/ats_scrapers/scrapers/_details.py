@@ -50,13 +50,21 @@ def json_text(response: Any, key: str) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
+# Fields that describe the place in ``location``: kept from the caller only
+# while the posting stays where it was.
+_PLACE_FIELDS = frozenset({"country_iso", "region", "lat", "lon", "locations"})
+
+
 def with_known(read: Job, job: Job) -> Job:
     """``read`` with the fields it left empty taken from ``job``, such as the
     caller's ``uuid`` or a date only the listing gives."""
+    moved = read.location is not None and read.location != job.location
     missing = {
         name: copy.deepcopy(value)
         for name in type(job).model_fields
-        if getattr(read, name) is None and (value := getattr(job, name)) is not None
+        if getattr(read, name) is None
+        and (value := getattr(job, name)) is not None
+        and not (moved and name in _PLACE_FIELDS)
     }
     return read.model_copy(update=missing) if missing else read
 

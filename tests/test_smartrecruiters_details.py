@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -17,6 +18,7 @@ import pytest
 from ats_scrapers.exceptions import DetailFetchError, PostingClosedError
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers import SmartRecruitersScraper
+from ats_scrapers.scrapers._details import with_known
 
 FIXTURES = Path(__file__).parent / "fixtures" / "smartrecruiters_details"
 API = "https://api.smartrecruiters.com/v1/companies/smartrecruiters/postings"
@@ -171,3 +173,24 @@ def test_get_description_returns_none_on_failure(httpx_mock) -> None:
     )
 
     assert SmartRecruitersScraper("smartrecruiters").get_description(_job()) is None
+
+
+def test_a_moved_posting_does_not_keep_the_old_places_fields() -> None:
+    def job(location: str, **fields: Any) -> Job:
+        return Job(
+            url="https://jobs.smartrecruiters.com/Acme/1",
+            title="Engineer",
+            company="Acme",
+            ats_type=ATSType.SMARTRECRUITERS,
+            ats_id="1",
+            location=location,
+            **fields,
+        )
+
+    known = job("Paris, France", country_iso="FR", lat=48.85, lon=2.35, uuid="0190b3a0-1c2d-7e3f-8a4b-5c6d7e8f9a0b")
+
+    moved = with_known(job("Berlin, Germany"), known)
+    stayed = with_known(job("Paris, France"), known)
+
+    assert (moved.country_iso, moved.lat, moved.uuid) == (None, None, known.uuid)
+    assert (stayed.country_iso, stayed.lat) == ("FR", 48.85)
