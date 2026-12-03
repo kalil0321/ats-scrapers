@@ -194,8 +194,10 @@ class OracleScraper(BaseScraper):
             raise response_error("Oracle", url, response, reason="a record that does not name it")
         try:
             read = self._parse_job(_as_listing(detail), base, site)
-            # The employer's boilerplate fills in only when no posting text is known.
-            read.description = read.description or job.description
+            # A known text wins over the record's summary; the record's own
+            # sections still replace it, and the employer's boilerplate fills
+            # in only when no posting text is known.
+            read.description = job.description or read.description
             _apply_detail(read, detail)
         except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
             raise response_error("Oracle", url, response, reason="a malformed record") from exc

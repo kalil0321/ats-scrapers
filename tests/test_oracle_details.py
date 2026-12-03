@@ -187,6 +187,31 @@ def test_a_known_description_is_kept_over_the_employers_boilerplate(httpx_mock) 
     assert result.description == "Build trading systems."
 
 
+def test_a_known_full_text_wins_over_the_records_summary(httpx_mock) -> None:
+    payload = _live()
+    for key in ("ExternalDescriptionStr", "ExternalQualificationsStr", "ExternalResponsibilitiesStr"):
+        payload["items"][0][key] = None
+    payload["items"][0]["ShortDescriptionStr"] = "Join our team."
+    httpx_mock.add_response(url=DETAIL.format(id=LIVE_ID), json=payload)
+    full = "Build trading systems for the asset management desk, in Java and Kotlin."
+
+    result = OracleScraper(SLUG).get_details(_job(description=full))
+
+    assert result.description == full
+
+
+def test_the_records_own_sections_replace_a_known_text(httpx_mock) -> None:
+    payload = _live()
+    payload["items"][0]["ShortDescriptionStr"] = "Join our team."
+    httpx_mock.add_response(url=DETAIL.format(id=LIVE_ID), json=payload)
+
+    result = OracleScraper(SLUG).get_details(_job(description="An older text."))
+
+    assert result.description is not None
+    assert "Responsible for managing and developing core" in result.description
+    assert "An older text." not in result.description
+
+
 def test_an_empty_location_keeps_the_known_one(httpx_mock) -> None:
     payload = _live()
     payload["items"][0]["PrimaryLocation"] = ""
