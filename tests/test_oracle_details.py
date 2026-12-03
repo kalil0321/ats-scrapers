@@ -205,6 +205,33 @@ def test_an_upper_case_host_in_the_id_is_the_same_tenant(httpx_mock) -> None:
     assert result.title
 
 
+@pytest.mark.parametrize(("key", "value"), [("Id", "210000001"), ("Id", None), ("Title", " ")])
+def test_a_record_that_does_not_name_the_requisition_is_not_live(httpx_mock, key, value) -> None:
+    payload = _live()
+    payload["items"][0][key] = value
+    httpx_mock.add_response(url=DETAIL.format(id=LIVE_ID), json=payload)
+
+    with pytest.raises(DetailFetchError, match="does not name it") as caught:
+        OracleScraper(SLUG).get_details(_job())
+
+    assert caught.value.status_code == 200
+    assert caught.value.body is not None
+
+
+def test_a_record_the_parser_cannot_read_is_a_failure(httpx_mock, monkeypatch) -> None:
+    httpx_mock.add_response(url=DETAIL.format(id=LIVE_ID), json=_live())
+
+    def broken(self: OracleScraper, item: object, base: str, site: str) -> None:
+        raise TypeError("unsupported operand")
+
+    monkeypatch.setattr(OracleScraper, "_parse_job", broken)
+
+    with pytest.raises(DetailFetchError, match="malformed") as caught:
+        OracleScraper(SLUG).get_details(_job())
+
+    assert caught.value.status_code == 200
+
+
 def test_get_description_still_reads_the_shared_detail(httpx_mock) -> None:
     httpx_mock.add_response(url=DETAIL.format(id=LIVE_ID), json=_live())
     httpx_mock.add_response(url=DETAIL.format(id=CLOSED_ID), text=_fixture("closed.json"))

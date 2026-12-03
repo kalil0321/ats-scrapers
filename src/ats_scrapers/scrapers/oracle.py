@@ -178,19 +178,27 @@ class OracleScraper(BaseScraper):
                 "Oracle job has no requisition id", status_code=None, url=str(job.url)
             )
         url = _detail_request_url(base, source_id)
-        detail = _detail_answer(url, self._request_detail(url))
+        response = self._request_detail(url)
+        detail = _detail_answer(url, response)
         if detail is None:
             # A requisition no longer posted answers 200 with an empty
             # ``items`` list, not 404. The ById finder ignores the site
             # number and the language, so a live posting of the tenant always
             # comes back.
             raise PostingClosedError(f"Oracle no longer posts requisition {source_id}: {url}")
-        read = self._parse_job(
-            {**_as_listing(detail), "Title": detail.get("Title") or job.title}, base, site
-        )
-        # The employer's boilerplate fills in only when no posting text is known.
-        read.description = read.description or job.description
-        _apply_detail(read, detail)
+        title = detail.get("Title")
+        if str(detail.get("Id") or "") != source_id or not (
+            isinstance(title, str) and title.strip()
+        ):
+            # A requisition is live only when its own record names it: its id and title.
+            raise response_error("Oracle", url, response, reason="a record that does not name it")
+        try:
+            read = self._parse_job(_as_listing(detail), base, site)
+            # The employer's boilerplate fills in only when no posting text is known.
+            read.description = read.description or job.description
+            _apply_detail(read, detail)
+        except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
+            raise response_error("Oracle", url, response, reason="a malformed record") from exc
         filled = job.model_copy(deep=True)
         for name in type(job).model_fields:
             value = getattr(read, name)
