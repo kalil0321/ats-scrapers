@@ -188,6 +188,8 @@ class OracleScraper(BaseScraper):
         read = self._parse_job(
             {**_as_listing(detail), "Title": detail.get("Title") or job.title}, base, site
         )
+        # The employer's boilerplate fills in only when no posting text is known.
+        read.description = read.description or job.description
         _apply_detail(read, detail)
         filled = job.model_copy(deep=True)
         for name in type(job).model_fields:
@@ -234,7 +236,7 @@ class OracleScraper(BaseScraper):
         if not base.startswith(("http://", "https://")):
             base, site = _normalize_oracle_target(str(job.url))
         host, sep, _ = (job.ats_id or "").rpartition(":")
-        if sep and host and host != (urlparse(base).hostname or "").casefold():
+        if sep and host and host.casefold() != (urlparse(base).hostname or "").casefold():
             # Another tenant answers this id with an empty list, which reads as closed.
             raise DetailFetchError(
                 f"Oracle job {job.ats_id} is not on the tenant {base}",
@@ -665,8 +667,9 @@ def _as_listing(detail: dict[str, Any]) -> dict[str, Any]:
     ``_parse_job``. ``RequisitionId`` is Oracle's internal key, which the
     listing does not carry; ``Category`` is the job family's name."""
     item = {key: value for key, value in detail.items() if key != "RequisitionId"}
-    item.setdefault("JobFamily", detail.get("Category"))
-    item.setdefault("PostedDate", detail.get("ExternalPostedStartDate"))
+    for key, fallback in (("JobFamily", "Category"), ("PostedDate", "ExternalPostedStartDate")):
+        if not item.get(key):
+            item[key] = detail.get(fallback)
     return item
 
 

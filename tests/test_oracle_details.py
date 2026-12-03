@@ -175,6 +175,26 @@ def test_tenant_comes_from_the_job_url_when_the_slug_is_not_one(httpx_mock) -> N
     assert result.team == "Software Engineering"
 
 
+def test_a_known_description_is_kept_over_the_employers_boilerplate(httpx_mock) -> None:
+    payload = _live()
+    for key in ("ExternalDescriptionStr", "ExternalQualificationsStr", "ExternalResponsibilitiesStr"):
+        payload["items"][0][key] = None
+    payload["items"][0]["ShortDescriptionStr"] = None
+    httpx_mock.add_response(url=DETAIL.format(id=LIVE_ID), json=payload)
+
+    result = OracleScraper(SLUG).get_details(_job(description="Build trading systems."))
+
+    assert result.description == "Build trading systems."
+
+
+def test_an_upper_case_host_in_the_id_is_the_same_tenant(httpx_mock) -> None:
+    httpx_mock.add_response(url=DETAIL.format(id=LIVE_ID), json=_live())
+
+    result = OracleScraper(SLUG).get_details(_job(ats_id=f"JPMC.fa.oraclecloud.com:{LIVE_ID}"))
+
+    assert result.title
+
+
 def test_get_description_still_reads_the_shared_detail(httpx_mock) -> None:
     httpx_mock.add_response(url=DETAIL.format(id=LIVE_ID), json=_live())
     httpx_mock.add_response(url=DETAIL.format(id=CLOSED_ID), text=_fixture("closed.json"))
