@@ -55,9 +55,9 @@ DETAIL_TEMPLATE = (
 PAGE_LIMIT = 100
 DETAIL_CONCURRENCY = 8
 
-# Detail enrichment is best-effort: any 4xx/5xx just skips the job, so
-# hand every error status back unmapped instead of retrying/raising.
-_DETAIL_HANDLED = frozenset(range(400, 600))
+# Detail enrichment is best-effort: any final 3xx, 4xx or 5xx just skips the
+# job, so hand every such status back unmapped instead of retrying/raising.
+_DETAIL_HANDLED = frozenset(range(300, 600))
 
 _TAG_RE = re.compile(r"<[^>]+>")
 

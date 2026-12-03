@@ -197,3 +197,13 @@ def test_an_async_transport_carries_the_request() -> None:
 
     assert scraper.get_details(_job()).ats_id == LIVE_ID
     assert seen == [DETAIL.format(LIVE_ID)]
+
+
+def test_a_final_redirect_keeps_its_status_and_body(httpx_mock) -> None:
+    httpx_mock.add_response(url=DETAIL.format(LIVE_ID), status_code=304, text="not modified")
+
+    with pytest.raises(DetailFetchError) as caught:
+        GreenhouseScraper("anthropic").get_details(_job())
+
+    assert caught.value.status_code == 304
+    assert caught.value.body == "not modified"

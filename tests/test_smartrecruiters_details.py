@@ -244,3 +244,13 @@ def test_a_new_attendance_does_not_keep_the_old_remote_flag() -> None:
 
     assert (hybrid.workplace_type, hybrid.is_remote) == ("hybrid", None)
     assert (silent.workplace_type, silent.is_remote) == ("remote", True)
+
+
+def test_a_final_redirect_keeps_its_status_and_body(httpx_mock) -> None:
+    httpx_mock.add_response(url=f"{API}/{LIVE_ID}", status_code=304, text="not modified")
+
+    with pytest.raises(DetailFetchError) as excinfo:
+        SmartRecruitersScraper("smartrecruiters").get_details(_job())
+
+    assert excinfo.value.status_code == 304
+    assert excinfo.value.body == "not modified"
