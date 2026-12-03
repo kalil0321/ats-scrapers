@@ -83,6 +83,7 @@ def test_live_posting_is_returned_filled(httpx_mock) -> None:
     assert result.description is not None
     assert "80-100% Zurich What you're going to do In an era where" in result.description
     assert result.description.endswith("Very good command of German and English")
+    assert "max-width" not in result.description
     assert (str(result.url), result.ats_id) == (LIVE_URL, "1164976855")
     assert result.fetched_at is not None
     assert job == before
@@ -92,9 +93,12 @@ def test_live_posting_is_returned_filled(httpx_mock) -> None:
 def test_live_posting_without_an_id_gets_the_url_one(httpx_mock) -> None:
     httpx_mock.add_response(url=LIVE_URL, text=_fixture("site_live.html"))
 
-    result = SuccessFactorsScraper(SITE).get_details(_job(ats_id=None))
+    job = _job(ats_id=None)
+    result = SuccessFactorsScraper(SITE).get_details(job)
 
     assert result.ats_id == "1164976855"
+    assert result.global_id != job.global_id
+    assert result.global_id == _job().global_id
 
 
 @pytest.mark.parametrize(
@@ -182,10 +186,23 @@ def test_untyped_job_without_a_message_is_not_closed(httpx_mock) -> None:
     )
     httpx_mock.add_response(url=CLOSED_URL, text=page)
 
-    with pytest.raises(DetailFetchError, match="without a message") as caught:
+    with pytest.raises(DetailFetchError, match="without a closed notice") as caught:
         SuccessFactorsScraper(SITE).get_details(_job(CLOSED_URL))
 
     assert caught.value.status_code == 200
+
+
+def test_untyped_job_with_a_body_in_place_of_a_notice_is_not_closed(httpx_mock) -> None:
+    body = "<p>" + "Build and run identity services for our clients. " * 20 + "</p>"
+    page = _fixture("site_closed.html").replace(
+        "<p><strong>Sorry, this position has been filled.</strong></p>", body, 1
+    )
+    httpx_mock.add_response(url=CLOSED_URL, text=page)
+
+    with pytest.raises(DetailFetchError, match="without a closed notice") as caught:
+        SuccessFactorsScraper(SITE).get_details(_job(CLOSED_URL))
+
+    assert not isinstance(caught.value, PostingClosedError)
 
 
 def _certificate_failure() -> httpx.ConnectError:
@@ -235,6 +252,15 @@ def test_live_requisition_is_returned_filled(httpx_mock) -> None:
     )
     assert result.fetched_at is not None
     assert job == before
+
+
+def test_an_out_of_range_posting_date_is_left_out(httpx_mock) -> None:
+    page = _fixture("legacy_live.html").replace('value="1791402622000"', 'value="99999999999999999999"')
+    httpx_mock.add_response(url=LEGACY_LIVE_URL, text=page)
+
+    result = SuccessFactorsScraper(LEGACY_SLUG).get_details(_legacy_job())
+
+    assert result.title
 
 
 def test_removed_requisition_raises_posting_closed(httpx_mock) -> None:

@@ -36,6 +36,7 @@ legacy one.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import html
 import os
 import re
@@ -57,7 +58,12 @@ from ats_scrapers.exceptions import (
     PostingClosedError,
     ScraperError,
 )
-from ats_scrapers.fetch import RetryExhaustedError, certificate_error
+from ats_scrapers.fetch import (
+    RetryExhaustedError,
+    borrowed_transport,
+    certificate_error,
+    proxy_url_from_env,
+)
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._details import response_error, transport_error
 from ats_scrapers.scrapers._engagement import engagement_from_label
@@ -138,6 +144,9 @@ _LEGACY_DESCRIPTION_RE = re.compile(
     r'<(?P<tag>div)\b[^>]*\bclass="[^"]*\bjoqReqDescription\b[^>]*>', re.IGNORECASE
 )
 _LEGACY_POSTED_RE = re.compile(r'\bid="postedOnFastDate"\s+value="(\d+)"')
+# A closed posting's notice is one sentence; a job body is far longer.
+_CLOSED_MESSAGE_LIMIT = 400
+_STYLE_RE = re.compile(r"<(style|script)\b[^>]*>.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
 _LEGACY_CLOSED_TEXT = "It has either been deleted or is no longer available for application."
 
 _EMPLOYMENT_TYPE_PATTERNS = {
@@ -610,7 +619,8 @@ class SuccessFactorsScraper(BaseScraper):
         else:
             _apply_site_page(detail, url, response)
         detail.fetched_at = datetime.now(UTC)
-        return detail
+        # Validated again so ``global_id`` follows an ``ats_id`` the page filled.
+        return Job.model_validate(detail.model_dump())
 
     def get_description(self, job: Job) -> str | None:
         """The listing's description, else the one on the job's page;
@@ -629,9 +639,7 @@ class SuccessFactorsScraper(BaseScraper):
         it, as the feed is.
         """
         host = urlparse(url).hostname or ""
-        with httpx.Client(
-            timeout=self.timeout, proxy=self.proxy, headers=_PAGE_HEADERS
-        ) as client:
+        with self._page_client() as client:
             try:
                 return client.get(url)
             except httpx.HTTPError as exc:
@@ -643,6 +651,29 @@ class SuccessFactorsScraper(BaseScraper):
                 return client.get(target, headers={"Host": host})
             except httpx.HTTPError as exc:
                 raise transport_error("SuccessFactors", target, exc) from exc
+
+    def _page_client(self) -> httpx.Client:
+        """A client on the scraper's route that does not follow redirects."""
+        transport = self.transport
+        if transport is not None:
+            if not isinstance(transport, httpx.BaseTransport):
+                raise TypeError(
+                    "get_details sends synchronous requests: the transport must also be "
+                    "an httpx.BaseTransport"
+                )
+            return httpx.Client(
+                timeout=self.timeout,
+                headers=_PAGE_HEADERS,
+                transport=borrowed_transport(transport),
+            )
+        proxy = self.proxy if self.proxy is not None else proxy_url_from_env()
+        return httpx.Client(
+            timeout=self.timeout,
+            headers=_PAGE_HEADERS,
+            proxy=proxy or None,
+            # An explicit "" is a direct route: HTTPS_PROXY and friends must not apply.
+            trust_env=proxy != "",
+        )
 
     def _apply_legacy_page(
         self,
@@ -675,10 +706,11 @@ class SuccessFactorsScraper(BaseScraper):
         job.company = self.company_name or job.company
         job.ats_id = job.ats_id or f"{company_id}:{requisition_id}"
         job.requisition_id = requisition_id
-        if description := _clean_description(_element_html(page, _LEGACY_DESCRIPTION_RE)):
+        if description := _page_text(_element_html(page, _LEGACY_DESCRIPTION_RE)):
             job.description = description
         if posted := _LEGACY_POSTED_RE.search(page):
-            job.posted_at = datetime.fromtimestamp(int(posted[1]) / 1000, UTC)
+            with contextlib.suppress(OverflowError, OSError, ValueError):
+                job.posted_at = datetime.fromtimestamp(int(posted[1]) / 1000, UTC)
 
 
 def _apply_site_page(job: Job, url: str, response: httpx.Response) -> None:
@@ -696,10 +728,12 @@ def _apply_site_page(job: Job, url: str, response: httpx.Response) -> None:
             raise response_error(
                 "SuccessFactors", url, response, reason="an untyped job with a description"
             )
-        message = _clean_description(_element_html(page, _JOB_MESSAGE_RE, shell.end()))
-        if not message:
+        message = _page_text(_element_html(page, _JOB_MESSAGE_RE, shell.end()))
+        if not message or len(message) > _CLOSED_MESSAGE_LIMIT:
+            # A job body in place of a one-line notice: a template without
+            # schema.org markup, not a closed posting.
             raise response_error(
-                "SuccessFactors", url, response, reason="an untyped job without a message"
+                "SuccessFactors", url, response, reason="an untyped job without a closed notice"
             )
         raise PostingClosedError(f"SuccessFactors posting is closed ({message}): {url}")
     if title_text := _clean_description(_element_html(page, _TITLE_START_RE)):
@@ -710,7 +744,7 @@ def _apply_site_page(job: Job, url: str, response: httpx.Response) -> None:
         job.location = location
     if company := _meta_content(page, "hiringOrganization"):
         job.company = company
-    if description := _clean_description(_element_html(page, _DESCRIPTION_START_RE)):
+    if description := _page_text(_element_html(page, _DESCRIPTION_START_RE)):
         job.description = description
     if posted := _parse_page_date(_meta_content(page, "datePosted")):
         job.posted_at = posted
@@ -718,6 +752,11 @@ def _apply_site_page(job: Job, url: str, response: httpx.Response) -> None:
         job.application_deadline = deadline
     if not job.ats_id:
         job.ats_id = urlparse(url).path.rstrip("/").rsplit("/", 1)[-1] or None
+
+
+def _page_text(value: str | None) -> str | None:
+    """Text of a page fragment, without its style and script blocks."""
+    return _clean_description(_STYLE_RE.sub(" ", value)) if value else None
 
 
 def _legacy_job_url(host: str, requisition_id: str, company_id: str) -> str:
