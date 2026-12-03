@@ -187,6 +187,26 @@ def test_a_final_redirect_keeps_its_status_and_body(httpx_mock) -> None:
     assert caught.value.body == "not modified"
 
 
+def test_the_pages_pay_tiers_are_kept(httpx_mock) -> None:
+    page = _fixture("live_posting.html")
+    start = page.index("{", page.index("window.__appData"))
+    data, _ = json.JSONDecoder().raw_decode(page, start)
+    # The tier shape a posting page gives (seen on jobs.ashbyhq.com/linear).
+    tiers = [{"id": "t1", "title": "US Remote", "tierSummary": "$240K - $320K"}]
+    posting = {
+        **data["posting"],
+        "compensationTiers": tiers,
+        "compensationTierSummary": "$240K - $320K",
+    }
+    httpx_mock.add_response(url=f"{LIVE_URL}?embed=js", text=_page_with_posting(posting))
+
+    read = AshbyScraper("1password").get_details(_job())
+
+    assert read.raw is not None
+    assert read.raw["compensation_tiers"] == tiers
+    assert read.salary_summary == "$240K - $320K"
+
+
 def test_get_details_needs_an_ats_id(httpx_mock) -> None:
     job = _job().model_copy(update={"ats_id": None})
 

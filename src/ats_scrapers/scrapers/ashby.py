@@ -561,10 +561,13 @@ def _hosted_item(
     }
     summary = detail.get("compensationTierSummary") or posting.get("compensationTierSummary")
     scrapeable = detail.get("scrapeableCompensationSalarySummary")
-    if summary or scrapeable:
+    # A posting page's tiers carry a title and summary each, without components.
+    tiers = detail.get("compensationTiers") or posting.get("compensationTiers")
+    if summary or scrapeable or tiers:
         item["compensation"] = {
             "compensationTierSummary": summary,
             "scrapeableCompensationSalarySummary": scrapeable,
+            "compensationTiers": tiers if isinstance(tiers, list) else None,
         }
     return item
 
