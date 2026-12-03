@@ -58,7 +58,9 @@ def detail_request(
 ) -> httpx.Response:
     """Send one detail request on ``scraper``'s route: its transport, sync or
     async, else its proxy, else the proxy the environment names (``""`` is a
-    direct route). Raises ``httpx.HTTPError`` when no answer came."""
+    direct route). The scraper's ``default_headers`` go with it, ``headers``
+    over them. Raises ``httpx.HTTPError`` when no answer came."""
+    headers = {**(type(scraper).default_headers or {}), **(headers or {})} or None
     transport = scraper.transport
     if transport is not None and not isinstance(transport, httpx.BaseTransport):
         return scraper._run_sync(

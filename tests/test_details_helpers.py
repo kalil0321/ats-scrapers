@@ -102,3 +102,46 @@ def test_an_empty_proxy_is_a_direct_route(
     assert recording[0]["proxy"] is None
     assert recording[0]["trust_env"] is False
     assert recording[0]["follow_redirects"] is False
+
+
+class _WithHeaders(_Scraper):
+    default_headers: ClassVar[dict[str, str] | None] = {
+        "User-Agent": "acme-agent",
+        "Accept": "application/json",
+    }
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_the_scrapers_default_headers_go_with_every_request(asynchronous: bool) -> None:
+    seen: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200)
+
+    class AsyncOnly(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            return answer(request)
+
+    transport = AsyncOnly() if asynchronous else httpx.MockTransport(answer)
+    scraper = _WithHeaders("acme", transport=transport)  # type: ignore[arg-type]
+
+    detail_request(scraper, URL, headers={"Accept": "text/html"})
+
+    assert seen[0].headers["User-Agent"] == "acme-agent"
+    assert seen[0].headers["Accept"] == "text/html"
+
+
+def test_default_headers_go_through_a_proxy_route_too(
+    recording: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[Any] = []
+    monkeypatch.setattr(
+        _RecordingClient,
+        "request",
+        lambda self, method, url, headers=None: sent.append(headers) or httpx.Response(200),
+    )
+
+    detail_request(_WithHeaders("acme", proxy=""), URL)
+
+    assert sent == [{"User-Agent": "acme-agent", "Accept": "application/json"}]
