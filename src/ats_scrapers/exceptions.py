@@ -24,8 +24,12 @@ class CompanyNotFoundError(ScraperError):
 
 
 class PostingClosedError(ScraperError):
-    """Raised when a posting's own page says it is closed while its board
-    still lists it."""
+    """Raised when a posting's own page or detail answer says it is closed,
+    whether or not its board still lists it."""
+
+
+#: Characters of a failed detail response's body kept on ``DetailFetchError``.
+DETAIL_BODY_LIMIT = 2048
 
 
 class DetailFetchError(ScraperError):
@@ -35,6 +39,9 @@ class DetailFetchError(ScraperError):
     when no HTTP response was received (transport error, or the request
     could not be built); when a transport exception caused it, it is
     chained as ``__cause__``. ``url`` is the detail URL that was requested.
+    ``body`` is the start of the response body (``DETAIL_BODY_LIMIT``
+    characters at most) and ``error_code`` the source's own error code when
+    its error body names one, such as Workday's ``S22``.
     """
 
     def __init__(
@@ -43,20 +50,36 @@ class DetailFetchError(ScraperError):
         *,
         status_code: int | None,
         url: str,
+        body: str | None = None,
+        error_code: str | None = None,
     ) -> None:
         self.status_code = status_code
         self.url = url
+        self.body = body[:DETAIL_BODY_LIMIT] if body else None
+        self.error_code = error_code
         super().__init__(message)
 
     def __reduce__(self) -> tuple[Any, ...]:
         # BaseException pickles as cls(*args), which cannot supply the required keywords.
         return (
             _rebuild_detail_fetch_error,
-            (str(self.args[0]) if self.args else "", self.status_code, self.url),
+            (
+                str(self.args[0]) if self.args else "",
+                self.status_code,
+                self.url,
+                self.body,
+                self.error_code,
+            ),
         )
 
 
 def _rebuild_detail_fetch_error(
-    message: str, status_code: int | None, url: str
+    message: str,
+    status_code: int | None,
+    url: str,
+    body: str | None = None,
+    error_code: str | None = None,
 ) -> DetailFetchError:
-    return DetailFetchError(message, status_code=status_code, url=url)
+    return DetailFetchError(
+        message, status_code=status_code, url=url, body=body, error_code=error_code
+    )

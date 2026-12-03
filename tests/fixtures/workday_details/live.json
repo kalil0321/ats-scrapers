@@ -1,0 +1,35 @@
+{
+ "jobPostingInfo": {
+  "id": "df0fbe9c9b8010551c5013eb42600000",
+  "title": "Signal Processing Communication Student",
+  "jobDescription": "<p>We are looking for a student engineer to assist in developing and validating IBIS-AMI models for high-speed communication systems.<br />In this role, you will be involved in modeling both analog and digital signal processing components, such as filters and equalizers. This position offers a unique opportunity to contribute to broader SerDes research and development, shaping future high-speed link architectures. If you are excited about solving complex signal processing challenges and working on cutting-edge technology, we want to hear from you!</p>",
+  "location": "Israel, Yokneam",
+  "postedOn": "Posted Today",
+  "startDate": "2026-12-02",
+  "timeType": "Part time",
+  "jobReqId": "JR2030553",
+  "jobPostingId": "Signal-Processing-Communication-Student_JR2030553-1",
+  "jobPostingSiteId": "NVIDIAExternalCareerSite",
+  "country": {
+   "descriptor": "Israel",
+   "id": "084562884af243748dad7c84c304d89a"
+  },
+  "canApply": true,
+  "posted": true,
+  "includeResumeParsing": true,
+  "jobRequisitionLocation": {
+   "descriptor": "Israel, Yokneam",
+   "country": {
+    "descriptor": "Israel",
+    "id": "084562884af243748dad7c84c304d89a",
+    "alpha2Code": "IL"
+   }
+  },
+  "externalUrl": "https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite/job/Israel-Yokneam/Signal-Processing-Communication-Student_JR2030553-1",
+  "questionnaireId": "2f2764b3a82910064296831695150000"
+ },
+ "hiringOrganization": {
+  "name": "IL00 Mellanox Technologies, Ltd.",
+  "url": ""
+ }
+}

@@ -9,11 +9,13 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 - `BaseScraper.get_details(job)` returns an enriched copy of a job from the
   provider's per-job detail request. Native implementations (Workday in this
-  release) raise `DetailFetchError` (with `status_code` and `url`) when that
-  request fails, so callers can tell a gone posting from a rate limit; the
-  default adapts the provider's existing `get_description` and cannot report
-  failures that method swallows. Workday returns every location, the
-  attendance and the posting dates alongside the description.
+  release) raise `DetailFetchError` when that request fails, with the
+  answer's `status_code`, `url`, the start of its `body` and the source's
+  `error_code`, so callers can tell a closed posting (a 404, or Workday's
+  403 `S22`) from a rate limit; the default adapts the provider's existing
+  `get_description` and cannot report failures that method swallows.
+  Workday returns every location, the attendance and the posting dates
+  alongside the description.
 - onlyfy career pages (`onlyfy`).
 - Pandapé career pages (`pandape`).
 - CareerPlug hiring sites (`careerplug`).

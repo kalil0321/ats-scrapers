@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 import pytest
 
-from ats_scrapers.exceptions import DetailFetchError, ScraperError
+from ats_scrapers.exceptions import DETAIL_BODY_LIMIT, DetailFetchError, ScraperError
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers.base import BaseScraper
 from ats_scrapers.scrapers.workday import WorkdayScraper
@@ -290,14 +290,23 @@ def test_detail_fetch_error_is_scraper_error() -> None:
 
 
 def test_detail_fetch_error_round_trips_through_pickle() -> None:
-    err = DetailFetchError("m", status_code=429, url="u")
+    err = DetailFetchError("m", status_code=403, url="u", body='{"errorCode":"S22"}', error_code="S22")
 
     back = pickle.loads(pickle.dumps(err))
 
     assert isinstance(back, DetailFetchError)
-    assert back.status_code == 429
+    assert back.status_code == 403
     assert back.url == "u"
+    assert back.body == '{"errorCode":"S22"}'
+    assert back.error_code == "S22"
     assert str(back) == "m"
+
+
+def test_detail_fetch_error_keeps_only_the_start_of_the_body() -> None:
+    err = DetailFetchError("m", status_code=500, url="u", body="x" * 10_000)
+
+    assert err.body == "x" * DETAIL_BODY_LIMIT
+    assert DetailFetchError("m", status_code=500, url="u", body="").body is None
 
 
 def test_detail_fetch_error_supports_copy() -> None:

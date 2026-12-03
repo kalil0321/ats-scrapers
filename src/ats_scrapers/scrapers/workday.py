@@ -58,6 +58,7 @@ import httpx
 from ats_scrapers.exceptions import CompanyNotFoundError, DetailFetchError, ScraperError
 from ats_scrapers.fetch import Engine, HostPacer, _cloak_available, borrowed_transport
 from ats_scrapers.models import ATSType, Job, JobLocation, WorkplaceType
+from ats_scrapers.scrapers._details import json_text, response_error, transport_error
 from ats_scrapers.scrapers._job_places import distinct_places, job_location, workplace_type
 from ats_scrapers.scrapers._posting_detail import body_text
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -321,8 +322,8 @@ class WorkdayScraper(BaseScraper):
     def get_description(self, job: Job) -> str | None:
         """Fill ``job`` from its detail payload and return the description.
 
-        Updates ``job`` in place, as before :meth:`get_details` existed, and
-        returns ``None`` when the detail request fails.
+        Updates ``job`` in place, and returns ``None`` when the detail
+        request fails.
         """
         if job.description:
             return job.description
@@ -364,40 +365,26 @@ class WorkdayScraper(BaseScraper):
                 self.pacer.wait_sync(url)
             response = client.get(url, headers=DETAIL_HEADERS)
         except httpx.HTTPError as exc:
-            raise DetailFetchError(
-                f"Workday detail fetch failed: {url}: {exc}",
-                status_code=None,
-                url=url,
-            ) from exc
-        status = response.status_code
-        if status != 200 or _challenged(response):
-            reason = "a bot challenge" if _challenged(response) else str(status)
-            raise DetailFetchError(
-                f"Workday detail returned {reason} for {url}",
-                status_code=status,
-                url=url,
-            )
+            raise transport_error("Workday", url, exc) from exc
+        # A posting taken down answers 404, or 403 with error code S22
+        # ("permission denied", Workday's own answer, not Cloudflare's).
+        if _challenged(response):
+            raise response_error("Workday", url, response, reason="a bot challenge")
+        if response.status_code != 200:
+            code = json_text(response, "errorCode")
+            reason = f"{response.status_code} {code}" if code else None
+            raise response_error("Workday", url, response, reason=reason, error_code=code)
         try:
             payload = response.json()
         except ValueError as exc:
             content_type = response.headers.get("Content-Type", "unknown")
-            raise DetailFetchError(
-                f"Workday detail returned non-JSON for {url} (content-type {content_type})",
-                status_code=200,
-                url=url,
+            raise response_error(
+                "Workday", url, response, reason=f"non-JSON (content-type {content_type})"
             ) from exc
         if not isinstance(payload, dict):
-            raise DetailFetchError(
-                f"Workday detail returned an unexpected JSON payload for {url}",
-                status_code=200,
-                url=url,
-            )
+            raise response_error("Workday", url, response, reason="an unexpected JSON payload")
         if not isinstance(payload.get("jobPostingInfo"), dict):
-            raise DetailFetchError(
-                f"Workday detail returned no jobPostingInfo object for {url}",
-                status_code=200,
-                url=url,
-            )
+            raise response_error("Workday", url, response, reason="no jobPostingInfo object")
         return payload
 
     def _apply_detail(self, job: Job, payload: object) -> None:
@@ -1061,6 +1048,7 @@ class WorkdayScraper(BaseScraper):
             fetched_at=fetched_at,
             raw=raw or None,
         )
+
 
 
 def _challenged(response: Any) -> bool:
