@@ -1,0 +1,229 @@
+"""Phenom ``get_details`` on recorded job pages of www.jobs-ups.com: a live
+posting, a removed one (410) and failures. The bot challenge and the closed
+``postingStatus`` are synthesized: neither was seen live."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+
+import httpx
+import pytest
+
+from ats_scrapers.exceptions import DetailFetchError, PostingClosedError
+from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers import PhenomScraper
+
+FIXTURES = Path(__file__).parent / "fixtures" / "phenom_details"
+
+UPS = "https://www.jobs-ups.com"
+LIVE_ID = "R26030511"
+LIVE_PAGE = f"{UPS}/us/en/job/{LIVE_ID}"
+CLOSED_ID = "R24036417"
+CLOSED_PAGE = f"{UPS}/us/en/job/{CLOSED_ID}"
+LIVE_TITLE = "Americas Region Marketing Strategy Summer 2027 Intern (Evergreen)"
+
+
+def _fixture(name: str) -> str:
+    return (FIXTURES / name).read_text()
+
+
+def _job(url: str = LIVE_PAGE, ats_id: str | None = LIVE_ID) -> Job:
+    """A job as a caller holds it from an earlier listing."""
+    return Job(
+        url=url,
+        title="Marketing Intern",
+        company="UPS",
+        ats_type=ATSType.PHENOM,
+        ats_id=ats_id,
+        location="Atlanta",
+    )
+
+
+def test_live_posting_is_returned_filled(httpx_mock) -> None:
+    httpx_mock.add_response(url=LIVE_PAGE, text=_fixture("ups_live.html"))
+    job = _job()
+    before = job.model_copy(deep=True)
+
+    result = PhenomScraper(UPS).get_details(job)
+
+    assert result.title == LIVE_TITLE
+    assert result.location == "ATLANTA, Georgia, United States of America"
+    assert result.department == "Marketing"
+    assert result.requisition_id == "UPBUPSGLOBALR26030511EXTERNALENUS"
+    assert result.posted_at == datetime(2026, 9, 1, tzinfo=UTC)
+    assert result.raw == {
+        "category": "Marketing",
+        "jobFamily": "MKT - Default",
+        "jobSeqNo": "UPBUPSGLOBALR26030511EXTERNALENUS",
+    }
+    assert result.description is not None
+    assert result.description.startswith("Before you apply to a job, select your language")
+    assert "Job Description: This position provides direct support" in result.description
+    assert "<p" not in result.description
+    assert result.fetched_at is not None
+    assert (str(result.url), result.company, result.ats_id) == (LIVE_PAGE, "UPS", LIVE_ID)
+    assert result.global_id == job.global_id
+    assert job == before
+    [request] = httpx_mock.get_requests()
+    assert request.method == "GET"
+    assert "ats-scrapers" in request.headers["user-agent"]
+
+
+def test_the_page_path_comes_from_the_job_link(httpx_mock) -> None:
+    """The scraper was not told the site's locale: the link carries it."""
+    httpx_mock.add_response(url=f"{UPS}/global/en/job/{LIVE_ID}", text=_fixture("ups_live.html"))
+    job = _job(url=f"{UPS}/global/en/job/{LIVE_ID}/Americas-Region-Marketing-Strategy-Intern")
+
+    assert PhenomScraper(UPS).get_details(job).title == LIVE_TITLE
+
+
+def test_a_link_without_a_site_path_uses_the_scrapers(httpx_mock) -> None:
+    httpx_mock.add_response(url=f"{UPS}/ca/en/job/{LIVE_ID}", text=_fixture("ups_live.html"))
+    scraper = PhenomScraper(UPS, locale="en_ca", country="ca")
+
+    assert scraper.get_details(_job(url=f"{UPS}/job/{LIVE_ID}")).title == LIVE_TITLE
+
+
+def test_the_posting_id_comes_from_the_link_when_the_job_has_none(httpx_mock) -> None:
+    httpx_mock.add_response(url=LIVE_PAGE, text=_fixture("ups_live.html"))
+
+    result = PhenomScraper(UPS).get_details(_job(url=f"{LIVE_PAGE}/slug", ats_id=None))
+
+    assert result.title == LIVE_TITLE
+
+
+def test_a_job_without_a_posting_id_is_not_requested(httpx_mock) -> None:
+    with pytest.raises(DetailFetchError) as excinfo:
+        PhenomScraper(UPS).get_details(_job(url=f"{UPS}/us/en/search-results", ats_id=None))
+
+    assert excinfo.value.status_code is None
+    assert httpx_mock.get_requests() == []
+
+
+def test_removed_posting_answers_410(httpx_mock) -> None:
+    httpx_mock.add_response(url=CLOSED_PAGE, status_code=410, text=_fixture("ups_closed.html"))
+
+    with pytest.raises(DetailFetchError) as excinfo:
+        PhenomScraper(UPS).get_details(_job(url=CLOSED_PAGE, ats_id=CLOSED_ID))
+
+    assert excinfo.value.status_code == 410
+    assert excinfo.value.url == CLOSED_PAGE
+    assert excinfo.value.body is not None
+    assert '"jobDetail":{"status":200,"hits":0' in excinfo.value.body
+
+
+def test_a_closed_posting_status_is_a_closed_posting(httpx_mock) -> None:
+    page = _fixture("ups_live.html").replace('"postingStatus":"OPEN"', '"postingStatus":"CLOSED"')
+    httpx_mock.add_response(url=LIVE_PAGE, text=page)
+
+    with pytest.raises(PostingClosedError, match="CLOSED"):
+        PhenomScraper(UPS).get_details(_job())
+
+
+def test_the_filled_notice_alone_is_not_a_closed_posting(httpx_mock) -> None:
+    """Every job page carries the notice in its markup, the live one included."""
+    page = _fixture("ups_live.html")
+    assert "the job you are trying to apply for has been filled" in page
+    httpx_mock.add_response(url=LIVE_PAGE, text=page)
+
+    assert PhenomScraper(UPS).get_details(_job()).title == LIVE_TITLE
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        _fixture("ups_closed.html"),
+        _fixture("ups_live.html").replace(f'"jobId":"{LIVE_ID}"', '"jobId":"R1"'),
+        "<html><body>Maintenance</body></html>",
+    ],
+    ids=["no-job", "another-job", "no-page-data"],
+)
+def test_a_200_without_the_posting_is_not_taken_for_closed(httpx_mock, page) -> None:
+    httpx_mock.add_response(url=LIVE_PAGE, text=page)
+
+    with pytest.raises(DetailFetchError, match="without the posting") as excinfo:
+        PhenomScraper(UPS).get_details(_job())
+
+    assert excinfo.value.status_code == 200
+
+
+def test_a_redirect_away_from_the_posting_is_not_taken_for_closed(httpx_mock) -> None:
+    search = f"{UPS}/us/en/search-results"
+    httpx_mock.add_response(url=LIVE_PAGE, status_code=302, headers={"Location": search})
+    httpx_mock.add_response(url=search, text="<html><script>phApp.ddo = {};</script></html>")
+
+    with pytest.raises(DetailFetchError, match=f"at {search}") as excinfo:
+        PhenomScraper(UPS).get_details(_job())
+
+    assert excinfo.value.status_code == 200
+
+
+def test_a_bot_challenge_is_a_failure(httpx_mock) -> None:
+    httpx_mock.add_response(url=LIVE_PAGE, text=_fixture("incapsula_challenge.html"))
+
+    with pytest.raises(DetailFetchError, match="Incapsula") as excinfo:
+        PhenomScraper(UPS).get_details(_job())
+
+    assert excinfo.value.status_code == 200
+    assert excinfo.value.body is not None
+    assert "_Incapsula_Resource" in excinfo.value.body
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [(429, "Too Many Requests"), (503, "Service Unavailable"), (403, "Access Denied")],
+)
+def test_a_failed_answer_carries_status_and_body(httpx_mock, status, body) -> None:
+    httpx_mock.add_response(url=LIVE_PAGE, status_code=status, text=body)
+
+    with pytest.raises(DetailFetchError) as excinfo:
+        PhenomScraper(UPS).get_details(_job())
+
+    assert excinfo.value.status_code == status
+    assert excinfo.value.body == body
+    assert len(httpx_mock.get_requests()) == 1
+
+
+def test_a_transport_error_has_no_status(httpx_mock) -> None:
+    httpx_mock.add_exception(httpx.ConnectTimeout("timed out"), url=LIVE_PAGE)
+
+    with pytest.raises(DetailFetchError) as excinfo:
+        PhenomScraper(UPS).get_details(_job())
+
+    assert excinfo.value.status_code is None
+    assert isinstance(excinfo.value.__cause__, httpx.ConnectTimeout)
+
+
+def test_requests_go_through_the_scrapers_transport() -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(200, text=_fixture("ups_live.html"))
+
+    scraper = PhenomScraper(UPS)
+    scraper.transport = httpx.MockTransport(handler)
+
+    assert scraper.get_details(_job()).title == LIVE_TITLE
+    assert seen == [LIVE_PAGE]
+
+
+def test_get_description_still_reads_the_posting_widget(httpx_mock) -> None:
+    httpx_mock.add_response(url=f"{UPS}/us/en/search-results", text="<html></html>")
+    httpx_mock.add_response(
+        url=f"{UPS}/widgets",
+        match_json={
+            "lang": "en_us",
+            "deviceType": "desktop",
+            "country": "us",
+            "pageName": "job",
+            "ddoKey": "jobDetail",
+            "jobId": LIVE_ID,
+        },
+        json={"jobDetail": {"status": 200, "hits": 1, "data": {"job": {
+            "jobId": LIVE_ID, "description": "<p>Build &amp; ship.</p>",
+        }}}},
+    )
+
+    assert PhenomScraper(UPS).get_description(_job()) == "Build & ship."
