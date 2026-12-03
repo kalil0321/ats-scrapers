@@ -58,7 +58,12 @@ import httpx
 from ats_scrapers.exceptions import CompanyNotFoundError, DetailFetchError, ScraperError
 from ats_scrapers.fetch import Engine, HostPacer, _cloak_available, borrowed_transport
 from ats_scrapers.models import ATSType, Job, JobLocation, WorkplaceType
-from ats_scrapers.scrapers._details import json_text, response_error, transport_error
+from ats_scrapers.scrapers._details import (
+    detail_request,
+    json_text,
+    response_error,
+    transport_error,
+)
 from ats_scrapers.scrapers._job_places import distinct_places, job_location, workplace_type
 from ats_scrapers.scrapers._posting_detail import body_text
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -329,7 +334,10 @@ class WorkdayScraper(BaseScraper):
             return job.description
         try:
             payload = self._detail_payload(job)
-        except DetailFetchError:
+        except DetailFetchError as exc:
+            if isinstance(exc.__cause__, ScraperError):
+                # httpcloak could not start a session: a setup failure, not this job's.
+                raise exc.__cause__ from None
             return None
         self._apply_detail(job, payload)
         return job.description
@@ -356,14 +364,21 @@ class WorkdayScraper(BaseScraper):
                 url=str(job.url),
             )
         url = f"{_detail_prefix(match)}{external_path}"
-        try:
-            client = self._detail_client(url)
-        except ScraperError as exc:  # httpcloak could not start a session
-            raise DetailFetchError(str(exc), status_code=None, url=url) from exc
+        transport = self.transport
+        client = None
+        if transport is None or isinstance(transport, httpx.BaseTransport):
+            try:
+                client = self._detail_client(url)
+            except ScraperError as exc:  # httpcloak could not start a session
+                raise DetailFetchError(str(exc), status_code=None, url=url) from exc
         try:
             if self.pacer is not None:
                 self.pacer.wait_sync(url)
-            response = client.get(url, headers=DETAIL_HEADERS)
+            response: httpx.Response | _CloakResponse
+            if client is None:  # an async-only transport, sent on its own loop
+                response = detail_request(self, url, headers=DETAIL_HEADERS)
+            else:
+                response = client.get(url, headers=DETAIL_HEADERS)
         except httpx.HTTPError as exc:
             raise transport_error("Workday", url, exc) from exc
         # A posting taken down answers 404, or 403 with error code S22

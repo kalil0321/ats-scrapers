@@ -269,18 +269,18 @@ def test_a_transport_carries_every_request_instead_of_httpcloak(cloak) -> None:
     assert transport.closed == []
 
 
-def test_get_description_needs_a_transport_that_sends_synchronously() -> None:
+def test_get_description_reads_through_an_async_only_transport() -> None:
     class AsyncOnly(httpx.AsyncBaseTransport):
         async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-            return httpx.Response(200)
+            info = {"title": "Job", "jobDescription": "<p>Read</p>"}
+            return httpx.Response(200, json={"jobPostingInfo": info})
 
     job = Job(
         url=f"{URL}/job/X/Job_R01", title="Job", company="Acme",
         ats_type=ATSType.WORKDAY, ats_id="R01",
     )
 
-    with pytest.raises(TypeError, match="BaseTransport"):
-        WorkdayScraper(URL, transport=AsyncOnly()).get_description(job)
+    assert WorkdayScraper(URL, transport=AsyncOnly()).get_description(job) == "Read"
 
 
 def test_a_pacer_is_asked_before_every_request() -> None:
