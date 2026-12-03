@@ -170,6 +170,12 @@ def test_get_description_reads_the_same_payload(httpx_mock) -> None:
     assert job.workplace_type == "remote"
 
 
+def test_get_description_of_a_closed_posting_is_none(httpx_mock) -> None:
+    httpx_mock.add_response(url=f"{API}/{CLOSED_ID}", text=_fixture("closed_posting.json"))
+
+    assert SmartRecruitersScraper("smartrecruiters").get_description(_job(CLOSED_ID)) is None
+
+
 def test_get_description_returns_none_on_failure(httpx_mock) -> None:
     httpx_mock.add_response(
         url=f"{OTHER_API}/{LIVE_ID}", status_code=400, text=_fixture("wrong_company.json")

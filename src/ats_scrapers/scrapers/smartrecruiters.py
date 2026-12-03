@@ -131,8 +131,6 @@ class SmartRecruitersScraper(BaseScraper):
                 url=url,
                 body=json.dumps(detail)[:2048],
             )
-        if detail.get("active") is False:
-            raise PostingClosedError(f"SmartRecruiters posting {url} is closed (active: false)")
         try:
             read = self._parse_job(detail)
             _apply_detail_to_job(read, detail)
@@ -179,7 +177,7 @@ class SmartRecruitersScraper(BaseScraper):
         async with sem:
             try:
                 data = await _detail_payload(fetch, url)
-            except DetailFetchError:
+            except (DetailFetchError, PostingClosedError):
                 return
         _apply_detail_to_job(job, data)
 
@@ -259,7 +257,8 @@ class SmartRecruitersScraper(BaseScraper):
 
 
 async def _detail_payload(fetch: Fetcher, url: str) -> dict[str, Any]:
-    """One ``/postings/{id}`` payload, or :class:`DetailFetchError`.
+    """One ``/postings/{id}`` payload; :class:`PostingClosedError` when it
+    says ``"active": false``, :class:`DetailFetchError` for any other answer.
 
     Error bodies are JSON with a ``code``: a posting of another company
     answers 400 ``ILLEGAL_ARGUMENT``.
@@ -278,9 +277,9 @@ async def _detail_payload(fetch: Fetcher, url: str) -> dict[str, Any]:
         raise response_error("SmartRecruiters", url, response, reason="200 non-JSON") from exc
     if not isinstance(data, dict):
         raise response_error("SmartRecruiters", url, response, reason="200 non-object JSON")
+    if data.get("active") is False:
+        raise PostingClosedError(f"SmartRecruiters posting {url} is closed (active: false)")
     return data
-
-
 
 
 def _apply_detail_to_job(job: Job, detail: dict[str, Any]) -> None:
