@@ -265,8 +265,12 @@ class PhenomScraper(BaseScraper):
         if response.status_code != 200:
             raise response_error("Phenom", url, response)
         posting = _posting_of(_page_job_detail(response.text), job_id)
+        # The posting's own status says it is closed, with or without its title.
+        status = (posting or {}).get("postingStatus")
+        if isinstance(status, str) and status.strip().lower() in _CLOSED_POSTING_STATUSES:
+            raise PostingClosedError(f"Phenom posting {url} has status {status}")
         try:
-            read = self._parse_job(posting) if _titled(posting) else None
+            read = self._parse_job(posting) if posting is not None and _titled(posting) else None
         except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
             raise response_error("Phenom", url, response, reason="a malformed posting") from exc
         if posting is None or read is None:
@@ -276,9 +280,6 @@ class PhenomScraper(BaseScraper):
                 moved = f" at {response.url}" if str(response.url) != url else ""
                 reason = f"a page without the posting{moved}"
             raise response_error("Phenom", url, response, reason=reason)
-        status = posting.get("postingStatus")
-        if isinstance(status, str) and status.strip().lower() in _CLOSED_POSTING_STATUSES:
-            raise PostingClosedError(f"Phenom posting {url} has status {status}")
         if read.description is None:
             read.description = _clean_description(posting.get("descriptionTeaser"))
         return read

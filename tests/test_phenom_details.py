@@ -140,6 +140,18 @@ def test_a_closed_posting_status_is_a_closed_posting(httpx_mock) -> None:
         PhenomScraper(UPS).get_details(_job())
 
 
+def test_a_closed_posting_status_without_a_title_is_still_closed(httpx_mock) -> None:
+    page = (
+        _fixture("ups_live.html")
+        .replace('"postingStatus":"OPEN"', '"postingStatus":"EXPIRED"')
+        .replace(f'"title":"{LIVE_TITLE}"', '"title":""', 1)
+    )
+    httpx_mock.add_response(url=LIVE_PAGE, text=page)
+
+    with pytest.raises(PostingClosedError, match="EXPIRED"):
+        PhenomScraper(UPS).get_details(_job())
+
+
 def test_the_filled_notice_alone_is_not_a_closed_posting(httpx_mock) -> None:
     """Every job page carries the notice in its markup, the live one included."""
     page = _fixture("ups_live.html")
