@@ -181,6 +181,17 @@ def test_known_addresses_and_raw_keys_are_kept(httpx_mock) -> None:
     assert read.raw["department"] == "GTM"
 
 
+def test_a_relisted_posting_drops_the_unlisted_marker(httpx_mock) -> None:
+    httpx_mock.add_response(url=f"{LIVE_URL}?embed=js", text=_fixture("live_posting.html"))
+    job = _job(raw={"is_listed": False, "source": "api"})
+
+    read = AshbyScraper("1password").get_details(job)
+
+    assert read.raw is not None
+    assert "is_listed" not in read.raw
+    assert read.raw["source"] == "api"
+
+
 def _hosted_job(**extra: object) -> Job:
     return _job(raw={"source": "hosted_board"}, **extra)
 

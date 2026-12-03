@@ -164,10 +164,11 @@ class AshbyScraper(BaseScraper):
         read = self._parse_job(item)
         if isinstance(deadline := detail.get("applicationDeadline"), str):
             read.application_deadline = _parse_iso(deadline)
-        if detail.get("isListed") is False:  # reachable by its link, off the board
-            read.raw = {**(read.raw or {}), "is_listed": False}
         if job.raw:
             read.raw = {**job.raw, **(read.raw or {})}
+            read.raw.pop("is_listed", None)
+        if detail.get("isListed") is False:  # reachable by its link, off the board
+            read.raw = {**(read.raw or {}), "is_listed": False}
         if read.locations and job.locations:
             # The page names places only: a place the caller knows keeps its address.
             known = {place.label: place for place in job.locations}
