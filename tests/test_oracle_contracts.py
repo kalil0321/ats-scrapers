@@ -34,6 +34,16 @@ def test_oracle_names_are_employers_not_site_labels() -> None:
     ] == []
 
 
+def test_one_employer_has_one_spelling() -> None:
+    with Path("ats-companies/oracle.csv").open(newline="") as handle:
+        names = {row["name"] for row in csv.DictReader(handle)}
+
+    spellings: dict[str, set[str]] = {}
+    for name in names:
+        spellings.setdefault(name.casefold(), set()).add(name)
+    assert [sorted(group) for group in spellings.values() if len(group) > 1] == []
+
+
 @pytest.mark.parametrize(
     "label",
     [
