@@ -163,6 +163,34 @@ def test_profiles_without_a_title_are_not_a_live_vacancy(httpx_mock, profiles) -
         EuresScraper("eures").get_details(_job(LIVE_ID, ats_id=LIVE_ID))
 
     assert excinfo.value.status_code == 200
+    assert excinfo.value.body is not None
+
+
+@pytest.mark.parametrize("answer_id", [None, "", "T3RoZXIgdmFjYW5jeQ"])
+def test_an_answer_without_the_vacancys_id_is_not_live(httpx_mock, answer_id) -> None:
+    payload = json.loads(_fixture("live.json"))
+    payload["id"] = answer_id
+    httpx_mock.add_response(url=API.format(LIVE_ID), json=payload)
+
+    with pytest.raises(DetailFetchError, match="does not name it") as excinfo:
+        EuresScraper("eures").get_details(_job(LIVE_ID, ats_id=LIVE_ID))
+
+    assert excinfo.value.status_code == 200
+
+
+def test_a_payload_the_parser_cannot_read_is_a_failure(httpx_mock, monkeypatch) -> None:
+    httpx_mock.add_response(url=API.format(LIVE_ID), json=json.loads(_fixture("live.json")))
+
+    def broken(self: EuresScraper, row: object) -> None:
+        raise AttributeError("'int' object has no attribute 'get'")
+
+    monkeypatch.setattr(EuresScraper, "_parse", broken)
+
+    with pytest.raises(DetailFetchError, match="malformed") as excinfo:
+        EuresScraper("eures").get_details(_job(LIVE_ID, ats_id=LIVE_ID))
+
+    assert excinfo.value.status_code == 200
+    assert excinfo.value.body is not None
 
 
 def test_the_callers_link_is_kept(httpx_mock) -> None:

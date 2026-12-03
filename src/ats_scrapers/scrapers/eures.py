@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import json
 import logging
 import re
 from dataclasses import dataclass
@@ -324,28 +325,35 @@ class EuresScraper(BaseScraper):
             raise DetailFetchError(
                 "EURES job has no vacancy id", status_code=None, url=str(job.url)
             )
-        payload = self._run_sync(self._adetail_payload(jv_id))
-        read = self._parse(_listing_row(payload, jv_id, job))
-        if read is None:
+        payload = self._run_sync(self._adetail_payload(jv_id, vacancy=True))
+        try:
+            read = self._parse(_listing_row(payload, jv_id, job))
+            if read is None:
+                raise ValueError("no title")
+            fields = {
+                name: value
+                for name, value in read
+                if value is not None and name not in ("global_id", "raw", "url")
+            }
+            if read.raw or job.raw:
+                fields["raw"] = {**(job.raw or {}), **(read.raw or {})}
+            if description := _extract_detail_description(payload):
+                fields["description"] = description
+            return Job.model_validate({**job.model_dump(exclude={"global_id"}), **fields})
+        except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
             raise DetailFetchError(
-                f"EURES detail has no title for {jv_id}",
+                f"EURES detail for {jv_id} is malformed: {exc}",
                 status_code=200,
                 url=_detail_api_url(jv_id),
-            )
-        fields = {
-            name: value
-            for name, value in read
-            if value is not None and name not in ("global_id", "raw", "url")
-        }
-        if read.raw or job.raw:
-            fields["raw"] = {**(job.raw or {}), **(read.raw or {})}
-        if description := _extract_detail_description(payload):
-            fields["description"] = description
-        return Job.model_validate({**job.model_dump(exclude={"global_id"}), **fields})
+                body=json.dumps(payload)[:2048],
+            ) from exc
 
-    async def _adetail_payload(self, jv_id: str, *, retry: bool = False) -> dict[str, Any]:
+    async def _adetail_payload(
+        self, jv_id: str, *, retry: bool = False, vacancy: bool = False
+    ) -> dict[str, Any]:
         """GET one vacancy from the detail API: one request, or with
         ``retry`` the fetcher's retries of 408, 429, 5xx and network errors.
+        With ``vacancy``, an answer must carry ``jv_id`` and a titled profile.
 
         A vacancy that left the index answers 404 with the body
         ``{"errorType": "NOT_FOUND", "errorMessage": "se.jv.error.notAvailable"}``,
@@ -374,6 +382,11 @@ class EuresScraper(BaseScraper):
         profiles = payload.get("jvProfiles") if isinstance(payload, dict) else None
         if not (isinstance(payload, dict) and isinstance(profiles, dict) and profiles):
             raise response_error("EURES", url, response, reason="no vacancy profile")
+        if vacancy and (
+            payload.get("id") != jv_id or not any(map(_titled, profiles.values()))
+        ):
+            # A vacancy is live only when its own answer names it: its id and a title.
+            raise response_error("EURES", url, response, reason="an answer that does not name it")
         return payload
 
     async def fetch_stream(self) -> AsyncGenerator[Job, None]:
