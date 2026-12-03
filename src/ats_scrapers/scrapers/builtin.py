@@ -679,7 +679,7 @@ def _attendance(label: str) -> tuple[WorkplaceType | None, bool | None]:
 
 def _card_place(label: str) -> JobLocation | None:
     """A card place: ``Boise, ID, USA``, ``Zürich, CHE`` or ``Germany``."""
-    return job_location(label, country_code=label_country(label))
+    return job_location(label, country_code=label_country(label, alpha3=True))
 
 
 def _set_places(job: Job, places: list[JobLocation | None]) -> None:

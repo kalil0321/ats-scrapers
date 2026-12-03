@@ -39,7 +39,7 @@ from typing import TYPE_CHECKING, ClassVar
 from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._job_places import (
-    COUNTRY_NAMES,
+    country_from_name,
     distinct_places,
     job_location,
     workplace_type,
@@ -268,7 +268,7 @@ def _location(item: dict[str, Any]) -> tuple[str | None, str | None]:
         loc.get("city"), loc.get("subregion"), country,
     ]
     text = ", ".join(p.strip() for p in parts if isinstance(p, str) and p.strip())
-    country_iso = COUNTRY_NAMES.get(country.strip().lower()) if country else None
+    country_iso = country_from_name(country)
     if not text:
         locations = item.get("locations")
         if isinstance(locations, list):

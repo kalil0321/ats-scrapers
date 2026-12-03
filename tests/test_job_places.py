@@ -16,7 +16,9 @@ from ats_scrapers.scrapers._job_places import country_from_name, job_location, l
         ("Kralendijk, Bonaire, Sint Eustatius and Saba", "BQ"),
         ("Port of Spain, Trinidad and Tobago", "TT"),
         ("London, UK", "GB"),
-        ("Toronto, CAN", "CA"),
+        # Alpha-3 codes count only where a source writes them.
+        ("Toronto, CAN", None),
+        ("Indianapolis, IND", None),
         ("Hong Kong", "HK"),
         # A leading city or region may share a country's name.
         ("Hong Kong, China", "CN"),
@@ -51,12 +53,18 @@ def test_label_country(label: str, country: str | None) -> None:
         ("East Timor", "TL"),
         ("Macedonia", "MK"),
         ("DEU", "DE"),
-        ("Can", None),
+        ("deu", "DE"),
+        ("  United   Kingdom ", "GB"),
         ("European Union", None),
     ],
 )
 def test_country_from_name(value: str, country: str | None) -> None:
     assert country_from_name(value) == country
+
+
+def test_alpha3_label_endings_are_read_when_asked() -> None:
+    assert label_country("Zürich, CHE", alpha3=True) == "CH"
+    assert label_country("Boise, ID, USA", alpha3=True) == "US"
 
 
 def test_a_structured_country_field_reads_aliases() -> None:

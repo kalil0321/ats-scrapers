@@ -133,6 +133,11 @@ def test_maps_a_posting(httpx_mock) -> None:
              "country_code": "SA", "full_location": "Dubai, UAE"},
             "AE",
         ),
+        (
+            {"city": "Kemptville", "state": "Ontario", "country": "Can",
+             "country_code": "CN", "full_location": "Kemptville, Can"},
+            "CA",
+        ),
         # A structured country field, not a place label: Georgia is the country.
         (
             {"city": "Tbilisi", "state": None, "country": "Georgia",

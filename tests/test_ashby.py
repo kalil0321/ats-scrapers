@@ -560,8 +560,8 @@ def test_non_country_codes_do_not_turn_into_location_countries(country) -> None:
         ("Kinshasa, Congo, the Democratic Republic of the", {"addressCountry": "Congo"},
          ("Kinshasa, Congo, the Democratic Republic of the", None, "CD")),
         ("London, UK", {"addressCountry": "United States"}, ("London, UK", None, "GB")),
-        ("Paris, France and Madrid, Spain", {"addressLocality": "Paris", "addressCountry": "France"},
-         ("Paris, France and Madrid, Spain", "Paris", "FR")),
+        ("Paris, France and Madrid, Spain", {"addressLocality": "Berlin", "addressCountry": "Germany"},
+         ("Paris, France and Madrid, Spain", "Berlin", "DE")),
         ("Hong Kong, China", {"addressCountry": "China"}, ("Hong Kong, China", None, "CN")),
         # No country in the address: the label's fills it, and its city stays.
         ("Budapest, Hungary", {"addressLocality": "Budapest"}, ("Budapest, Hungary", "Budapest", "HU")),

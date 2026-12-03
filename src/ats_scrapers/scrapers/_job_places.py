@@ -178,13 +178,13 @@ def _text(value: object) -> str | None:
     return None
 
 
-def country_from_name(value: object) -> str | None:
-    """The country a country field names: an English name, a common alias or
-    an ISO 3166-1 alpha-3 code written in capitals ("DEU")."""
-    if not isinstance(value, str) or not (text := value.strip()):
+def country_from_name(value: object, *, alpha3: bool = True) -> str | None:
+    """The country a country field names: an English name, a common alias or,
+    unless ``alpha3`` is off, an ISO 3166-1 alpha-3 code ("DEU")."""
+    if not isinstance(value, str) or not (text := " ".join(value.split())):
         return None
     key = text.casefold()
-    if len(text) == 3 and text.isupper() and (code := ISO3_TO_ISO2.get(text)):
+    if alpha3 and len(text) == 3 and (code := ISO3_TO_ISO2.get(text.upper())):
         return code
     return COUNTRY_NAMES.get(key) or COUNTRY_ALIASES.get(key)
 
@@ -194,17 +194,20 @@ _STATE_NAMES = frozenset({"georgia"})
 _JOINS = (" and ", " & ")
 
 
-def label_country(label: object) -> str | None:
+def label_country(label: object, *, alpha3: bool = False) -> str | None:
     """The country a label for one place ends with ("Budapest, Hungary",
     "Kinshasa, Congo, the Democratic Republic of the"), or None when the label
-    may name several places or ends in no country."""
+    may name several places or ends in no country. Alpha-3 codes count only
+    for sources that write them: in free text "Indianapolis, IND" is Indiana."""
     if not isinstance(label, str) or any(sep in label for sep in (";", "|", "/", " or ")):
         return None
     parts = [part.strip() for part in label.split(",")]
     # The longest ending that names a country: some names hold a comma.
     for start in range(len(parts)):
         ending = ", ".join(parts[start:])
-        if ending.casefold() not in _STATE_NAMES and (code := country_from_name(ending)):
+        if ending.casefold() not in _STATE_NAMES and (
+            code := country_from_name(ending, alpha3=alpha3)
+        ):
             break
     else:
         return None
@@ -213,7 +216,10 @@ def label_country(label: object) -> str | None:
         return None  # "Paris, France and Madrid, Spain"
     # "New York, United States, London, United Kingdom" is two places, while a
     # leading city may share a country's name ("Lebanon, Ohio, United States").
-    if any(country_from_name(part) for part in before[1:] if part.casefold() not in _STATE_NAMES):
+    if any(
+        country_from_name(part, alpha3=alpha3)
+        for part in before[1:] if part.casefold() not in _STATE_NAMES
+    ):
         return None
     return code
 
