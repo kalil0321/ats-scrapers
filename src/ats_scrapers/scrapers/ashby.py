@@ -34,8 +34,9 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
-from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
+from ats_scrapers.exceptions import CompanyNotFoundError, DetailFetchError, ScraperError
 from ats_scrapers.models import ATSType, CompensationComponent, Job, normalize_compensation_period
+from ats_scrapers.scrapers._details import response_error, transport_error, with_known
 from ats_scrapers.scrapers._job_places import distinct_places, job_location, workplace_type
 from ats_scrapers.scrapers._posting_fields import finite_number
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -59,6 +60,10 @@ HOSTED_DETAIL_CONCURRENCY = 4
 # With descriptions off, postings tried in a row before a listing whose
 # posting pages all answer 404 is taken for unopenable.
 HOSTED_OPENABLE_PROBES = 3
+# Statuses a posting-page read hands back unretried. get_description leaves
+# the transient ones to the fetcher's retries; get_details retries nothing.
+_DETAIL_STATUSES = frozenset(range(400, 600))
+_TRANSIENT_STATUSES = frozenset({408, 429, *range(500, 600)})
 
 _INTERVAL_MAP = {
     "HOURLY": "HOUR",
@@ -117,18 +122,51 @@ class AshbyScraper(BaseScraper):
 
     def get_description(self, job: Job) -> str | None:
         """Description of one job, read from its posting page when the job
-        came from a hosted board fetched with descriptions off."""
+        came from a hosted board fetched with descriptions off. ``None`` when
+        the page cannot be read."""
         if job.description or (job.raw or {}).get("source") != "hosted_board":
             return job.description
         job_url = _with_embed_query(str(job.url))
 
-        async def run() -> str | None:
+        async def run() -> dict[str, Any]:
             async with self.make_fetcher() as fetch:
-                detail = await _posting_detail(fetch, job_url)
-            description = (detail or {}).get("descriptionHtml")
-            return description if isinstance(description, str) and description else None
+                return await _read_posting(fetch, job_url, _DETAIL_STATUSES - _TRANSIENT_STATUSES)
 
-        return self._run_sync(run())
+        try:
+            detail = self._run_sync(run())
+        except DetailFetchError:
+            return None
+        description = detail.get("descriptionHtml")
+        return description if isinstance(description, str) and description else None
+
+    def get_details(self, job: Job) -> Job:
+        """Read the posting page of ``job`` and return a filled copy; never
+        mutates ``job``. One request, no retry.
+
+        Raises :class:`DetailFetchError` on any failure, a closed posting
+        included (status 404). The page carries no publication date, so the
+        fields it lacks keep the values ``job`` has.
+        """
+        if not job.ats_id:
+            raise DetailFetchError("Ashby job has no ats_id", status_code=None, url=str(job.url))
+        board_url = BOARD_TEMPLATE.format(slug=quote(self.company_slug, safe="%"))
+        job_url = _posting_url(board_url, {"id": job.ats_id})
+
+        async def run() -> dict[str, Any]:
+            async with self.make_fetcher(retries=1) as fetch:
+                return await _read_posting(fetch, job_url + EMBED_QUERY, _DETAIL_STATUSES)
+
+        detail = self._run_sync(run())
+        item = _hosted_item({"id": job.ats_id, "title": job.title}, detail, job_url, {})
+        del item["_hosted_board"]
+        if EMBED_QUERY in str(job.url):  # the listing linked the embed view
+            _link_to_embed_view(item, None)
+        read = self._parse_job(item)
+        if isinstance(deadline := detail.get("applicationDeadline"), str):
+            read.application_deadline = _parse_iso(deadline)
+        if detail.get("isListed") is False:  # reachable by its link, off the board
+            read.raw = {**(read.raw or {}), "is_listed": False}
+        return with_known(read, job)
 
     async def _hosted_board_items(
         self, fetch: Fetcher, board_url: str, board: object
@@ -389,6 +427,31 @@ def _link_to_embed_view(item: dict[str, Any], careers_page: object) -> None:
     for key in ("jobUrl", "applyUrl"):
         if isinstance(item.get(key), str) and item[key]:
             item[key] = _with_embed_query(item[key])
+
+
+async def _read_posting(fetch: Fetcher, url: str, handled: frozenset[int]) -> dict[str, Any]:
+    """The ``posting`` object of one posting page, or :class:`DetailFetchError`.
+
+    A closed posting answers 404 with the same page as a board name that is
+    wrong or gone (organization, posting and job board all null), so a 404
+    alone does not say which. A 200 without a posting is a failed read.
+    """
+    try:
+        response = await fetch.request("GET", url, handled=handled)
+    except ScraperError as exc:
+        raise transport_error("Ashby", url, exc) from exc
+    if response.status_code != 200:
+        raise response_error("Ashby", url, response)
+    try:
+        posting = _app_data(response.text, url).get("posting")
+    except ScraperError as exc:
+        raise response_error(
+            "Ashby", url, response, reason=f"200 without a readable {APP_DATA_MARKER}"
+        ) from exc
+    if not isinstance(posting, dict):
+        raise response_error("Ashby", url, response, reason="200 without a posting")
+    return posting
+
 
 
 async def _posting_detail(fetch: Fetcher, job_url: str) -> dict[str, Any]:

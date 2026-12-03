@@ -20,8 +20,19 @@ import html as html_mod
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
+from urllib.parse import quote
 
+import httpx
+
+from ats_scrapers.exceptions import DetailFetchError
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._details import (
+    json_text,
+    response_error,
+    sync_client,
+    transport_error,
+    with_known,
+)
 from ats_scrapers.scrapers._source_timestamp import source_timestamp
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -37,6 +48,8 @@ API_TEMPLATE = (
 # Board metadata. ``name`` is the employer's display name ("Stripe"),
 # which the jobs endpoint does not return.
 BOARD_TEMPLATE = "https://boards-api.greenhouse.io/v1/boards/{slug}"
+# One posting, in the shape of a listing entry plus ``company_name``.
+DETAIL_TEMPLATE = "https://boards-api.greenhouse.io/v1/boards/{slug}/jobs/{job_id}"
 
 _TAG_RE = re.compile(r"<[^>]+>")
 
@@ -67,6 +80,65 @@ class GreenhouseScraper(BaseScraper):
             return None
         name = board.get("name") if isinstance(board, dict) else None
         return name.strip() if isinstance(name, str) and name.strip() else None
+
+    def get_details(self, job: Job) -> Job:
+        """Read ``job``'s posting again and return a filled copy, parsed as
+        the listing parses it. Raises :class:`DetailFetchError` on any
+        failure, status 404 once the posting is taken down; never mutates
+        ``job``."""
+        item = self._detail_item(job)
+        name = item.get("company_name")
+        company = self.company_name or (
+            name.strip() if isinstance(name, str) and name.strip() else job.company
+        )
+        read = self._parse_job(item).model_copy(update={"company": company})
+        return with_known(read, job)
+
+    def get_description(self, job: Job) -> str | None:
+        """The listing carries descriptions; a job without one is read again."""
+        if job.description:
+            return job.description
+        try:
+            return self._parse_job(self._detail_item(job)).description
+        except DetailFetchError:
+            return None
+
+    def _detail_item(self, job: Job) -> dict[str, Any]:
+        """GET one posting. One request, no retry."""
+        job_id = (job.ats_id or "").strip()
+        if not (job_id.isascii() and job_id.isdigit()):
+            raise DetailFetchError(
+                f"Greenhouse job has no numeric ats_id: {job.ats_id!r}",
+                status_code=None,
+                url=str(job.url),
+            )
+        url = DETAIL_TEMPLATE.format(slug=quote(self.company_slug, safe=""), job_id=job_id)
+        try:
+            with sync_client(self) as client:
+                response = client.get(url)
+        except httpx.HTTPError as exc:
+            raise transport_error("Greenhouse", url, exc) from exc
+        # A posting taken down answers 404 {"status":404,"error":"Job not found"},
+        # and so does every posting of a board taken down: no closed marker exists.
+        if response.status_code != 200:
+            error = json_text(response, "error")
+            reason = f"{response.status_code} {error}" if error else None
+            raise response_error("Greenhouse", url, response, reason=reason)
+        try:
+            item = response.json()
+        except ValueError as exc:
+            content_type = response.headers.get("Content-Type", "unknown")
+            raise response_error(
+                "Greenhouse", url, response, reason=f"non-JSON (content-type {content_type})"
+            ) from exc
+        if not (
+            isinstance(item, dict)
+            and item.get("id") is not None
+            and isinstance(item.get("title"), str)
+            and isinstance(item.get("absolute_url"), str)
+        ):
+            raise response_error("Greenhouse", url, response, reason="an unexpected JSON payload")
+        return item
 
     def _parse_job(self, item: dict[str, Any]) -> Job:
         offices = item.get("offices") or []
@@ -125,6 +197,8 @@ class GreenhouseScraper(BaseScraper):
             fetched_at=datetime.now(UTC),
             raw=raw or None,
         )
+
+
 
 
 def _clean_description(value: object) -> str | None:

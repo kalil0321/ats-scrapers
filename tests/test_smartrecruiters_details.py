@@ -1,0 +1,173 @@
+"""Tests for ``SmartRecruitersScraper.get_details``.
+
+Fixtures are real detail answers recorded on 2 Dec 2026, trimmed: a live
+posting, a January 2023 posting that now answers ``"active": false``, and
+the 400 the API gives for a posting of another company.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+import httpx
+import pytest
+
+from ats_scrapers.exceptions import DetailFetchError, PostingClosedError
+from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers import SmartRecruitersScraper
+
+FIXTURES = Path(__file__).parent / "fixtures" / "smartrecruiters_details"
+API = "https://api.smartrecruiters.com/v1/companies/smartrecruiters/postings"
+LIVE_ID = "744000164793960"
+CLOSED_ID = "743999879397763"
+
+
+def _fixture(name: str) -> str:
+    return (FIXTURES / name).read_text()
+
+
+def _job(ats_id: str = LIVE_ID, **extra: object) -> Job:
+    return Job(
+        url=f"https://jobs.smartrecruiters.com/smartrecruiters/{ats_id}",
+        title="Engineering Operations Specialist",
+        company="smartrecruiters",
+        ats_type=ATSType.SMARTRECRUITERS,
+        ats_id=ats_id,
+        location="Poland",
+        fetched_at=datetime(2026, 11, 1, tzinfo=UTC),
+        **extra,
+    )
+
+
+def test_live_posting_returns_a_filled_copy(httpx_mock) -> None:
+    httpx_mock.add_response(url=f"{API}/{LIVE_ID}", text=_fixture("live_posting.json"))
+    job = _job()
+    before = job.model_dump()
+
+    read = SmartRecruitersScraper("smartrecruiters").get_details(job)
+
+    assert job.model_dump() == before
+    assert read is not job
+    assert read.title == "Senior Engineering Operations Specialist (Delivery Coaching)"
+    assert read.company == "smartrecruiters"
+    assert read.ats_id == LIVE_ID
+    assert str(read.url) == f"https://jobs.smartrecruiters.com/smartrecruiters/{LIVE_ID}"
+    assert str(read.apply_url).endswith("-delivery-coaching-?oga=true")
+    assert read.location == "Poland, Remote, pl"
+    assert [(p.label, p.country_iso) for p in read.locations or []] == [
+        ("Poland, Remote, Poland", "PL")
+    ]
+    assert read.workplace_type == "remote"
+    assert read.is_remote is True
+    assert read.department == "Engineering"
+    assert read.team == "Information Technology"
+    assert read.job_category is not None
+    assert read.employment_type == "FULL_TIME"
+    assert read.commitment == "Full-time"
+    assert read.requisition_id == "REF2042H"
+    assert read.posted_at == datetime(2026, 12, 2, 13, 23, 9, 172000, tzinfo=UTC)
+    assert read.description is not None and read.description.startswith("Our Product and Engineering (R&D)")
+    assert read.raw is not None and read.raw["experienceLevel"]["id"] == "mid_senior_level"
+    assert len(httpx_mock.get_requests()) == 1
+
+
+def test_fields_the_payload_lacks_keep_the_known_values(httpx_mock) -> None:
+    payload = json.loads(_fixture("live_posting.json"))
+    del payload["releasedDate"]
+    httpx_mock.add_response(url=f"{API}/{LIVE_ID}", json=payload)
+    posted = datetime(2026, 11, 20, tzinfo=UTC)
+
+    read = SmartRecruitersScraper("smartrecruiters").get_details(_job(posted_at=posted))
+
+    assert read.posted_at == posted
+
+
+def test_closed_posting_raises_posting_closed(httpx_mock) -> None:
+    httpx_mock.add_response(url=f"{API}/{CLOSED_ID}", text=_fixture("closed_posting.json"))
+    job = _job(CLOSED_ID)
+    before = job.model_dump()
+
+    with pytest.raises(PostingClosedError, match="active: false"):
+        SmartRecruitersScraper("smartrecruiters").get_details(job)
+
+    assert job.model_dump() == before
+
+
+def test_posting_of_another_company_is_a_400_with_its_code(httpx_mock) -> None:
+    body = _fixture("wrong_company.json")
+    httpx_mock.add_response(url=f"{API}/{LIVE_ID}", status_code=400, text=body)
+
+    with pytest.raises(DetailFetchError) as excinfo:
+        SmartRecruitersScraper("smartrecruiters").get_details(_job())
+
+    assert excinfo.value.status_code == 400
+    assert excinfo.value.error_code == "ILLEGAL_ARGUMENT"
+    assert excinfo.value.body == body
+    assert "400 ILLEGAL_ARGUMENT" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("status", [404, 429, 503])
+def test_failure_carries_status_and_body_without_retry(httpx_mock, status: int) -> None:
+    # Synthesized: these statuses could not be recorded.
+    body = json.dumps({"httpCode": status, "code": "ERROR", "message": "synthetic"})
+    httpx_mock.add_response(url=f"{API}/{LIVE_ID}", status_code=status, text=body)
+
+    with pytest.raises(DetailFetchError) as excinfo:
+        SmartRecruitersScraper("smartrecruiters").get_details(_job())
+
+    assert excinfo.value.status_code == status
+    assert excinfo.value.body == body
+    assert excinfo.value.error_code == "ERROR"
+    assert len(httpx_mock.get_requests()) == 1
+
+
+def test_transport_error_has_no_status(httpx_mock) -> None:
+    httpx_mock.add_exception(httpx.ConnectError("connection refused"))
+
+    with pytest.raises(DetailFetchError) as excinfo:
+        SmartRecruitersScraper("smartrecruiters").get_details(_job())
+
+    assert excinfo.value.status_code is None
+    assert excinfo.value.__cause__ is not None
+    assert len(httpx_mock.get_requests()) == 1
+
+
+@pytest.mark.parametrize("body", ["<html>maintenance</html>", "[]", '{"jobAd": {}}'])
+def test_200_that_is_not_a_posting_is_a_failed_read(httpx_mock, body: str) -> None:
+    httpx_mock.add_response(url=f"{API}/{LIVE_ID}", text=body)
+
+    with pytest.raises(DetailFetchError) as excinfo:
+        SmartRecruitersScraper("smartrecruiters").get_details(_job())
+
+    assert excinfo.value.status_code == 200
+
+
+def test_get_details_needs_an_ats_id(httpx_mock) -> None:
+    job = _job().model_copy(update={"ats_id": None})
+
+    with pytest.raises(DetailFetchError) as excinfo:
+        SmartRecruitersScraper("smartrecruiters").get_details(job)
+
+    assert excinfo.value.status_code is None
+    assert httpx_mock.get_requests() == []
+
+
+def test_get_description_reads_the_same_payload(httpx_mock) -> None:
+    httpx_mock.add_response(url=f"{API}/{LIVE_ID}", text=_fixture("live_posting.json"))
+    job = _job()
+
+    description = SmartRecruitersScraper("smartrecruiters").get_description(job)
+
+    assert description is not None and description.startswith("Our Product and Engineering (R&D)")
+    assert job.description is None
+    assert job.workplace_type == "remote"
+
+
+def test_get_description_returns_none_on_failure(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url=f"{API}/{LIVE_ID}", status_code=400, text=_fixture("wrong_company.json")
+    )
+
+    assert SmartRecruitersScraper("smartrecruiters").get_description(_job()) is None

@@ -1,0 +1,75 @@
+{
+  "id": "743999879397763",
+  "name": "Product Designer - Design Systems Team",
+  "uuid": "05f4b6c8-53b6-4d33-aeac-97843feef270",
+  "jobId": "4947b831-c61f-4935-8209-cb7ef88d5d5f",
+  "jobAdId": "b1f76428-1339-4dc1-9f1f-0a9c4d8e989c",
+  "defaultJobAd": true,
+  "refNumber": "REF1466D",
+  "company": {
+    "name": "SmartRecruiters Inc",
+    "identifier": "smartrecruiters"
+  },
+  "location": {
+    "city": "Germany",
+    "region": "REMOTE",
+    "country": "de",
+    "remote": true,
+    "hybrid": false,
+    "fullLocation": ", "
+  },
+  "releasedDate": "2023-01-19T15:12:27.142Z",
+  "creator": {
+    "name": "",
+    "avatarUrl": ""
+  },
+  "postingUrl": "https://jobs.smartrecruiters.com/smartrecruiters/743999879397763-product-designer-design-systems-team",
+  "applyUrl": "https://jobs.smartrecruiters.com/smartrecruiters/743999879397763-product-designer-design-systems-team?oga=true",
+  "jobAd": {
+    "sections": {
+      "companyDescription": {
+        "title": "Company Description",
+        "text": "<p>SmartRecruiters is a values-driven, global-minded, and well-funded tech employer on a mission to connect people to jobs at scale. As a global leader in enterprise recruitment software, SmartRecruiters offers a cloud-based global Hiring Success platform that allows teams to attract, select, and hire the best talent. 4,000 companies worldwide rely on SmartRecruiters to achieve hiring success—including brands like Bosch, LinkedIn, Skechers, and Visa—using recruitment marketing, CRM, AI, ATS, and a marketplace of 600+ connected vendors all within one scalable platform.</p>"
+      },
+      "jobDescription": {
+        "title": "Job Description",
+        "text": "<p>As part of SmartRecruiters’ Design Systems team you will ensure the excellence and quality of our products. Using your extensive knowledge in product design, systems thinking, and platform best practices, you will diplomatically evangelize and educate designers and engineers on best practices. You will help bring SmartRecruiters’ product language to the next level, by actively contributing to component design, providing specifications and establishing guidelines. You will support fellow designers who work in product teams designers by analyzing, identifying and eliminating defects in their Figma designs during the refinement phase of their projects.&#xa0;</p>"
+      },
+      "qualifications": {
+        "title": "Qualifications",
+        "text": "<ul><li>5+ years of experience in product design, at least 2+ years in systems design</li><li>Knowledgeable in all best-in-class native &amp; web guidelines</li><li>Experience in WCAG Accessibility Guidelines</li><li>Experience designing for multiple platforms (iOS, Android, Desktop, Mobile Web, etc.)&#xa0;</li><li>Master best practices for creating components and managing libraries in Figma</li><li>Excellence in craft and attention to detail</li><li>Excellent communication and documentation skills</li></ul>"
+      },
+      "additionalInformation": {
+        "title": "Additional Information",
+        "text": "<p>SmartRecruiters is proud to be an Equal Employment Opportunity employer. We do not discriminate based upon race, religion, color, national origin, gender (including pregnancy, childbirth, or related medical conditions), sexual orientation, gender identity, gender expression, age, status as a protected veteran, status as an individual with a disability, or other applicable legally protected characteristics.</p>"
+      }
+    }
+  },
+  "active": false,
+  "visibility": "PUBLIC",
+  "industry": {
+    "id": "computer_software",
+    "label": "Computer Software"
+  },
+  "function": {
+    "id": "product_management",
+    "label": "Product Management"
+  },
+  "department": {
+    "id": 18571,
+    "label": "R&D"
+  },
+  "experienceLevel": {
+    "id": "mid_senior_level",
+    "label": "Mid-Senior Level"
+  },
+  "typeOfEmployment": {
+    "id": "permanent",
+    "label": "Full-time"
+  },
+  "language": {
+    "code": "en",
+    "label": "English",
+    "labelNative": "English (US)"
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "absolute_url": "https://job-boards.greenhouse.io/anthropic/jobs/4017544008",
+  "internal_job_id": 4011709008,
+  "location": {
+    "name": "San Francisco, CA | New York City, NY | Seattle, WA"
+  },
+  "metadata": [
+    {
+      "id": 4036944008,
+      "name": "Location Type",
+      "value": "Hybrid (Travel-Required)",
+      "value_type": "single_select"
+    }
+  ],
+  "id": 4017544008,
+  "updated_at": "2026-12-01T13:29:50-05:00",
+  "requisition_id": "1135",
+  "title": "Staff+ Research Scientist, Multi-Agent",
+  "company_name": "Anthropic",
+  "first_published": "2024-04-22T12:52:37-04:00",
+  "content": "&lt;div class=&quot;content-intro&quot;&gt;&lt;h2&gt;&lt;strong&gt;About Anthropic&lt;/strong&gt;&lt;/h2&gt;\n&lt;p&gt;Anthropic’s mission is to create reliable, interpretable, and steerable AI systems. We want AI to be safe and beneficial for our users and for society as a whole. Our team is a quickly growing group of committed researchers, engineers, policy experts, and business leaders working together to build beneficial AI systems.&lt;/p&gt;&lt;/div&gt;",
+  "departments": [
+    {
+      "id": 4002061008,
+      "name": "AI Research & Engineering",
+      "child_ids": [],
+      "parent_id": null
+    }
+  ],
+  "offices": [
+    {
+      "id": 4001219008,
+      "name": "New York City, NY",
+      "location": "US",
+      "child_ids": [],
+      "parent_id": null
+    },
+    {
+      "id": 4001218008,
+      "name": "San Francisco, CA",
+      "location": "US",
+      "child_ids": [],
+      "parent_id": null
+    },
+    {
+      "id": 4001217008,
+      "name": "Seattle, WA",
+      "location": "US",
+      "child_ids": [],
+      "parent_id": null
+    }
+  ]
+}
