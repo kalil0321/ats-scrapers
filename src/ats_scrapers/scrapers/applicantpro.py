@@ -13,6 +13,7 @@ from ats_scrapers.models import ATSType, EmploymentType, Job, SalaryPeriod
 from ats_scrapers.scrapers._bs4 import bs4_soup
 from ats_scrapers.scrapers._htmltree import parse_html
 from ats_scrapers.scrapers._job_places import ISO3_TO_ISO2
+from ats_scrapers.scrapers._posting_detail import decode_references
 from ats_scrapers.scrapers._slug import require_host_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -489,7 +490,9 @@ def _required_text(value: object, field: str, tenant: str) -> str:
 def _clean_text(value: object) -> str | None:
     if value is None:
         return None
-    cleaned = " ".join(str(value).split())
+    # Titles, places and pay notes come HTML-escaped on some portals
+    # ("Municipal &amp; Land Development") and plain on others.
+    cleaned = " ".join(decode_references(str(value)).split())
     return cleaned or None
 
 
