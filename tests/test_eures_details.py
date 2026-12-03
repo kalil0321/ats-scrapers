@@ -155,6 +155,24 @@ def test_answer_without_a_vacancy_is_a_failure(httpx_mock, body) -> None:
     assert excinfo.value.body == body
 
 
+@pytest.mark.parametrize("profiles", [{"en": None}, {"de": {"title": " "}}])
+def test_profiles_without_a_title_are_not_a_live_vacancy(httpx_mock, profiles) -> None:
+    httpx_mock.add_response(url=API.format(LIVE_ID), json={"id": LIVE_ID, "jvProfiles": profiles})
+
+    with pytest.raises(DetailFetchError) as excinfo:
+        EuresScraper("eures").get_details(_job(LIVE_ID, ats_id=LIVE_ID))
+
+    assert excinfo.value.status_code == 200
+
+
+def test_the_callers_link_is_kept(httpx_mock) -> None:
+    httpx_mock.add_response(url=API.format(LIVE_ID), json=json.loads(_fixture("live.json")))
+    link = "https://europa.eu/eures/portal/jv-se/jv-details/" + LIVE_ID + "?lang=de"
+    job = Job.model_validate({**_job(LIVE_ID, ats_id=LIVE_ID).model_dump(), "url": link})
+
+    assert str(EuresScraper("eures").get_details(job).url) == link
+
+
 def test_job_without_a_vacancy_id_sends_nothing(httpx_mock) -> None:
     job = _job(LIVE_ID).model_copy(update={"url": "https://europa.eu/eures/portal/jv-se/search"})
 

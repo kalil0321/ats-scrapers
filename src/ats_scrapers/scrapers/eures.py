@@ -335,7 +335,7 @@ class EuresScraper(BaseScraper):
         fields = {
             name: value
             for name, value in read
-            if value is not None and name not in ("global_id", "raw")
+            if value is not None and name not in ("global_id", "raw", "url")
         }
         if read.raw or job.raw:
             fields["raw"] = {**(job.raw or {}), **(read.raw or {})}
@@ -1026,14 +1026,19 @@ def _vacancy_id(job: Job) -> str | None:
 
 
 
+def _titled(profile: object) -> bool:
+    title = profile.get("title") if isinstance(profile, dict) else None
+    return isinstance(title, str) and bool(title.strip())
+
+
 def _listing_row(payload: dict[str, Any], jv_id: str, job: Job) -> dict[str, Any]:
     """A detail payload in the shape of a search row, for ``_parse``. The
     original language's profile holds what the search rows carry."""
     profiles = payload["jvProfiles"]
     preferred = payload.get("preferredLanguage")
     profile = profiles.get(preferred) if isinstance(preferred, str) else None
-    if not isinstance(profile, dict):
-        profile = next((p for p in profiles.values() if isinstance(p, dict)), {})
+    if not _titled(profile):
+        profile = next((p for p in profiles.values() if _titled(p)), {})
     title = profile.get("title")
     employer = profile.get("employer")
     name = employer.get("name") if isinstance(employer, dict) else None
@@ -1043,7 +1048,9 @@ def _listing_row(payload: dict[str, Any], jv_id: str, job: Job) -> dict[str, Any
     }
     row.update(
         id=payload.get("id") or jv_id,
-        title=title if isinstance(title, str) and title.strip() else job.title,
+        # No fallback to the caller's title: a vacancy is live only when its own
+        # answer names it, and a row without a title fails in ``get_details``.
+        title=title,
         employerName=name if isinstance(name, str) else job.company,
         locationMap=_location_map(profile.get("locations")),
         creationDate=payload.get("creationDate"),
