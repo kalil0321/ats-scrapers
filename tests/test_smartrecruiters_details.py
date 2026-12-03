@@ -262,7 +262,7 @@ def test_a_new_attendance_does_not_keep_the_old_remote_flag() -> None:
     assert (silent.workplace_type, silent.is_remote) == ("remote", True)
 
 
-def test_a_final_redirect_keeps_its_status_and_body(httpx_mock) -> None:
+def test_a_not_modified_answer_keeps_its_status_and_body(httpx_mock) -> None:
     httpx_mock.add_response(url=f"{API}/{LIVE_ID}", status_code=304, text="not modified")
 
     with pytest.raises(DetailFetchError) as excinfo:

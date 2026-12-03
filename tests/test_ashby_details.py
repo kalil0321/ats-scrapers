@@ -177,7 +177,7 @@ def test_a_posting_that_does_not_name_the_job_is_not_live(httpx_mock, posting) -
     assert caught.value.body is not None
 
 
-def test_a_final_redirect_keeps_its_status_and_body(httpx_mock) -> None:
+def test_a_not_modified_answer_keeps_its_status_and_body(httpx_mock) -> None:
     httpx_mock.add_response(url=f"{LIVE_URL}?embed=js", status_code=304, text="not modified")
 
     with pytest.raises(DetailFetchError) as caught:
