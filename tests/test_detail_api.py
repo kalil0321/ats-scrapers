@@ -126,6 +126,28 @@ def test_base_get_details_default_applies_refreshed_description() -> None:
     assert job.description == "old"
 
 
+def test_base_get_details_default_returns_job_unchanged_without_a_new_description() -> None:
+    job = _job(ats_type=ATSType.CUSTOM, description="x" * 30_000)
+
+    assert _dummy_scraper(None).get_details(job) is job
+
+
+def test_base_get_details_default_caps_a_description_filled_in_place() -> None:
+    class FillingScraper(BaseScraper):
+        ats = ATSType.CUSTOM
+
+        async def afetch(self) -> list[Job]:
+            return []
+
+        def get_description(self, job: Job) -> str | None:
+            job.description = "y" * 30_000
+            return None
+
+    result = FillingScraper("dummy").get_details(_job(ats_type=ATSType.CUSTOM))
+
+    assert result.description == "y" * 25_000
+
+
 def test_base_get_details_default_truncates_long_description() -> None:
     job = _job(ats_type=ATSType.CUSTOM)
 

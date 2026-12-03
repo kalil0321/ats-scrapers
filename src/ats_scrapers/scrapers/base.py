@@ -184,13 +184,9 @@ class BaseScraper(ABC):
         # (HERP fills description, location and dates), so the hook gets a
         # detached copy and the caller's job is never touched.
         candidate = job.model_copy(deep=True)
-        description = self.get_description(candidate)
-        if description and description != candidate.description:
+        description = self.get_description(candidate) or candidate.description
+        if description and description != job.description:
             candidate = candidate.model_copy(update={"description": description[:25_000]})
-        elif candidate.description and len(candidate.description) > 25_000:
-            candidate = candidate.model_copy(
-                update={"description": candidate.description[:25_000]}
-            )
         return candidate if candidate != job else job
 
     def enrich_descriptions(self, jobs: list[Job]) -> list[Job]:
