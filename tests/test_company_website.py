@@ -60,6 +60,11 @@ def test_a_website_is_kept(value: str, expected: str) -> None:
         "https://www.linkedin.com/company/acme",
         "https://bit.ly/acme",
         "https://www.glassdoor.com/Overview/1-EI_IE2251811.htm",
+        "https://recruiter.caterer.com/",
+        "https://www.totaljobs.com/company/acme",
+        "https://www.cv-library.co.uk/company/acme",
+        "https://www.reed.co.uk/jobs/acme",
+        "https://www.jobs.ac.uk/employer/acme",
     ],
 )
 def test_a_value_that_cannot_be_the_employers_site_is_dropped(value: object) -> None:

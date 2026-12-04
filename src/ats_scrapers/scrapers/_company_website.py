@@ -35,9 +35,9 @@ NOT_WEBSITES = frozenset({
     "recruitee.com", "rippling.com", "sapsf.com", "sapsf.eu", "smartrecruiters.com", "softgarden.de",
     "softgarden.io", "successfactors.com", "successfactors.eu", "taleo.net", "teamtailor.com",
     "ultipro.com", "workable.com", "workday.com", "zohorecruit.com", "zohorecruit.eu",
-    # Job boards.
-    "glassdoor.com", "indeed.com", "monster.com", "stepstone.de", "welcometothejungle.com",
-    "ziprecruiter.com",
+    # Job boards. A SmartRecruiters hotel board links its recruiter page on caterer.com.
+    "caterer.com", "cv-library.co.uk", "glassdoor.com", "indeed.com", "jobs.ac.uk", "monster.com", "reed.co.uk",
+    "stepstone.de", "totaljobs.com", "welcometothejungle.com", "ziprecruiter.com",
     # Social profiles and link shorteners.
     "bit.ly", "facebook.com", "github.com", "instagram.com", "linkedin.com", "linktr.ee", "lnkd.in",
     "t.co", "tiktok.com", "tinyurl.com", "twitter.com", "x.com", "xing.com", "youtube.com",
