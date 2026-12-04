@@ -246,6 +246,46 @@ def test_reads_a_missing_description_from_the_posting_page(httpx_mock) -> None:
     assert cashier.raw == {"postal_code": "V3T 1V8", "industry": "Retail"}
 
 
+class _Pacer:
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+
+    async def wait(self, url: str, *, timeout: float | None = None) -> None:
+        self.asked.append(url)
+
+
+def test_a_pacer_spaces_the_posting_pages_and_not_the_list(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url=LIST_URL,
+        text=_page(
+            [_row(7, "Store Manager", "CA-Del Mar-92014"), _row(8, "Cashier", "CA-Del Mar-92014")],
+            embedded=[_posting(7)],
+        ),
+    )
+    httpx_mock.add_response(
+        url="https://acme.careerplug.com/jobs/8",
+        text=f'<html><script type="application/ld+json">{json.dumps(_posting(8))}</script></html>',
+    )
+    pacer = _Pacer()
+
+    CareerPlugScraper("acme", pacer=pacer).fetch()
+
+    assert pacer.asked == ["https://acme.careerplug.com/jobs/8"]
+
+
+def test_a_pacer_spaces_the_posting_page_of_a_single_job_site(httpx_mock) -> None:
+    httpx_mock.add_response(url=LIST_URL, status_code=302, headers={"location": "/jobs/7"})
+    httpx_mock.add_response(
+        url="https://acme.careerplug.com/jobs/7",
+        text=f'<html><script type="application/ld+json">{json.dumps(_posting(7))}</script></html>',
+    )
+    pacer = _Pacer()
+
+    CareerPlugScraper("acme", include_descriptions=False, pacer=pacer).fetch()
+
+    assert pacer.asked == ["https://acme.careerplug.com/jobs/7"]
+
+
 def test_without_descriptions_no_posting_page_is_read(httpx_mock) -> None:
     httpx_mock.add_response(
         url=LIST_URL,

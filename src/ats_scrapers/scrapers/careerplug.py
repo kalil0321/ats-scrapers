@@ -8,6 +8,11 @@ posting page without that data still shows the posting's text.
 ``include_descriptions=False`` skips the posting pages and keeps what the
 list embeds. A site with one open job sends its list to that job, which is
 then read from its posting page.
+
+The site limits the posting pages each address may read in a few minutes;
+list pages do not count. ``pacer`` spaces the posting pages, the one a
+single-job site is read from included, and can be shared by every scraper
+reading through the same address.
 """
 
 from __future__ import annotations
@@ -28,7 +33,7 @@ from ats_scrapers.scrapers._slug import require_host_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
-    from ats_scrapers.fetch import Fetcher
+    from ats_scrapers.fetch import Fetcher, HostPacer
     from ats_scrapers.scrapers._htmltree import Node
 
 LIST_URL = "https://{slug}.careerplug.com/jobs"
@@ -87,6 +92,7 @@ class CareerPlugScraper(BaseScraper):
         timeout: float = 30.0,
         include_descriptions: bool = True,
         proxy: str | None = None,
+        pacer: HostPacer | None = None,
     ) -> None:
         super().__init__(
             company_slug,
@@ -94,6 +100,7 @@ class CareerPlugScraper(BaseScraper):
             include_descriptions=include_descriptions,
             proxy=proxy,
         )
+        self.pacer = pacer
         self.company_slug = require_host_label(
             company_slug, provider="CareerPlugScraper"
         ).lower()
@@ -171,6 +178,7 @@ class CareerPlugScraper(BaseScraper):
         """The one job of a site, from its posting page."""
         url = JOB_URL.format(slug=self.company_slug, job_id=job_id)
         async with self.make_fetcher() as fetch:
+            await self._paced(url)
             response = await fetch.request("GET", url, handled=frozenset({404}))
         if response.status_code != 200:
             # Closed between the two requests.
@@ -282,7 +290,12 @@ class CareerPlugScraper(BaseScraper):
         async with self.make_fetcher() as fetch:
             await fill_missing(jobs, lambda job: self._detail(fetch, job), DETAIL_CONCURRENCY)
 
+    async def _paced(self, url: str) -> None:
+        if self.pacer is not None:
+            await self.pacer.wait(url)
+
     async def _detail(self, fetch: Fetcher, job: Job) -> None:
+        await self._paced(str(job.url))
         response = await fetch.request("GET", str(job.url), handled=frozenset({404}))
         if response.status_code != 200:
             return
