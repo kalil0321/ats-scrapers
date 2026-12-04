@@ -46,6 +46,10 @@ import httpx
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._company_website import (
+    jsonld_organization_url,
+    with_company_website,
+)
 from ats_scrapers.scrapers._slug import require_host_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -317,6 +321,8 @@ class JazzHRScraper(BaseScraper):
                     fetched_at=datetime.now(UTC),
                 )
             )
+        # The listing page's JSON-LD names the employer with its website.
+        with_company_website(jobs, jsonld_organization_url(html_text))
         return jobs
 
     def _extract_location(self, row_body: str) -> str | None:

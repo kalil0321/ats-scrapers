@@ -519,6 +519,36 @@ def test_a_given_company_name_is_kept() -> None:
     assert job.company == "bcore"
 
 
+@pytest.mark.parametrize(("same_as", "expected"), [
+    ("https://www.careers.peraton.com/", "https://www.careers.peraton.com/"),
+    ("www.ringpower.com", "https://www.ringpower.com/"),
+    (["https://www.linkedin.com/company/acme", "https://acme.com"], "https://acme.com/"),
+    ("https://cadent.icims.com", None),
+    ("", None),
+    (None, None),
+])
+def test_the_posting_names_the_employers_website(same_as, expected) -> None:
+    from ats_scrapers.scrapers.icims import _apply_jsonld_to_job
+
+    job = _icims_job("bcore")
+    _apply_jsonld_to_job(job, _detail_page({"@type": "Organization", "name": "B", "sameAs": same_as}))
+    assert (None if job.company_website is None else str(job.company_website)) == expected
+
+
+def test_a_full_read_gives_each_job_its_postings_website(httpx_mock) -> None:
+    card = _job_card("100", "Engineer")
+    httpx_mock.add_response(url=_page_url("acme", 0), text=_page([card]))
+    httpx_mock.add_response(url=_page_url("acme", 1), text=_page([]))
+    httpx_mock.add_response(
+        url="https://careers-acme.icims.com/jobs/100/engineer/job?in_iframe=1",
+        text=_detail_page({"@type": "Organization", "name": "Acme", "sameAs": "acme.com"}),
+    )
+
+    [job] = iCIMSScraper("acme").fetch()
+
+    assert str(job.company_website) == "https://acme.com/"
+
+
 @pytest.mark.parametrize(("slug", "company_name", "is_host_label"), [
     ("daytonfreight", None, True),
     ("retail-shaneco", "retail-shaneco", True),

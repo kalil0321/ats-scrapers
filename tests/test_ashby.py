@@ -19,9 +19,18 @@ API = "https://api.ashbyhq.com/posting-api/job-board/acme?includeCompensation=tr
 HOSTED = "https://jobs.ashbyhq.com/acme"
 
 
-def _hosted_pages(httpx_mock, status_code: int = 200, board: str = HOSTED) -> None:
-    """The HEAD request that tells whether the board's hosted pages are open."""
-    httpx_mock.add_response(method="HEAD", url=board, status_code=status_code)
+def _hosted_pages(
+    httpx_mock, status_code: int = 200, board: str = HOSTED, website: str | None = None
+) -> None:
+    """The board page, which tells whether the board's hosted pages are open
+    and names the employer's website."""
+    organization = {"name": "Acme", "publicWebsite": website}
+    httpx_mock.add_response(
+        method="GET",
+        url=board,
+        status_code=status_code,
+        text=_page({"organization": organization}) if status_code == 200 else "",
+    )
 
 
 def _job(jid: str = "j1", title: str = "SWE", location: str = "Remote") -> dict:
@@ -282,7 +291,7 @@ def test_a_failed_link_check_leaves_the_links_alone(httpx_mock) -> None:
 
 
 def test_an_empty_board_is_not_checked(httpx_mock) -> None:
-    """No job, no link to check: a HEAD request here would fail this test."""
+    """No job, no link to check: a request for the board page would fail this test."""
     httpx_mock.add_response(url=API, json={"jobs": []})
 
     assert AshbyScraper("acme").fetch() == []
@@ -297,6 +306,68 @@ def test_api_jobs_never_touch_the_hosted_board(httpx_mock) -> None:
     (job,) = AshbyScraper("acme").fetch()
 
     assert "source" not in (job.raw or {})
+
+
+# --- the employer's website ---------------------------------------------------
+
+
+def test_board_page_names_the_employers_website(httpx_mock) -> None:
+    """The request that checks the hosted pages reads the board page, whose
+    organisation block names the employer's site."""
+    _hosted_pages(httpx_mock, website="https://acme.com/")
+    httpx_mock.add_response(url=API, json={"jobs": [_job("j1"), _job("j2")]})
+
+    jobs = AshbyScraper("acme").fetch()
+
+    assert [str(job.company_website) for job in jobs] == ["https://acme.com/"] * 2
+
+
+def test_closed_hosted_pages_take_the_website_from_the_embed_view(httpx_mock) -> None:
+    httpx_mock.add_response(url=API, json={"jobs": [_job()]})
+    _hosted_pages(httpx_mock, status_code=404)
+    httpx_mock.add_response(url=EMBED_BOARD, text=_page({"organization": {"publicWebsite": "acme.com"}}))
+
+    (job,) = AshbyScraper("acme").fetch()
+
+    assert str(job.company_website) == "https://acme.com/"
+
+
+def test_hosted_board_takes_the_website_from_its_listing(httpx_mock) -> None:
+    _hosted_pages(httpx_mock)
+    httpx_mock.add_response(url=API, status_code=404)
+    organization = {"name": "Acme", "publicWebsite": "https://www.acme.io"}
+    httpx_mock.add_response(
+        url=EMBED_BOARD,
+        text=_page({"organization": organization, "jobBoard": {"jobPostings": [_posting("p1")]}}),
+    )
+    httpx_mock.add_response(url=f"{BOARD}/p1?embed=js", text=_detail("p1"))
+
+    (job,) = AshbyScraper("acme", include_descriptions=False).fetch()
+
+    assert str(job.company_website) == "https://www.acme.io/"
+
+
+@pytest.mark.parametrize(
+    "website",
+    [None, "", "https://jobs.ashbyhq.com/acme", "https://www.linkedin.com/company/acme"],
+)
+def test_a_board_without_a_website_of_its_own_names_none(httpx_mock, website) -> None:
+    _hosted_pages(httpx_mock, website=website)
+    httpx_mock.add_response(url=API, json={"jobs": [_job()]})
+
+    (job,) = AshbyScraper("acme").fetch()
+
+    assert job.company_website is None
+
+
+def test_an_unreadable_board_page_leaves_the_links_and_names_no_website(httpx_mock) -> None:
+    httpx_mock.add_response(url=API, json={"jobs": [_job()]})
+    httpx_mock.add_response(method="GET", url=HOSTED, text="<html><body>Jobs</body></html>")
+
+    (job,) = AshbyScraper("acme").fetch()
+
+    assert str(job.url) == f"{HOSTED}/j1"
+    assert job.company_website is None
 
 
 def test_hosted_page_without_a_board_is_not_found(httpx_mock) -> None:

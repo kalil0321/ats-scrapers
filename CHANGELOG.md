@@ -31,6 +31,15 @@ All notable changes to **ats-scrapers** are documented here. The project follows
     a board whose own page is gone raises `PostingClosedError`.
   - SmartRecruiters: an answer naming the posting with `"active": false`
     raises `PostingClosedError`.
+- `Job.company_website`: the employer's own website as its board links it.
+  JOIN (`company.url`), JazzHR (the listing's JSON-LD), Eightfold (the domain
+  the board answers for) and Ashby (`organization.publicWebsite`) set it on
+  every job of a board. With descriptions on, Breezy (the header's website
+  button) and iCIMS (`hiringOrganization.sameAs`) set it on each job whose
+  page was read. A link to an ATS, a job board, a social profile or a link
+  shortener is dropped. No extra request: Ashby's check that its hosted pages
+  are open becomes a GET of the board page (5 to 6 kB compressed) instead of
+  a HEAD.
 
 ### Changed
 

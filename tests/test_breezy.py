@@ -262,3 +262,64 @@ def test_breezy_legacy_remote_flag_does_not_imply_a_workplace_type() -> None:
     assert job.is_remote is True and job.workplace_type is None
     item["location"]["remote_details"] = {"value": "hybrid"}
     assert scraper._parse_position(item).workplace_type == "hybrid"
+
+
+# --- The employer's website -------------------------------------------------
+
+BOARD = "https://apption.breezy.hr"
+
+
+def _position_page(website: str) -> str:
+    """A position page's header, as Breezy serves it: the website button's
+    label is a placeholder translated in the browser."""
+    return (
+        '<html><body><div class="header headerStyle"><ul class="links">'
+        '<li class="link misc company">'
+        f'<a href="{website}" class="bzyButtonColor">'
+        '<span class="polygot">%HEADER_COMPANY_WEBSITE%</span></a></li>'
+        '<li class="link misc social">'
+        '<a href="https://www.glassdoor.com/Overview/1-EI_IE2251811.htm" aria-label="Glassdoor">'
+        '<i class="fa fa-glassdoor"></i></a></li>'
+        "</ul></div><div class='description'>Build things.</div></body></html>"
+    )
+
+
+def _apption(httpx_mock, website: str) -> None:
+    position = {**_position(pos_id="p1"), "url": f"{BOARD}/p/p1"}
+    httpx_mock.add_response(url=f"{BOARD}/json", json=[position])
+    httpx_mock.add_response(url=f"{BOARD}/p/p1", text=_position_page(website))
+
+
+def test_position_page_names_the_employers_website(httpx_mock) -> None:
+    _apption(httpx_mock, "https://www.apption.com")
+
+    (job,) = BreezyScraper("apption").fetch()
+
+    assert str(job.company_website) == "https://www.apption.com/"
+    assert job.description == "Build things."
+
+
+def test_a_website_button_back_to_the_board_names_none(httpx_mock) -> None:
+    _apption(httpx_mock, "https://apption.breezy.hr/")
+
+    (job,) = BreezyScraper("apption").fetch()
+
+    assert job.company_website is None
+
+
+def test_a_page_without_a_website_button_names_none(httpx_mock) -> None:
+    httpx_mock.add_response(url=URL, json=[_position()])
+
+    (job,) = BreezyScraper("acme").fetch()
+
+    assert job.company_website is None
+
+
+def test_a_job_described_later_takes_the_website_too(httpx_mock) -> None:
+    _apption(httpx_mock, "https://www.apption.com")
+    scraper = BreezyScraper("apption", include_descriptions=False)
+    (job,) = scraper.fetch()
+    assert job.company_website is None
+
+    assert scraper.get_description(job) == "Build things."
+    assert str(job.company_website) == "https://www.apption.com/"
