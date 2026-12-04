@@ -22,6 +22,8 @@ the employer's sections (``CorporateDescriptionStr``,
 a full read is best-effort so published rows carry descriptions when Oracle
 exposes them. ``get_description`` reads one posting's detail through a
 connection it keeps, and raises when the detail cannot be read.
+``get_details`` reads it once on the same connection, to fill a job or
+tell that its posting is closed.
 
 Pass the full base URL (and optionally a site number) as the slug.
 """
@@ -40,9 +42,10 @@ from urllib.parse import urlparse
 
 import httpx
 
-from ats_scrapers.exceptions import ScraperError
+from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
 from ats_scrapers.fetch import borrowed_transport, proxy_url_from_env
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._details import response_error, transport_error
 from ats_scrapers.scrapers._engagement import engagement_from_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -160,6 +163,54 @@ class OracleScraper(BaseScraper):
         self._detail_lock = threading.Lock()
         self._listing_gate = asyncio.Semaphore(LISTING_CONCURRENCY)
 
+    def get_details(self, job: Job) -> Job:
+        """Read the posting's detail once and return a filled copy of ``job``:
+        title, location, dates, employment fields, description and ``raw``.
+
+        Raises :class:`PostingClosedError` when Oracle no longer posts the
+        requisition and :class:`DetailFetchError` when the detail cannot be
+        read. No retry; never mutates ``job``.
+        """
+        base, site = self._detail_tenant(job)
+        source_id = _oracle_source_id(job)
+        if not source_id:
+            raise DetailFetchError(
+                "Oracle job has no requisition id", status_code=None, url=str(job.url)
+            )
+        url = _detail_request_url(base, source_id)
+        response = self._request_detail(url)
+        detail = _detail_answer(url, response)
+        if detail is None:
+            # A requisition no longer posted answers 200 with an empty
+            # ``items`` list, not 404. The ById finder ignores the site
+            # number and the language, so a live posting of the tenant always
+            # comes back.
+            raise PostingClosedError(f"Oracle no longer posts requisition {source_id}: {url}")
+        title = detail.get("Title")
+        if str(detail.get("Id") or "") != source_id or not (
+            isinstance(title, str) and title.strip()
+        ):
+            # A requisition is live only when its own record names it: its id and title.
+            raise response_error("Oracle", url, response, reason="a record that does not name it")
+        try:
+            read = self._parse_job(_as_listing(detail), base, site)
+            # A known text wins over the record's summary; the record's own
+            # sections still replace it, and the employer's boilerplate fills
+            # in only when no posting text is known.
+            read.description = job.description or read.description
+            _apply_detail(read, detail)
+        except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
+            raise response_error("Oracle", url, response, reason="a malformed record") from exc
+        filled = job.model_copy(deep=True)
+        for name in type(job).model_fields:
+            value = getattr(read, name)
+            if name not in _CALLER_FIELDS and value is not None and value != "":
+                setattr(filled, name, value)
+        filled.raw = {**(job.raw or {}), **(read.raw or {})}
+        if deadline := _parse_iso(detail.get("ExternalPostedEndDate")):
+            filled.application_deadline = deadline
+        return filled
+
     def get_description(self, job: Job) -> str | None:
         """Read the posting's detail: its text, and the fields only the
         detail carries.
@@ -173,7 +224,7 @@ class OracleScraper(BaseScraper):
         source_id = _oracle_source_id(job)
         if not source_id or not base.startswith(("http://", "https://")):
             return None
-        detail = self._read_detail(_detail_url(base), source_id)
+        detail = self._read_detail(_detail_request_url(base, source_id))
         copy = job.model_copy()
         if detail is not None:
             _apply_detail(copy, detail)
@@ -188,7 +239,23 @@ class OracleScraper(BaseScraper):
         if finalizer is not None:
             finalizer()
 
-    def _read_detail(self, url: str, source_id: str) -> dict[str, Any] | None:
+    def _detail_tenant(self, job: Job) -> tuple[str, str]:
+        """``(host root, site)`` of the tenant ``job`` is read from: the
+        slug's, else the job URL's."""
+        base, site = _normalize_oracle_target(self.company_slug)
+        if not base.startswith(("http://", "https://")):
+            base, site = _normalize_oracle_target(str(job.url))
+        host, sep, _ = (job.ats_id or "").rpartition(":")
+        if sep and host and host.casefold() != (urlparse(base).hostname or "").casefold():
+            # Another tenant answers this id with an empty list, which reads as closed.
+            raise DetailFetchError(
+                f"Oracle job {job.ats_id} is not on the tenant {base}",
+                status_code=None,
+                url=str(job.url),
+            )
+        return base, site
+
+    def _read_detail(self, url: str) -> dict[str, Any] | None:
         failure = ""
         delay = 0.0
         for attempt in range(1, DETAIL_ATTEMPTS + 1):
@@ -196,36 +263,38 @@ class OracleScraper(BaseScraper):
                 time.sleep(delay)
             delay = min(1.5 * 2 ** (attempt - 1), DETAIL_MAX_DELAY)
             try:
-                response = self._detail_client().get(url, params=_detail_params(source_id))
-            except httpx.TransportError as exc:
-                failure = type(exc).__name__
+                response = self._request_detail(url)
+            except DetailFetchError as exc:
+                if not isinstance(exc.__cause__, httpx.TransportError):
+                    raise
+                failure = type(exc.__cause__).__name__
                 continue
-            except httpx.HTTPError as exc:
-                # A body that cannot be decoded, a redirect loop: not transient.
-                raise ScraperError(
-                    f"Oracle ({url}) could not read the detail of {source_id}: "
-                    f"{type(exc).__name__}: {exc}"
-                ) from exc
             if response.status_code in _RETRYABLE_STATUSES:
                 failure = str(response.status_code)
                 retry_after = response.headers.get("Retry-After", "")
                 if retry_after.isdigit():
                     delay = min(float(retry_after), DETAIL_MAX_DELAY)
                 continue
-            if response.status_code != 200:
-                raise ScraperError(
-                    f"Oracle ({url}) returned {response.status_code} for the detail of {source_id}"
-                )
-            try:
-                return _detail_record(response.json())
-            except ValueError as exc:
-                raise ScraperError(
-                    f"Oracle ({url}) answered the detail of {source_id} with an unreadable body"
-                ) from exc
+            return _detail_answer(url, response)
         raise ScraperError(
-            f"Oracle ({url}) could not give the detail of {source_id} in "
+            f"Oracle could not give the detail {url} in "
             f"{DETAIL_ATTEMPTS} attempts (last: {failure})"
         )
+
+    def _request_detail(self, url: str) -> httpx.Response:
+        """GET one detail on the kept connection. Raises
+        :class:`DetailFetchError` when no answer came."""
+        try:
+            return self._detail_client().get(url)
+        except httpx.TransportError as exc:
+            raise transport_error("Oracle", url, exc) from exc
+        except httpx.HTTPError as exc:
+            # A body that cannot be decoded, a redirect loop: not transient.
+            raise DetailFetchError(
+                f"Oracle could not read the detail {url}: {type(exc).__name__}: {exc}",
+                status_code=None,
+                url=url,
+            ) from exc
 
     def _detail_client(self) -> httpx.Client:
         """The client ``get_description`` reads with, kept open between calls:
@@ -571,6 +640,10 @@ def _detail_params(source_id: str) -> dict[str, str]:
     return {"finder": f"ById;Id={source_id}", "onlyData": "true"}
 
 
+def _detail_request_url(base: str, source_id: str) -> str:
+    return str(httpx.URL(_detail_url(base), params=_detail_params(source_id)))
+
+
 def _detail_record(data: Any) -> dict[str, Any] | None:
     """The requisition in a detail answer; ``None`` when it holds none (the
     posting is no longer posted). ``ValueError`` for any other shape, which
@@ -579,6 +652,35 @@ def _detail_record(data: Any) -> dict[str, Any] | None:
     if not isinstance(items, list) or (items and not isinstance(items[0], dict)):
         raise ValueError("the detail answer holds no requisition list")
     return items[0] if items else None
+
+
+def _detail_answer(url: str, response: httpx.Response) -> dict[str, Any] | None:
+    """The requisition in a detail response, ``None`` when it holds none.
+    Raises :class:`DetailFetchError` for any other answer."""
+    if response.status_code != 200:
+        # Oracle's error bodies are plain text without an error code.
+        raise response_error("Oracle", url, response)
+    try:
+        return _detail_record(response.json())
+    except ValueError as exc:
+        raise response_error("Oracle", url, response, reason="an unreadable body") from exc
+
+
+# Fields of a ``get_details`` result that stay as the caller's job has them.
+_CALLER_FIELDS = frozenset(
+    {"global_id", "uuid", "url", "company", "ats_type", "ats_id", "fetched_at", "raw"}
+)
+
+
+def _as_listing(detail: dict[str, Any]) -> dict[str, Any]:
+    """A detail record under the names a listing record uses, for
+    ``_parse_job``. ``RequisitionId`` is Oracle's internal key, which the
+    listing does not carry; ``Category`` is the job family's name."""
+    item = {key: value for key, value in detail.items() if key != "RequisitionId"}
+    for key, fallback in (("JobFamily", "Category"), ("PostedDate", "ExternalPostedStartDate")):
+        if not item.get(key):
+            item[key] = detail.get(fallback)
+    return item
 
 
 def _apply_detail(job: Job, detail: dict[str, Any]) -> None:

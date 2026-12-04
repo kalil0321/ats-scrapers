@@ -1,0 +1,49 @@
+{
+  "items": [
+    {
+      "Id": "210630654",
+      "Title": "Asset Management - Java Developer, Operations Technology - Associate/Vice President",
+      "Category": "Software Engineering",
+      "RequisitionType": "Professional",
+      "RequisitionId": 300069968900937,
+      "ExternalPostedStartDate": "2026-12-01T07:53:12+00:00",
+      "JobSchedule": "Full time",
+      "ContractType": null,
+      "ExternalPostedEndDate": null,
+      "JobFamilyId": 300000086152753,
+      "GeographyId": 300000020278183,
+      "ExternalDescriptionStr": "<p><span><strong>Job Responsibilities</strong></span></p>\n<ul>\n <li><span>Responsible for managing and developing core module projects for the operation platform;</span></li>\n <li><span>Promote the company's financial technology work, keep up with the development of Fin tech, continuously absorb and introduce new technology systems, empower business, and enhance the company's competitiveness</span></li>\n</ul>",
+      "CorporateDescriptionStr": "J.P. Morgan is a global leader in financial services, providing strategic advice and products to the world’s most prominent corporations, governments, wealthy individuals and institutional investors. Our first-class business in a first-class way approach to serving clients drives everything we do. We strive to build trusted, long-term partnerships to help our clients achieve their business objectives.",
+      "OrganizationDescriptionStr": "<p class=\"MsoNormal\">J.P. Morgan Asset &amp; Wealth Management delivers industry-leading investment management and private banking solutions.</p>",
+      "ShortDescriptionStr": "Seeking a Developer with extensive experience and understanding of the asset management investment business to join our Operations Tech",
+      "ContentLocale": "en",
+      "PrimaryLocation": "Shanghai, China",
+      "PrimaryLocationCountry": "CN",
+      "ApplyWhenNotPostedFlag": false,
+      "ExternalQualificationsStr": "",
+      "ExternalResponsibilitiesStr": "",
+      "JobFunctionCode": "TEC",
+      "WorkplaceTypeCode": null,
+      "WorkplaceType": "",
+      "Organization": null,
+      "WorkerType": null,
+      "JobType": null,
+      "LegalEmployer": null,
+      "BusinessUnit": null,
+      "Department": null,
+      "JobFunction": "Technology"
+    }
+  ],
+  "count": 1,
+  "hasMore": false,
+  "limit": 499,
+  "offset": 0,
+  "links": [
+    {
+      "rel": "self",
+      "href": "https://jpmc.fa.oraclecloud.com:443/hcmRestApi/resources/11.13.18.05/recruitingCEJobRequisitionDetails",
+      "name": "recruitingCEJobRequisitionDetails",
+      "kind": "collection"
+    }
+  ]
+}
