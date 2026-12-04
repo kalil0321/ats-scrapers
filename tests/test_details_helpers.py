@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, ClassVar
 
 import httpx
@@ -142,6 +143,38 @@ def test_default_headers_go_through_a_proxy_route_too(
         lambda self, method, url, headers=None: sent.append(headers) or httpx.Response(200),
     )
 
-    detail_request(_WithHeaders("acme", proxy=""), URL)
+    detail_request(_WithHeaders("acme", proxy="http://proxy.example:8080"), URL)
 
-    assert sent == [{"User-Agent": "acme-agent", "Accept": "application/json"}]
+    assert recording[0]["proxy"] == "http://proxy.example:8080"
+    assert dict(sent[0]) == {"user-agent": "acme-agent", "accept": "application/json"}
+
+
+def test_an_override_replaces_its_default_whatever_its_case() -> None:
+    seen: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200)
+
+    scraper = _WithHeaders("acme", transport=httpx.MockTransport(answer))  # type: ignore[arg-type]
+
+    detail_request(scraper, URL, headers={"accept": "text/html"})
+
+    assert seen[0].headers.get_list("Accept") == ["text/html"]
+
+
+def test_reads_through_one_async_transport_share_one_event_loop() -> None:
+    loops: list[asyncio.AbstractEventLoop] = []
+
+    class AsyncOnly(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            loops.append(asyncio.get_running_loop())
+            return httpx.Response(200)
+
+    scraper = _Scraper("acme", transport=AsyncOnly())
+
+    detail_request(scraper, URL)
+    detail_request(scraper, URL)
+
+    assert len(loops) == 2
+    assert loops[0] is loops[1]

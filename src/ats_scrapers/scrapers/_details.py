@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import threading
+import weakref
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -60,12 +63,15 @@ def detail_request(
     async, else its proxy, else the proxy the environment names (``""`` is a
     direct route). The scraper's ``default_headers`` go with it, ``headers``
     over them. Raises ``httpx.HTTPError`` when no answer came."""
-    headers = {**(type(scraper).default_headers or {}), **(headers or {})} or None
+    merged = httpx.Headers(type(scraper).default_headers or {})
+    merged.update(headers or {})  # case-insensitive: an override replaces its default
     transport = scraper.transport
     if transport is not None and not isinstance(transport, httpx.BaseTransport):
-        return scraper._run_sync(
-            _async_request(scraper, transport, method, url, headers, follow_redirects)
-        )
+        request = _async_request(scraper, transport, method, url, merged, follow_redirects)
+        loop = _transport_loop(transport)
+        if loop is None:
+            return scraper._run_sync(request)
+        return asyncio.run_coroutine_threadsafe(request, loop).result()
     if transport is not None:
         client = httpx.Client(
             timeout=scraper.timeout,
@@ -82,7 +88,37 @@ def detail_request(
             trust_env=proxy != "",
         )
     with client:
-        return client.request(method, url, headers=headers)
+        return client.request(method, url, headers=merged)
+
+
+_LOOPS: weakref.WeakKeyDictionary[httpx.AsyncBaseTransport, asyncio.AbstractEventLoop] = (
+    weakref.WeakKeyDictionary()
+)
+_LOOPS_LOCK = threading.Lock()
+
+
+def _transport_loop(transport: httpx.AsyncBaseTransport) -> asyncio.AbstractEventLoop | None:
+    """The event loop that drives ``transport`` for detail reads, one per
+    transport, so the connections it keeps always meet the loop they were
+    opened on. ``None`` for a transport that cannot be referenced weakly."""
+    with _LOOPS_LOCK:
+        loop = _LOOPS.get(transport)
+        if loop is not None:
+            return loop
+        loop = asyncio.new_event_loop()
+        try:
+            _LOOPS[transport] = loop
+        except TypeError:
+            loop.close()
+            return None
+
+        def drive() -> None:
+            loop.run_forever()
+            loop.close()
+
+        threading.Thread(target=drive, name="detail-reads", daemon=True).start()
+        weakref.finalize(transport, loop.call_soon_threadsafe, loop.stop)
+        return loop
 
 
 async def _async_request(
@@ -90,7 +126,7 @@ async def _async_request(
     transport: httpx.AsyncBaseTransport,
     method: str,
     url: str,
-    headers: dict[str, str] | None,
+    headers: httpx.Headers,
     follow_redirects: bool,
 ) -> httpx.Response:
     async with httpx.AsyncClient(
