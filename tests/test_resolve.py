@@ -265,6 +265,11 @@ RESOLVES = [
         "&validator=8c908dcfa179ca5a04fcfd42e363083d&lang=SE",
     ),
     (
+        "https://k33854.coveto.de/job-anlagenmechaniker-m-w-d-muenchen-2008.html",
+        ATSType.COVETO,
+        "k33854",
+    ),
+    (
         "https://bemobile.careerplug.com/jobs/3692843",
         ATSType.CAREERPLUG,
         "bemobile",

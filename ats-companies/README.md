@@ -38,6 +38,7 @@ Acme Corp,acme,https://acme.greenhouse.io
 | breezy | `https://<slug>.breezy.hr` |
 | careerplug | `https://<slug>.careerplug.com/jobs` |
 | cornerstone | `https://<slug>.csod.com` |
+| coveto | `https://<slug>.coveto.de/public/jobs/` |
 | darwinbox | `https://<slug>.darwinbox.{in,com}/ms/candidate/careers` |
 | eightfold | `https://<slug>.eightfold.ai/careers` |
 | gem | `https://jobs.gem.com/<slug>` |
