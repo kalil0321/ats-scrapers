@@ -89,15 +89,19 @@ def detail_request(
     headers: dict[str, str] | None = None,
     follow_redirects: bool = True,
 ) -> httpx.Response:
-    """Send one detail request on ``scraper``'s route: its transport, sync or
-    async, else its proxy, else the proxy the environment names (``""`` is a
-    direct route). Raises ``httpx.HTTPError`` when no answer came."""
+    """Send one detail request on ``scraper``'s route: its transport, else its
+    proxy, else the proxy the environment names (``""`` is a direct route).
+    The scraper's ``default_headers`` go with it; ``headers`` replace them
+    whatever their case. Raises ``httpx.HTTPError`` when no answer came.
+
+    An async-only transport belongs to the event loop it was made for (see
+    ``BaseScraper.transport``), so this synchronous read never drives it: it
+    goes out on the proxy instead.
+    """
+    merged = httpx.Headers(type(scraper).default_headers or {})
+    merged.update(headers or {})
     transport = scraper.transport
-    if transport is not None and not isinstance(transport, httpx.BaseTransport):
-        return scraper._run_sync(
-            _async_request(scraper, transport, method, url, headers, follow_redirects)
-        )
-    if transport is not None:
+    if isinstance(transport, httpx.BaseTransport):
         client = httpx.Client(
             timeout=scraper.timeout,
             follow_redirects=follow_redirects,
@@ -113,23 +117,7 @@ def detail_request(
             trust_env=proxy != "",
         )
     with client:
-        return client.request(method, url, headers=headers)
-
-
-async def _async_request(
-    scraper: BaseScraper,
-    transport: httpx.AsyncBaseTransport,
-    method: str,
-    url: str,
-    headers: dict[str, str] | None,
-    follow_redirects: bool,
-) -> httpx.Response:
-    async with httpx.AsyncClient(
-        timeout=scraper.timeout,
-        follow_redirects=follow_redirects,
-        transport=borrowed_transport(transport),
-    ) as client:
-        return await client.request(method, url, headers=headers)
+        return client.request(method, url, headers=merged)
 
 
 def _text(response: Any) -> str | None:

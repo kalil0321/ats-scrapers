@@ -7,14 +7,26 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
-- `BaseScraper.get_details(job)` returns an enriched copy of a job from the
-  provider's per-job detail request. Native implementations raise `DetailFetchError` when that request fails, with the
-  answer's `status_code`, `url`, the start of its `body` and the source's
-  `error_code`, so callers can tell a closed posting (a 404, or Workday's
-  403 `S22`) from a rate limit; the default adapts the provider's existing
-  `get_description` and cannot report failures that method swallows.
-  Workday returns every location, the attendance and the posting dates
-  alongside the description.
+- `BaseScraper.get_details(job)` returns an enriched copy of a job, read from
+  the source's page or API for that one posting, to tell whether a posting
+  that left its listing is closed. Native implementations send as few
+  requests as the source allows, without retry. A failed read raises
+  `DetailFetchError` with the answer's `status_code`, `url`, the start of its
+  `body` and the source's `error_code`; an implementation that reads closure
+  from the answer itself raises `PostingClosedError`. An answer that does not
+  name the posting (its title, and its id on EURES, Phenom and Oracle) is a
+  `DetailFetchError`, never a live posting. The default adapts the
+  provider's `get_description` and cannot report failures that method
+  swallows. How each native source signals a closed posting:
+  - Workday: `DetailFetchError` with status 404, or 403 with error code `S22`.
+  - EURES: `DetailFetchError` with status 404 and error code
+    `se.jv.error.notAvailable`.
+  - Phenom: `DetailFetchError` with status 410; a served posting whose status
+    is closed, expired or filled raises `PostingClosedError`.
+  - Oracle: an empty result for the requisition raises `PostingClosedError`.
+  - SuccessFactors: a job page whose "position filled" notice stands in for
+    the posting, or a legacy page's "no longer available" message, raises
+    `PostingClosedError`.
 - onlyfy career pages (`onlyfy`).
 - Pandapé career pages (`pandape`).
 - CareerPlug hiring sites (`careerplug`).

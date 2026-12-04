@@ -363,3 +363,49 @@ def test_workday_get_details_reports_a_session_that_cannot_start(monkeypatch: py
     assert excinfo.value.status_code is None
     assert excinfo.value.url == DETAIL_URL
     assert isinstance(excinfo.value.__cause__, ScraperError)
+
+
+def test_workday_get_description_lets_a_session_that_cannot_start_propagate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def no_session(self: WorkdayScraper, url: str) -> object:
+        raise ScraperError("Workday: httpcloak could not start a session: boom")
+
+    monkeypatch.setattr(WorkdayScraper, "_detail_client", no_session)
+
+    with pytest.raises(ScraperError, match="could not start a session") as excinfo:
+        WorkdayScraper(TENANT).get_description(_workday_job())
+
+    assert not isinstance(excinfo.value, DetailFetchError)
+
+
+class _AsyncOnly(httpx.AsyncBaseTransport):
+    """An async-only transport, which synchronous detail reads must leave alone."""
+
+    def __init__(self) -> None:
+        self.sent = 0
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.sent += 1
+        return httpx.Response(500)
+
+
+def test_workday_get_details_leaves_an_async_only_transport_to_its_loop(httpx_mock) -> None:
+    httpx_mock.add_response(url=DETAIL_URL, json=_detail_payload())
+    httpx_mock.add_response(url=DETAIL_URL, json=_detail_payload())
+    transport = _AsyncOnly()
+    scraper = WorkdayScraper(TENANT, transport=transport)
+
+    for _ in range(2):
+        assert scraper.get_details(_workday_job()).description == "Build & ship"
+
+    assert transport.sent == 0
+
+
+def test_workday_get_details_reports_a_failure_beside_an_async_only_transport(httpx_mock) -> None:
+    httpx_mock.add_exception(httpx.ConnectError("refused"), url=DETAIL_URL)
+
+    with pytest.raises(DetailFetchError) as excinfo:
+        WorkdayScraper(TENANT, transport=_AsyncOnly()).get_details(_workday_job())
+
+    assert excinfo.value.status_code is None
