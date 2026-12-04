@@ -274,3 +274,22 @@ def test_get_description_retries_a_transient_status(httpx_mock) -> None:
 
     assert description is not None and "1Password is growing." in description
     assert len(httpx_mock.get_requests()) == 2
+
+
+@pytest.mark.parametrize("value", ["$240K - $320K", {"title": "US"}, []])
+def test_tiers_that_are_not_a_list_keep_the_callers(httpx_mock, value) -> None:
+    page = _fixture("live_posting.html")
+    start = page.index("{", page.index("window.__appData"))
+    data, _ = json.JSONDecoder().raw_decode(page, start)
+    posting = {
+        **data["posting"],
+        "compensationTiers": value,
+        "compensationTierSummary": "$240K - $320K",
+    }
+    httpx_mock.add_response(url=f"{LIVE_URL}?embed=js", text=_page_with_posting(posting))
+    known = [{"id": "t1", "title": "US Remote", "tierSummary": "$240K - $320K"}]
+
+    read = AshbyScraper("1password").get_details(_job(raw={"compensation_tiers": known}))
+
+    assert read.raw is not None
+    assert read.raw["compensation_tiers"] == known

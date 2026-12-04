@@ -187,7 +187,9 @@ class AshbyScraper(BaseScraper):
         if isinstance(deadline := detail.get("applicationDeadline"), str):
             read.application_deadline = _parse_iso(deadline)
         if job.raw:
-            read.raw = {**job.raw, **(read.raw or {})}
+            # A value the page leaves empty does not wipe the caller's.
+            fresh = {key: value for key, value in (read.raw or {}).items() if value is not None}
+            read.raw = {**job.raw, **fresh}
             read.raw.pop("is_listed", None)
         if detail.get("isListed") is False:  # reachable by its link, off the board
             read.raw = {**(read.raw or {}), "is_listed": False}
@@ -562,12 +564,19 @@ def _hosted_item(
     summary = detail.get("compensationTierSummary") or posting.get("compensationTierSummary")
     scrapeable = detail.get("scrapeableCompensationSalarySummary")
     # A posting page's tiers carry a title and summary each, without components.
-    tiers = detail.get("compensationTiers") or posting.get("compensationTiers")
+    tiers = next(
+        (
+            value
+            for value in (detail.get("compensationTiers"), posting.get("compensationTiers"))
+            if isinstance(value, list) and value
+        ),
+        None,
+    )
     if summary or scrapeable or tiers:
         item["compensation"] = {
             "compensationTierSummary": summary,
             "scrapeableCompensationSalarySummary": scrapeable,
-            "compensationTiers": tiers if isinstance(tiers, list) else None,
+            "compensationTiers": tiers,
         }
     return item
 
