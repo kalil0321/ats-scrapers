@@ -15,6 +15,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   `get_description` and cannot report failures that method swallows.
   Workday returns every location, the attendance and the posting dates
   alongside the description.
+- onapply career sites, including those whose page forwards to the
+  employer's own website (`onapply`).
 - onlyfy career pages (`onlyfy`).
 - Pandapé career pages (`pandape`).
 - CareerPlug hiring sites (`careerplug`).
