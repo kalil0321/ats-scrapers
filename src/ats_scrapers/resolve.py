@@ -106,6 +106,7 @@ _PATH_HOSTS: dict[str, ATSType] = {
 # Subdomain tenants: https://{slug}.{suffix}/...
 _SUBDOMAIN_SUFFIXES: dict[str, ATSType] = {
     ".onlyfy.jobs": ATSType.ONLYFY,
+    ".coveto.de": ATSType.COVETO,
     ".pandape.infojobs.com.br": ATSType.PANDAPE,
     ".applicantpro.com": ATSType.APPLICANTPRO,
     ".careerplug.com": ATSType.CAREERPLUG,
@@ -138,6 +139,7 @@ _PLATFORM_HOSTS = frozenset({
     "www.pandape.infojobs.com.br",
     "empregos.pandape.infojobs.com.br",
     "www.onlyfy.jobs",
+    "app.coveto.de",
 })
 
 # Full-URL tenants: the scraper's slug IS the careers URL.
