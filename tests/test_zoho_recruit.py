@@ -107,6 +107,27 @@ def test_a_site_on_the_employers_own_domain_is_read_there(httpx_mock) -> None:
     assert job.ats_type is ATSType.ZOHO_RECRUIT
 
 
+def test_an_own_domain_site_follows_a_redirect_on_its_host(httpx_mock) -> None:
+    httpx_mock.add_response(url=OWN_PORTAL, status_code=301, headers={"Location": "/jobs/Careers/?lang=en"})
+    httpx_mock.add_response(url=f"{OWN_PORTAL}/?lang=en", text=_portal_page([_job()]))
+
+    [job] = ZohoRecruitScraper(OWN_PORTAL).fetch()
+
+    assert job.ats_id == "9001"
+
+
+@pytest.mark.parametrize(
+    "location",
+    ["https://careers.other-company.com/jobs/Careers", "http://169.254.169.254/latest/meta-data", ""],
+)
+def test_an_own_domain_site_is_not_followed_off_its_host(httpx_mock, location: str) -> None:
+    # Only the site's own host is read: a redirect elsewhere is a site that moved.
+    httpx_mock.add_response(url=OWN_PORTAL, status_code=302, headers={"Location": location} if location else {})
+
+    with pytest.raises(CompanyNotFoundError, match="redirects to"):
+        ZohoRecruitScraper(OWN_PORTAL).fetch()
+
+
 def test_company_on_an_own_domain_falls_back_to_the_host(httpx_mock) -> None:
     httpx_mock.add_response(url=OWN_PORTAL, text=_portal_page([_job()], company=None))
 
@@ -442,6 +463,9 @@ def test_an_unusable_slug_is_refused(slug: str) -> None:
         "https://10.0.0.1/jobs/Careers",
         "https://user:secret@careers.acme-builders.com/jobs/Careers",
         "ftp://careers.acme-builders.com/jobs/Careers",
+        "https://careers.acme-builders.com:8443/jobs/Careers",
+        "https://[2606:4700:4700::1111]/jobs/Careers",
+        "https://8.8.8.8/jobs/Careers",
     ],
 )
 def test_an_own_domain_address_must_be_public(slug: str) -> None:
