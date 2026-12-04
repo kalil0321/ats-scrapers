@@ -270,3 +270,16 @@ def test_a_not_modified_answer_keeps_its_status_and_body(httpx_mock) -> None:
 
     assert excinfo.value.status_code == 304
     assert excinfo.value.body == "not modified"
+
+
+@pytest.mark.parametrize("change", [{"id": "744000000000000"}, {"name": ""}])
+def test_an_inactive_answer_that_does_not_name_the_job_is_not_closed(httpx_mock, change) -> None:
+    payload = {**json.loads(_fixture("live_posting.json")), "active": False, **change}
+    httpx_mock.add_response(url=f"{API}/{LIVE_ID}", json=payload)
+
+    with pytest.raises(DetailFetchError, match="does not name") as excinfo:
+        SmartRecruitersScraper("smartrecruiters").get_details(_job())
+
+    assert not isinstance(excinfo.value, PostingClosedError)
+    assert excinfo.value.status_code == 200
+    assert excinfo.value.body is not None

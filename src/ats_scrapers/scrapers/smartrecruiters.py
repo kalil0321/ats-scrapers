@@ -117,20 +117,13 @@ class SmartRecruitersScraper(BaseScraper):
             )
         url = DETAIL_TEMPLATE.format(slug=self.company_slug, id=job.ats_id)
 
+        posting_id = job.ats_id
+
         async def run() -> dict[str, Any]:
             async with self.make_fetcher(retries=1) as fetch:
-                return await _detail_payload(fetch, url)
+                return await _detail_payload(fetch, url, posting_id)
 
         detail = self._run_sync(run())
-        name = detail.get("name")
-        if detail.get("id") != job.ats_id or not (isinstance(name, str) and name.strip()):
-            # A posting is live only when its own answer names it: its id and title.
-            raise DetailFetchError(
-                f"SmartRecruiters detail returned a posting that does not name {job.ats_id}",
-                status_code=200,
-                url=url,
-                body=json.dumps(detail)[:2048],
-            )
         try:
             read = self._parse_job(detail)
             _apply_detail_to_job(read, detail)
@@ -176,7 +169,7 @@ class SmartRecruitersScraper(BaseScraper):
         url = DETAIL_TEMPLATE.format(slug=self.company_slug, id=job.ats_id)
         async with sem:
             try:
-                data = await _detail_payload(fetch, url)
+                data = await _detail_payload(fetch, url, job.ats_id)
             except (DetailFetchError, PostingClosedError):
                 return
         _apply_detail_to_job(job, data)
@@ -256,9 +249,9 @@ class SmartRecruitersScraper(BaseScraper):
         )
 
 
-async def _detail_payload(fetch: Fetcher, url: str) -> dict[str, Any]:
-    """One ``/postings/{id}`` payload; :class:`PostingClosedError` when it
-    says ``"active": false``, :class:`DetailFetchError` for any other answer.
+async def _detail_payload(fetch: Fetcher, url: str, posting_id: str) -> dict[str, Any]:
+    """The payload of posting ``posting_id``; :class:`PostingClosedError` when
+    it says ``"active": false``, :class:`DetailFetchError` for any other answer.
 
     Error bodies are JSON with a ``code``: a posting of another company
     answers 400 ``ILLEGAL_ARGUMENT``.
@@ -277,6 +270,13 @@ async def _detail_payload(fetch: Fetcher, url: str) -> dict[str, Any]:
         raise response_error("SmartRecruiters", url, response, reason="200 non-JSON") from exc
     if not isinstance(data, dict):
         raise response_error("SmartRecruiters", url, response, reason="200 non-object JSON")
+    name = data.get("name")
+    if data.get("id") != posting_id or not (isinstance(name, str) and name.strip()):
+        # Only an answer that names the posting (its id and title) says anything
+        # about it, live or closed.
+        raise response_error(
+            "SmartRecruiters", url, response, reason="a posting that does not name it"
+        )
     if data.get("active") is False:
         raise PostingClosedError(f"SmartRecruiters posting {url} is closed (active: false)")
     return data

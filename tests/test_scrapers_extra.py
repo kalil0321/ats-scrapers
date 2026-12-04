@@ -2093,7 +2093,8 @@ def test_smartrecruiters_existing_detail_call_updates_places_on_the_original_job
                               "location": {"fullLocation": "Paris, France", "city": "Paris"}})
     httpx_mock.add_response(
         url="https://api.smartrecruiters.com/v1/companies/acme/postings/sample",
-        json={"location": {"country": "fr", "fullLocation": "Paris, France", "hybrid": True},
+        json={"id": "sample", "name": "Analyst",
+              "location": {"country": "fr", "fullLocation": "Paris, France", "hybrid": True},
               "jobAd": {"sections": {"jobDescription": {"text": "Review reports."}}}},
     )
     assert scraper.get_description(job) == "Review reports."
