@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import re
 from typing import TYPE_CHECKING, NamedTuple
-from urllib.parse import ParseResult, quote, unquote, urlparse
+from urllib.parse import ParseResult, parse_qs, quote, unquote, urlparse
 
 from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType
@@ -48,6 +48,8 @@ _DNS_LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.IGNORECAS
 _CATSONE_PORTAL_PATH_RE = re.compile(r"^/careers/(\d{1,12})(?:[-/]|$)")
 _DAYFORCE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 _HOTJOB_HOST_RE = re.compile(r"(?:[a-z0-9-]+\.)*hotjob\.cn", re.IGNORECASE)
+_REACHMEE_HOST_RE = re.compile(r"web\d{1,4}\.reachmee\.com")
+_REACHMEE_PATH_RE = re.compile(r"/ext/(I\d{1,5})/(\d{1,7})(?:/(?:main|job|apply))?/?")
 _HOTJOB_SUITE_RE = re.compile(r"SU[a-f0-9]{24}", re.IGNORECASE)
 _HOTJOB_TENANT_RE = re.compile(
     r"[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?",
@@ -269,6 +271,26 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
         segments = [segment for segment in parsed.path.split("/") if segment]
         if len(segments) >= 2 and segments[0] == "v1" and _DNS_LABEL_RE.fullmatch(segments[1]):
             return ResolvedCareersUrl(ATSType.HERP, segments[1])
+        return None
+
+    if _REACHMEE_HOST_RE.fullmatch(host):
+        # The list, job and apply addresses of a site all name its list.
+        path = _REACHMEE_PATH_RE.fullmatch(parsed.path)
+        query = parse_qs(parsed.query)
+        site = (query.get("site") or [""])[0]
+        validator = (query.get("validator") or [""])[0].lower()
+        lang = (query.get("lang") or ["SE"])[0].upper()
+        if (
+            path
+            and re.fullmatch(r"\d{1,4}", site)
+            and re.fullmatch(r"[0-9a-f]{32}", validator)
+            and re.fullmatch(r"[A-Z]{2}", lang)
+        ):
+            return ResolvedCareersUrl(
+                ATSType.REACHMEE,
+                f"https://{host}/ext/{path.group(1)}/{path.group(2)}/main"
+                f"?site={site}&validator={validator}&lang={lang}",
+            )
         return None
 
     if host.endswith(".varbi.com"):

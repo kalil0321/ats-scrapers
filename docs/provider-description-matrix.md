@@ -61,6 +61,7 @@ page/rendered page rather than a structured job payload.
 | `phenom` | Yes | No | API/feed + HTML bootstrap | API/feed |
 | `pinpoint` | Yes | No | API/feed | API/feed |
 | `programathor` | Yes | Yes | HTML | HTML |
+| `reachmee` | Yes | Yes | HTML | HTML |
 | `recruitee` | Yes | No | API/feed | API/feed |
 | `recruiterbox` | Yes | No | API/feed | API/feed |
 | `remoteok` | Yes | No | API/feed | API/feed |
