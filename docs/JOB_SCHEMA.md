@@ -22,7 +22,7 @@ the Pydantic descriptions are the source of truth; please update both.
 | **Content & timing** | `description`, `posted_at`, `source_created_at`, `source_updated_at`, `fetched_at`, `application_deadline`, `language` |
 | **Provider overflow** | `raw` |
 
-The library model has 41 fields. Published files can carry a subset of these
+The library model has 42 fields. Published files can carry a subset of these
 columns; `Client.load()` adds the missing ones as nulls.
 
 > **Heuristic vs LLM split.** The publisher's hardcoded inference is
@@ -284,9 +284,10 @@ Eightfold (the company domain the board answers for), Ashby
 JazzHR, Eightfold and Ashby set it on every job of a board; Breezy and iCIMS
 on each job whose page was read.
 
-A link to an ATS, a job board, a social profile or a link shortener is
-dropped, and a link without a scheme gets `https://`. The value is kept as
-the board gives it, so it can be a careers page of the employer's site
+Only an http(s) link to a named public host is kept: a link to an ATS, a job
+board, a social profile, a link shortener, an IP address or an internal name
+is dropped. A link without a scheme gets `https://` and the fragment goes;
+the path is kept, so the value can be a careers page of the employer's site
 (`https://mubi.com/jobs`).
 
 ### `commitment` &nbsp;`str | None`

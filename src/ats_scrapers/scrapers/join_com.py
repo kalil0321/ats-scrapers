@@ -207,7 +207,8 @@ class JoinComScraper(BaseScraper):
             self._website = _company_url(body, with_domain.start())
             return resolved_id, _listed_total(body)
         # Fallbacks for pages that don't include the domain field. These
-        # don't get a domain check, so they're a last resort.
+        # don't get a domain check, so they're a last resort, and give no
+        # website: a placeholder page names another tenant's.
         for pattern in (
             r'"company"\s*:\s*\{\s*"id"\s*:\s*"?(\d+)"?',
             r'"companyId"\s*:\s*"?(\d+)"?',

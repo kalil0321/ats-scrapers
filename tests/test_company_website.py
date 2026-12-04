@@ -43,6 +43,11 @@ def test_a_website_is_kept(value: str, expected: str) -> None:
         "localhost",
         "http://10.0.0.1/",
         "http://[::1]/",
+        "http://127.1/",
+        "http://10.0.0.1.:8080/",
+        "https://portal.acme.internal/",
+        "http://printer.local/",
+        "http://app.localhost/",
         "ftp://acme.com/",
         "mailto:jobs@acme.com",
         "javascript:void(0)",
@@ -96,6 +101,11 @@ def test_jsonld_organization_url_passes_over_an_ats_link() -> None:
         {"@type": "Organization", "url": "https://acme.applytojob.com/apply"},
         {"@type": "JobPosting", "hiringOrganization": {"url": "https://acme.com"}},
     )
+    assert jsonld_organization_url(page) == "https://acme.com"
+
+
+def test_jsonld_organization_url_reads_scripts_written_loosely() -> None:
+    page = '<script type = application/ld+json>{"@type": "Organization", "url": "https://acme.com"}</script>'
     assert jsonld_organization_url(page) == "https://acme.com"
 
 

@@ -45,8 +45,10 @@ NOT_WEBSITES = frozenset({
 
 _URL = TypeAdapter(HttpUrl)
 _LD_JSON_RE = re.compile(
-    r"<script[^>]+type=[\"']application/ld\+json[\"'][^>]*>(.*?)</script>", re.IGNORECASE | re.DOTALL
+    r"<script[^>]+type\s*=\s*[\"']?application/ld\+json[\"']?[^>]*>(.*?)</script>", re.IGNORECASE | re.DOTALL
 )
+# Names that never reach a public site.
+_INTERNAL = ("home", "internal", "intranet", "lan", "local", "localhost", "corp", "example", "invalid", "test")
 
 
 def company_website(value: object) -> HttpUrl | None:
@@ -68,7 +70,10 @@ def company_website(value: object) -> HttpUrl | None:
     # A user name in the address is a mailto: or a trick, never a site.
     if parts.scheme not in ("http", "https") or "@" in parts.netloc:
         return None
-    if "." not in host or _is_address(host):
+    # A numeric last label is an address, however written (``127.1``).
+    if "." not in host or _is_address(host) or host.rsplit(".", 1)[-1].isdigit():
+        return None
+    if host.rsplit(".", 1)[-1] in _INTERNAL:
         return None
     if any(host == domain or host.endswith("." + domain) for domain in NOT_WEBSITES):
         return None
