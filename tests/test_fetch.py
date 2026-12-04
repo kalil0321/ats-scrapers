@@ -547,6 +547,58 @@ async def test_an_empty_proxy_ignores_the_standard_proxy_variables(monkeypatch) 
         assert fetch._httpx_client().trust_env is True
 
 
+def _counted_ssl_contexts(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """Start the thread with no cached context and record each one built."""
+    import ats_scrapers.fetch as fetch_module
+
+    monkeypatch.setattr(fetch_module, "_thread_ssl", threading.local())
+    built: list[bool] = []
+    create = httpx.create_ssl_context
+
+    def counted(*args: Any, **kwargs: Any) -> ssl.SSLContext:
+        built.append(kwargs.get("trust_env", True))
+        return create(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "create_ssl_context", counted)
+    return built
+
+
+async def test_clients_of_one_thread_load_the_ca_bundle_once(monkeypatch) -> None:
+    import certifi
+
+    built = _counted_ssl_contexts(monkeypatch)
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    # A direct route (proxy="") does not read it, so it gets a context of its own.
+    monkeypatch.setenv("SSL_CERT_FILE", certifi.where())
+    for _ in range(3):
+        async with _fetcher() as fetch:
+            fetch._httpx_client()
+    async with _fetcher(proxy="") as fetch:
+        fetch._httpx_client()
+    assert built == [True, False]
+
+
+def test_each_thread_and_ca_source_has_its_own_ssl_context(monkeypatch) -> None:
+    import certifi
+
+    from ats_scrapers.fetch import _ssl_context
+
+    _counted_ssl_contexts(monkeypatch)
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    monkeypatch.setenv("SSL_CERT_FILE", certifi.where())
+    here = _ssl_context(True)
+    assert _ssl_context(True) is here
+    other: list[ssl.SSLContext] = []
+    thread = threading.Thread(target=lambda: other.append(_ssl_context(True)))
+    thread.start()
+    thread.join()
+    assert other[0] is not here
+    monkeypatch.setenv("SSL_CERT_DIR", "/nonexistent-ca-dir")
+    assert _ssl_context(True) is not here
+    # Without trust_env, httpx reads neither variable.
+    assert _ssl_context(False) is _ssl_context(False)
+
+
 # --- FetchResponse ----------------------------------------------------------
 
 

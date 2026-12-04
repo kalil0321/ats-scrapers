@@ -102,6 +102,31 @@ _NO_ADDRESS_ERRNOS = frozenset(
 _DOES_NOT_RESOLVE = "does not resolve"
 
 
+# Each thread's SSL contexts, by the CA locations they read. Loading the CA
+# bundle takes about 30 ms of CPU, which httpx spends again for every client.
+# Per thread: httpcore sets ALPN on the context for each connection it opens.
+_thread_ssl = threading.local()
+
+
+def _ssl_context(trust_env: bool) -> ssl.SSLContext:
+    """The context httpx builds for a client with ``verify=True``, made once per
+    thread and CA source."""
+    key = (
+        (os.environ.get("SSL_CERT_FILE"), os.environ.get("SSL_CERT_DIR"))
+        if trust_env
+        else (None, None)
+    )
+    contexts: dict[tuple[str | None, str | None], ssl.SSLContext] | None = getattr(
+        _thread_ssl, "contexts", None
+    )
+    if contexts is None:
+        contexts = _thread_ssl.contexts = {}
+    context = contexts.get(key)
+    if context is None:
+        context = contexts[key] = httpx.create_ssl_context(verify=True, trust_env=trust_env)
+    return context
+
+
 def proxy_url_from_env() -> str | None:
     """Resolve the proxy URL from the environment.
 
@@ -275,14 +300,16 @@ class Fetcher:
 
     def _httpx_client(self) -> httpx.AsyncClient:
         if self._client is None:
+            trust_env = self.proxy != ""
             self._client = httpx.AsyncClient(
                 timeout=self.timeout,
                 follow_redirects=self.follow_redirects,
+                verify=_ssl_context(trust_env),
                 headers=self.headers or None,
                 # httpx sends through a proxy before a given transport.
                 proxy=None if self.transport else self.proxy or None,
                 # An explicit "" is a direct route: HTTPS_PROXY and friends must not apply.
-                trust_env=self.proxy != "",
+                trust_env=trust_env,
                 transport=borrowed_transport(self.transport) if self.transport else None,
             )
         return self._client
