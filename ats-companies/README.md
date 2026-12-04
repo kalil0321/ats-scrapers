@@ -55,7 +55,7 @@ Acme Corp,acme,https://acme.greenhouse.io
 | pandape | `https://<slug>.pandape.infojobs.com.br` |
 | personio | `https://<slug>.jobs.personio.com` |
 | pinpoint | `https://<slug>.pinpointhq.com` |
-| reachmee | `https://webNNN.reachmee.com/ext/<instance>/<customer>/main?site=<n>&validator=<hex>&lang=<code>` |
+| reachmee | `https://webNNN.reachmee.com/ext/<instance>/<customer>/main?site=<n>&validator=<hex>&lang=<code>` (the slug is this whole address) |
 | recruitee | `https://<slug>.recruitee.com` |
 | recruiterbox | `https://<slug>.recruiterbox.com` |
 | rippling | `https://ats.rippling.com/<slug>` |

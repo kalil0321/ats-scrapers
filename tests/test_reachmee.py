@@ -172,7 +172,7 @@ def test_reads_every_column_by_its_field_id(httpx_mock) -> None:
     assert job.requisition_id == "11699"
     assert job.posted_at == datetime(2026, 12, 4, tzinfo=UTC)
     assert job.application_deadline == datetime(2026, 12, 27, tzinfo=UTC)
-    assert (job.location, job.region, job.country_iso) == ("Helsingborg", "Skåne län", "SE")
+    assert (job.location, job.region, job.country_iso) == ("Helsingborg", None, "SE")
     assert job.locations == [JobLocation(label="Helsingborg", city="Helsingborg", region="Skåne län", country_iso="SE")]
     assert job.job_category == "Ventilation"
     assert job.commitment == "Tillsvidareanställning, heltid"
@@ -202,6 +202,19 @@ def test_reads_the_kind_of_employment(
     assert (job.employment_type, job.engagement_type) == (employment, engagement)
 
 
+def test_reads_a_column_by_its_id_whatever_its_heading_says(httpx_mock) -> None:
+    page = _list_page(
+        [("col-9", "Förvaltning"), ("col-1", "Ort"), ("col-11", "Sista ansökningsdag")],
+        [["Ludvika", _job_link("1", "Lärare"), "Barn- och utbildningsförvaltningen"]],
+    )
+    httpx_mock.add_response(url=LIST, text=page)
+
+    (job,) = ReachMeeScraper(LIST, include_descriptions=False).fetch()
+
+    assert (job.title, job.location, job.department) == ("Lärare", "Ludvika", "Barn- och utbildningsförvaltningen")
+    assert job.application_deadline is None
+
+
 def test_department_and_unit_columns(httpx_mock) -> None:
     page = _list_page(
         [("col-1", "Tjänst"), ("col-11", "Bolag"), ("col-12", "Avdelning")],
@@ -221,6 +234,7 @@ def test_keeps_a_job_once_and_skips_links_to_other_sites(httpx_mock) -> None:
             [_job_link("1", "Lärare")],
             [_job_link("1", "Lärare")],
             [_job_link("2", "Kock", site="7")],
+            [_job_link("5", "Vaktmästare").replace(VALIDATOR, "0" * 32)],
             [_job_link("3", "Städare", base="https://web103.reachmee.com/ext/I018/999")],
             [_job_link("4", "  ")],
         ],
@@ -277,6 +291,7 @@ def test_reads_a_site_on_the_older_template(httpx_mock) -> None:
         "Spontanansökan", "Spontan ansökan till Individ- och familjeomsorgen", "Öppen ansökan Kronoberg",
         "Tekniker lås- och säkerhetssystem - öppen ansökan", "Intresseanmälan timvikariat förskola",
         "Generell intresseanmälan", "Fritidsledare (intresseanmälan)", "Open application",
+        "General application - Stockholm",
     ],
 )
 def test_leaves_out_open_applications(httpx_mock, title: str) -> None:
@@ -288,8 +303,11 @@ def test_leaves_out_open_applications(httpx_mock, title: str) -> None:
     assert [job.ats_id for job in jobs] == ["I018/846/2"]
 
 
-def test_a_test_process_named_a_call_for_interest_is_a_job(httpx_mock) -> None:
-    page = _list_page([("col-1", "Tjänst")], [[_job_link("1", "Försvarsmeteorolog - Intresseanmälan för testerna")]])
+@pytest.mark.parametrize(
+    "title", ["Försvarsmeteorolog - Intresseanmälan för testerna", "Open Application Security Engineer"],
+)
+def test_a_job_named_like_an_open_application_is_a_job(httpx_mock, title: str) -> None:
+    page = _list_page([("col-1", "Tjänst")], [[_job_link("1", title)]])
     httpx_mock.add_response(url=LIST, text=page)
 
     assert len(ReachMeeScraper(LIST, include_descriptions=False).fetch()) == 1
@@ -393,6 +411,29 @@ def test_a_job_without_online_applications_is_applied_for_from_its_page(httpx_mo
     httpx_mock.add_response(url=str(job.url), text=without_form)
 
     assert scraper.get_details(job).apply_url == job.url
+
+
+@pytest.mark.parametrize("status", [403, 429, 503])
+def test_a_job_page_refused_or_down_leaves_the_job_as_listed(httpx_mock, status: int) -> None:
+    httpx_mock.add_response(url=LIST, text=LUDVIKA)
+    httpx_mock.add_response(
+        url=f"{BASE}/job?site=6&lang=SE&validator={VALIDATOR}&job_id=7728", status_code=status, is_reusable=True,
+    )
+    httpx_mock.add_response(url=f"{BASE}/job?site=6&lang=SE&validator={VALIDATOR}&job_id=7720", text=_job_page(title="Undersköterskor"))
+
+    first, second = ReachMeeScraper(LIST).fetch()
+
+    assert (first.title, first.description) == ("Nämndsekreterare", None)
+    assert second.description == "Vill du bidra?\nArbetsplatsen\nKansliet."
+
+
+def test_get_description_is_none_when_the_page_cannot_be_read(httpx_mock) -> None:
+    httpx_mock.add_response(url=LIST, text=LUDVIKA)
+    scraper = ReachMeeScraper(LIST, include_descriptions=False)
+    job = scraper.fetch()[0]
+    httpx_mock.add_response(url=str(job.url), status_code=503, is_reusable=True)
+
+    assert scraper.get_description(job) is None
 
 
 def test_get_description_fills_the_job_from_its_page(httpx_mock) -> None:
