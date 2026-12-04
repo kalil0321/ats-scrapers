@@ -51,9 +51,12 @@ def json_text(response: Any, key: str) -> str | None:
 
 
 # Fields kept from the caller only while the posting stays as it was: the
-# place in ``location``, and the attendance.
+# place in ``location``, the attendance, and the pay.
 _PLACE_FIELDS = frozenset({"country_iso", "region", "lat", "lon", "locations"})
 _ATTENDANCE_FIELDS = frozenset({"workplace_type", "is_remote"})
+_PAY_FIELDS = frozenset({
+    "salary_summary", "salary_min", "salary_max", "salary_currency", "salary_period", "compensation_components",
+})
 
 
 def with_known(read: Job, job: Job) -> Job:
@@ -64,6 +67,9 @@ def with_known(read: Job, job: Job) -> Job:
         stale |= _PLACE_FIELDS | _ATTENDANCE_FIELDS
     if read.workplace_type is not None or read.is_remote is not None:
         stale |= _ATTENDANCE_FIELDS
+    # A read that states any pay states all of it: a new summary never keeps the old figures.
+    if any(getattr(read, name) is not None for name in _PAY_FIELDS):
+        stale |= _PAY_FIELDS
     missing = {
         name: copy.deepcopy(value)
         for name in type(job).model_fields

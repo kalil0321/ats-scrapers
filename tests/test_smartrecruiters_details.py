@@ -262,6 +262,26 @@ def test_a_new_attendance_does_not_keep_the_old_remote_flag() -> None:
     assert (silent.workplace_type, silent.is_remote) == ("remote", True)
 
 
+def test_a_new_pay_does_not_keep_the_old_figures() -> None:
+    def job(**fields: Any) -> Job:
+        return Job(
+            url="https://jobs.smartrecruiters.com/Acme/1",
+            title="Engineer",
+            company="Acme",
+            ats_type=ATSType.SMARTRECRUITERS,
+            ats_id="1",
+            **fields,
+        )
+
+    known = job(salary_summary="$100K - $120K", salary_min=100_000.0, salary_max=120_000.0, salary_currency="USD")
+
+    changed = with_known(job(salary_summary="$130K - $150K"), known)
+    silent = with_known(job(), known)
+
+    assert (changed.salary_summary, changed.salary_min, changed.salary_max) == ("$130K - $150K", None, None)
+    assert (silent.salary_min, silent.salary_max, silent.salary_currency) == (100_000.0, 120_000.0, "USD")
+
+
 def test_a_not_modified_answer_keeps_its_status_and_body(httpx_mock) -> None:
     httpx_mock.add_response(url=f"{API}/{LIVE_ID}", status_code=304, text="not modified")
 
