@@ -446,12 +446,14 @@ def test_a_job_described_on_its_own_keeps_what_its_page_gives(httpx_mock) -> Non
             employmentStatusLabel="Full-Time",
             datePosted="2026-04-01",
             compensation="$80,000 to $120,000",
+            location={"city": "Austin", "state": "Texas", "addressCountry": "United States"},
         ),
     )
     scraper = BambooHRScraper("acme", include_descriptions=False)
     [job] = scraper.fetch()
 
     assert scraper.get_description(job) == "Join us."
+    assert job.location == "Austin, Texas, United States"
     assert job.employment_type == "FULL_TIME"
     assert job.salary_summary == "$80,000 to $120,000"
     assert job.posted_at is not None and job.posted_at.year == 2026
