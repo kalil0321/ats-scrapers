@@ -1,0 +1,75 @@
+{
+  "id": "744000164793960",
+  "name": "Senior Engineering Operations Specialist (Delivery Coaching)",
+  "uuid": "7a42fb29-3647-4348-9d66-4cfdea7a7f0e",
+  "jobId": "6cac6a31-c8c9-4fb8-9ac2-c9080e02df69",
+  "jobAdId": "3e877eae-a170-48c3-8ad5-94c5554811bd",
+  "defaultJobAd": false,
+  "refNumber": "REF2042H",
+  "company": {
+    "name": "SmartRecruiters Inc",
+    "identifier": "smartrecruiters"
+  },
+  "location": {
+    "city": "Poland",
+    "region": "Remote",
+    "country": "pl",
+    "remote": true,
+    "hybrid": false,
+    "fullLocation": "Poland, Remote, Poland"
+  },
+  "releasedDate": "2026-12-02T13:23:09.172Z",
+  "creator": {
+    "name": "",
+    "avatarUrl": ""
+  },
+  "postingUrl": "https://jobs.smartrecruiters.com/smartrecruiters/744000164793960-senior-engineering-operations-specialist-delivery-coaching-",
+  "applyUrl": "https://jobs.smartrecruiters.com/smartrecruiters/744000164793960-senior-engineering-operations-specialist-delivery-coaching-?oga=true",
+  "jobAd": {
+    "sections": {
+      "companyDescription": {
+        "title": "Company Description",
+        "text": "<p>SmartRecruiters is the Recruiting AI Company that transforms hiring for the world’s leading enterprises. Built for global scale, SmartRecruiters, an SAP company, delivers an AI-powered hiring platform that automates and optimizes the entire talent acquisition process, ensuring faster and smarter hiring decisions. More than 4,000 companies, including Amazon, Visa, and McDonald's, rely on SmartRecruiters to build winning teams. In 2025, SmartRecruiters joined SAP, the global leader in enterprise applications. Together, SmartRecruiters and SAP are accelerating the reinvention of hiring by combining cutting-edge AI innovation with the scale, reach, and resources of SAP’s ecosystem.<br>\n<br>\nAt SmartRecruiters, we are a values-driven, globally focused tech company with strong financial backing and a bold vision for the future of work. We commit and dig deep, embracing challenges with grit, curiosity, and a drive for excellence. We foster a collaborative and inclusive work environment, where trust and determination bring us together. Because together, we will win.<br>\n<br>\nRecognized by Fosway Industry Analysts as a strategic leader in recruitment technology for three consecutive years, and awarded by Comparably as a top company for Women, Perks and Benefits, Work-Life Balance, Happiness, Compensation, Diversity, and Culture - we take pride in creating a place where everyone can thrive. Our remote-friendly culture, competitive salaries, and strong internal mobility ensure that high performers have meaningful growth opportunities in an environment built on respect and empowerment.</p>"
+      },
+      "jobDescription": {
+        "title": "Job Description",
+        "text": "<p>Our Product and Engineering (R&amp;D) organization consists of 500+ professionals, organized in groups and squads, coming together from two companies and ways of working. We’re seeking a Senior Engineering Operations Specialist (Delivery Coaching) to join our dedicated team supporting R&amp;D’s ways of working, processes, and tooling. If you’re passionate about continuous improvement and operational excellence, and enjoy coaching teams, improving delivery flow, and using data and feedback to see what works, we’d like to hear from you.</p>"
+      },
+      "qualifications": {
+        "title": "Qualifications",
+        "text": "<ul><li>&#xa0;</li><li>Experience improving delivery, product development, and/or operational practices in a software product organization.</li><li>A practical understanding of modern software development and the factors that affect how product and engineering teams deliver.</li><li>Track record of helping teams identify a problem, agree on a change, and assess whether it improved the way they work.</li><li>Demonstrated ability to coach product and software development professional.</li><li>Experience with delivery metrics, flow management, capacity planning, or change adoption in a multi-team R&amp;D organization.</li><li>Ability to use relevant data and team feedback to understand and quantify problems, and communicate clear insights.</li><li>Excellent written and spoken English, with the ability to adapt to technical and non-technical partners.</li><li>Experience helping teams adopt new ways of working during organizational or product change.</li><li>Comfort working through ambiguity and organizational change while keeping improvements practical and focused.</li><li>&#xa0;</li></ul>"
+      },
+      "additionalInformation": {
+        "title": "Additional Information",
+        "text": ""
+      }
+    }
+  },
+  "active": true,
+  "visibility": "PUBLIC",
+  "industry": {
+    "id": "computer_software",
+    "label": "Computer Software"
+  },
+  "function": {
+    "id": "information_technology",
+    "label": "Information Technology"
+  },
+  "department": {
+    "id": 5408693,
+    "label": "Engineering"
+  },
+  "experienceLevel": {
+    "id": "mid_senior_level",
+    "label": "Mid-Senior Level"
+  },
+  "typeOfEmployment": {
+    "id": "permanent",
+    "label": "Full-time"
+  },
+  "language": {
+    "code": "en",
+    "label": "English",
+    "labelNative": "English (US)"
+  }
+}

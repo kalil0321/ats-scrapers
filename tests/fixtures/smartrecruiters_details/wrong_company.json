@@ -1,0 +1,6 @@
+{
+  "id": "7b4b96ab-9c8d-4b7f-af05-f38e6b6fb476",
+  "httpCode": 400,
+  "code": "ILLEGAL_ARGUMENT",
+  "message": "[MDC: ppa-63508a3d-d2eb-4db5-beed-fca7458c80cf] Response code: 400. Reason: Provided companyIdentifier (no-such-company-zz9) does not match companyIdentifier (smartrecruiters) from publication."
+}

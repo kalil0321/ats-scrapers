@@ -163,6 +163,8 @@ def test_smartrecruiters_get_description_fetches_detail_api(httpx_mock) -> None:
     httpx_mock.add_response(
         url="https://api.smartrecruiters.com/v1/companies/acme/postings/123",
         json={
+            "id": "123",
+            "name": "Engineer",
             "jobAd": {
                 "sections": {
                     "jobDescription": {"text": "<p>Build APIs.</p>"},
@@ -187,6 +189,8 @@ def test_smartrecruiters_get_description_keeps_every_detail_field(httpx_mock) ->
     httpx_mock.add_response(
         url="https://api.smartrecruiters.com/v1/companies/acme/postings/123",
         json={
+            "id": "123",
+            "name": "Engineer",
             "jobAd": {"sections": {"jobDescription": {"text": "<p>Build APIs.</p>"}}},
             "function": {"id": "engineering", "label": "Engineering"},
             "applyUrl": "https://jobs.smartrecruiters.com/acme/123/apply",

@@ -8,8 +8,7 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 ### Added
 
 - `BaseScraper.get_details(job)` returns an enriched copy of a job from the
-  provider's per-job detail request. Native implementations (Workday in this
-  release) raise `DetailFetchError` when that request fails, with the
+  provider's per-job detail request. Native implementations raise `DetailFetchError` when that request fails, with the
   answer's `status_code`, `url`, the start of its `body` and the source's
   `error_code`, so callers can tell a closed posting (a 404, or Workday's
   403 `S22`) from a rate limit; the default adapts the provider's existing
@@ -23,6 +22,15 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 - isolved Hire career portals (`isolved_hire`).
 - `Job.uuid`: the UUIDv7 the hosted dataset gives a posting the first time it
   publishes it, kept while the posting keeps its `global_id`.
+- Native `get_details` for Greenhouse, Lever, Ashby and SmartRecruiters. How
+  each signals a closed posting:
+  - Greenhouse, Ashby: 404, as a `DetailFetchError` with that status. A board
+    deleted or renamed answers the same 404, so the status alone does not tell
+    a closed posting from a gone board.
+  - Lever: 404, as a `DetailFetchError` with that status, with the same caveat;
+    a board whose own page is gone raises `PostingClosedError`.
+  - SmartRecruiters: an answer naming the posting with `"active": false`
+    raises `PostingClosedError`.
 
 ### Changed
 
