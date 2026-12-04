@@ -23,6 +23,13 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 - isolved Hire career portals (`isolved_hire`).
 - `Job.uuid`: the UUIDv7 the hosted dataset gives a posting the first time it
   publishes it, kept while the posting keeps its `global_id`.
+- Native `get_details` for Greenhouse, Lever, Ashby and SmartRecruiters. How
+  each signals a closed posting:
+  - Greenhouse, Ashby: 404, as a `DetailFetchError` with that status.
+  - Lever: 404, as a `DetailFetchError` with that status; a board whose own
+    page is gone raises `PostingClosedError`.
+  - SmartRecruiters: an answer naming the posting with `"active": false`
+    raises `PostingClosedError`.
 
 ### Changed
 
