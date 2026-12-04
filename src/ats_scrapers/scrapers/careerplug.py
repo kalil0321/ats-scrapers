@@ -8,6 +8,12 @@ posting page without that data still shows the posting's text.
 ``include_descriptions=False`` skips the posting pages and keeps what the
 list embeds. A site with one open job sends its list to that job, which is
 then read from its posting page.
+
+The site limits the posting pages each address may read in a few minutes;
+list pages do not count. ``pacer`` spaces every attempt at a posting page,
+the one a single-job site is read from included, and holds back the pages
+for as long as a 429 asks. To count the sites of one address together, share
+one pacer grouping every host, e.g. ``HostPacer(rate, key=lambda _host: "")``.
 """
 
 from __future__ import annotations
@@ -20,6 +26,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import urljoin, urlparse
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
+from ats_scrapers.fetch import RetryExhaustedError
 from ats_scrapers.models import ATSType, EmploymentType, Job, SalaryPeriod
 from ats_scrapers.scrapers._htmltree import parse_html
 from ats_scrapers.scrapers._posting_detail import body_text, fill_missing, job_posting
@@ -28,7 +35,7 @@ from ats_scrapers.scrapers._slug import require_host_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
-    from ats_scrapers.fetch import Fetcher
+    from ats_scrapers.fetch import Fetcher, FetchResponse, HostPacer
     from ats_scrapers.scrapers._htmltree import Node
 
 LIST_URL = "https://{slug}.careerplug.com/jobs"
@@ -36,8 +43,13 @@ JOB_URL = "https://{slug}.careerplug.com/jobs/{job_id}"
 PAGE_CONCURRENCY = 4
 DETAIL_CONCURRENCY = 4
 MAX_PAGES = 2_000
+# Tries at a paced posting page, each one paced.
+POSTING_ATTEMPTS = 3
 
 _REDIRECTS = frozenset({301, 302, 303, 307, 308})
+_GONE = frozenset({404})
+# Answers after which a paced posting page is read again.
+_AGAIN = frozenset({408, 429}) | frozenset(range(500, 600))
 _JOB_PATH = re.compile(r"^/jobs/(\d+)$")
 _PAGE_LINK = re.compile(r"[?&]page=(\d+)")
 # The list prints a place as ``TX-Houston-77070``.
@@ -87,6 +99,7 @@ class CareerPlugScraper(BaseScraper):
         timeout: float = 30.0,
         include_descriptions: bool = True,
         proxy: str | None = None,
+        pacer: HostPacer | None = None,
     ) -> None:
         super().__init__(
             company_slug,
@@ -94,6 +107,7 @@ class CareerPlugScraper(BaseScraper):
             include_descriptions=include_descriptions,
             proxy=proxy,
         )
+        self.pacer = pacer
         self.company_slug = require_host_label(
             company_slug, provider="CareerPlugScraper"
         ).lower()
@@ -170,8 +184,8 @@ class CareerPlugScraper(BaseScraper):
     async def _posting_job(self, job_id: str) -> list[Job]:
         """The one job of a site, from its posting page."""
         url = JOB_URL.format(slug=self.company_slug, job_id=job_id)
-        async with self.make_fetcher() as fetch:
-            response = await fetch.request("GET", url, handled=frozenset({404}))
+        async with self._posting_fetcher() as fetch:
+            response = await self._posting_page(fetch, url)
         if response.status_code != 200:
             # Closed between the two requests.
             return []
@@ -279,11 +293,36 @@ class CareerPlugScraper(BaseScraper):
         if all(job.description for job in jobs):
             return
         # The posting address forwards to the page that carries the posting.
-        async with self.make_fetcher() as fetch:
+        async with self._posting_fetcher() as fetch:
             await fill_missing(jobs, lambda job: self._detail(fetch, job), DETAIL_CONCURRENCY)
 
+    def _posting_fetcher(self) -> Fetcher:
+        # With a pacer, each attempt is made here so that the pacer counts it.
+        return self.make_fetcher(retries=1) if self.pacer is not None else self.make_fetcher()
+
+    async def _posting_page(self, fetch: Fetcher, url: str) -> FetchResponse:
+        if self.pacer is None:
+            return await fetch.request("GET", url, handled=_GONE)
+        attempt = 1
+        while True:
+            last = attempt >= POSTING_ATTEMPTS
+            attempt += 1
+            await self.pacer.wait(url)
+            try:
+                response = await fetch.request("GET", url, handled=_GONE if last else _GONE | _AGAIN)
+            except RetryExhaustedError:
+                # No answer (connection failed): tried again, unless it was the last try.
+                if last:
+                    raise
+                continue
+            if response.status_code not in _AGAIN:
+                return response
+            wait = response.headers.get("Retry-After") or response.headers.get("retry-after")
+            if response.status_code == 429 and isinstance(wait, str) and wait.isdigit():
+                self.pacer.hold(url, float(wait))
+
     async def _detail(self, fetch: Fetcher, job: Job) -> None:
-        response = await fetch.request("GET", str(job.url), handled=frozenset({404}))
+        response = await self._posting_page(fetch, str(job.url))
         if response.status_code != 200:
             return
         posting = job_posting(response.text)
