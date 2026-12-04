@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import socket
 from datetime import UTC, datetime
@@ -175,6 +176,7 @@ def test_a_list_with_too_many_pages_fails(httpx_mock, monkeypatch) -> None:
 def test_skips_cards_that_are_not_jobs(httpx_mock) -> None:
     cards = [
         _card("1", "A"),
+        _card("1234567890", "Zu lange Nummer"),
         _card("2", "  "),
         _card("3", "C").replace("coveto_job_id_3", "coveto_job_id_9"),
         '<div class="coveto_job coveto_job_id_4"><a href="/public/bewerbung/?id=4">'
@@ -215,6 +217,34 @@ def test_a_list_whose_jobs_cannot_be_read_fails(httpx_mock) -> None:
 
     with pytest.raises(ScraperError, match="none could be read"):
         CovetoScraper("k33854").fetch()
+
+
+def test_a_failed_page_ends_the_read_with_no_page_read_left_running(monkeypatch) -> None:
+    started: list[int] = []
+    finished: list[int] = []
+
+    async def page(self, fetch, number: int) -> str:
+        started.append(number)
+        if number == 1:
+            return _list([_card("1", "A")], pages=6)
+        if number == 2:
+            raise ScraperError("page 2 failed")
+        await asyncio.sleep(0.05)
+        finished.append(number)
+        return _list([_card(str(number), "B")])
+
+    monkeypatch.setattr(CovetoScraper, "_page", page)
+
+    async def read_then_wait() -> None:
+        with pytest.raises(ScraperError, match="page 2 failed"):
+            await CovetoScraper("k33854", include_descriptions=False).afetch()
+        # Page reads left running would finish while the caller goes on.
+        await asyncio.sleep(0.2)
+
+    asyncio.run(read_then_wait())
+
+    assert started[:2] == [1, 2]
+    assert finished == []
 
 
 def test_a_missing_later_page_is_an_error_not_a_gone_portal(httpx_mock) -> None:
@@ -271,7 +301,7 @@ def test_reads_the_posting_from_the_job_page(httpx_mock) -> None:
     assert job.application_deadline == datetime(2027, 4, 2, tzinfo=UTC)
     assert job.company == "hebUP GmbH"
     assert job.employment_type == "FULL_TIME"
-    assert (job.location, job.region, job.country_iso) == ("München", "Bayern", "DE")
+    assert (job.location, job.region, job.country_iso) == ("München", None, "DE")
     assert job.locations == [JobLocation(label="München", city="München", region="Bayern", country_iso="DE")]
     assert (job.lat, job.lon) == (48.1374, 11.5755)
     assert job.raw == {"postal_code": "80331"}
@@ -299,6 +329,52 @@ def test_a_page_without_coordinates_in_range_keeps_none(httpx_mock) -> None:
     (job,) = CovetoScraper("k33854").fetch()
 
     assert (job.lat, job.lon, job.country_iso) == (None, None, "DE")
+
+
+def test_reads_every_place_of_a_posting(httpx_mock) -> None:
+    places = [
+        {"@type": "Place", "address": {"addressLocality": "Ulm", "addressRegion": "Baden-Württemberg", "addressCountry": "DE"},
+         "geo": {"latitude": "48.4", "longitude": "9.99"}},
+        {"@type": "Place", "address": {"addressLocality": "Wien", "addressCountry": {"@type": "Country", "name": "AT"}}},
+    ]
+    httpx_mock.add_response(url=LIST, text=_table([("2008", "Monteur (m/w/d)", "", "anlagenmechaniker-m-w-d-muenchen")]))
+    httpx_mock.add_response(url=JOB_PAGE, text=_posting(jobLocation=places))
+
+    (job,) = CovetoScraper("k33854").fetch()
+
+    assert [(place.city, place.region, place.country_iso) for place in job.locations or []] == [
+        ("Ulm", "Baden-Württemberg", "DE"), ("Wien", None, "AT"),
+    ]
+    assert (job.location, job.country_iso, job.lat, job.lon) == ("Ulm, Baden-Württemberg, DE; Wien, AT", None, None, None)
+
+
+def test_reads_a_country_given_as_a_schema_org_country(httpx_mock) -> None:
+    location = {"@type": "Place", "address": {"addressLocality": "Wien", "addressCountry": {"@type": "Country", "name": "AT"}}}
+    httpx_mock.add_response(url=LIST, text=_list([_card("2008", "Anlagenmechaniker (m/w/d)", "Wien")]))
+    httpx_mock.add_response(url=JOB_PAGE, text=_posting(jobLocation=location))
+
+    (job,) = CovetoScraper("k33854").fetch()
+
+    assert (job.location, job.country_iso) == ("Wien", "AT")
+
+
+@pytest.mark.parametrize("status", [403, 429, 503])
+def test_a_job_page_refused_or_down_leaves_the_job_as_listed(httpx_mock, status: int) -> None:
+    httpx_mock.add_response(url=LIST, text=_list([_card("2008", "Anlagenmechaniker (m/w/d)")]))
+    httpx_mock.add_response(url=JOB_PAGE, status_code=status, is_reusable=True)
+
+    (job,) = CovetoScraper("k33854", company_name="hebUP").fetch()
+
+    assert (job.description, job.company) == (None, "hebUP")
+
+
+def test_get_description_is_none_when_the_page_cannot_be_read(httpx_mock) -> None:
+    httpx_mock.add_response(url=LIST, text=_list([_card("2008", "Anlagenmechaniker (m/w/d)")]))
+    scraper = CovetoScraper("k33854", include_descriptions=False)
+    (job,) = scraper.fetch()
+    httpx_mock.add_response(url=JOB_PAGE, status_code=503, is_reusable=True)
+
+    assert scraper.get_description(job) is None
 
 
 def test_a_closed_job_page_leaves_the_job_as_listed(httpx_mock) -> None:
