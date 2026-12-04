@@ -34,6 +34,15 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 - isolved Hire career portals (`isolved_hire`).
 - `Job.uuid`: the UUIDv7 the hosted dataset gives a posting the first time it
   publishes it, kept while the posting keeps its `global_id`.
+- Native `get_details` for Greenhouse, Lever, Ashby and SmartRecruiters. How
+  each signals a closed posting:
+  - Greenhouse, Ashby: 404, as a `DetailFetchError` with that status. A board
+    deleted or renamed answers the same 404, so the status alone does not tell
+    a closed posting from a gone board.
+  - Lever: 404, as a `DetailFetchError` with that status, with the same caveat;
+    a board whose own page is gone raises `PostingClosedError`.
+  - SmartRecruiters: an answer naming the posting with `"active": false`
+    raises `PostingClosedError`.
 
 ### Changed
 
@@ -47,6 +56,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   Ids of the other providers are unchanged.
 - Teamtailor: a career site served on the employer's own domain is read by
   passing its address as the slug.
+- `Fetcher`: the clients a thread creates share one SSL context, so the CA
+  bundle is loaded once per thread instead of once per client (about 30 ms of
+  CPU each). A SmartRecruiters detail read, one client each, drops from 70 to
+  22 ms of CPU.
 
 ### Fixed
 

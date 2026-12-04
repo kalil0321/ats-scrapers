@@ -7,6 +7,8 @@ Listing API (no auth, paginated):
 Detail API (per-job, best-effort):
     GET https://api.smartrecruiters.com/v1/companies/{slug}/postings/{id}
 
+A closed posting still answers 200 there, with ``"active": false``.
+
 The listing returns title/location/department/typeOfEmployment but
 not the description body. The detail endpoint adds ``jobAd.sections``
 (companyDescription / jobDescription / qualifications /
@@ -21,14 +23,21 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import html as html_mod
+import json
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from pydantic import HttpUrl, ValidationError
 
-from ats_scrapers.exceptions import ScraperError
+from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._details import (
+    json_text,
+    response_error,
+    transport_error,
+    with_known,
+)
 from ats_scrapers.scrapers._job_classification import classification_label
 from ats_scrapers.scrapers._job_places import distinct_places, job_location
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -46,9 +55,9 @@ DETAIL_TEMPLATE = (
 PAGE_LIMIT = 100
 DETAIL_CONCURRENCY = 8
 
-# Detail enrichment is best-effort: any 4xx/5xx just skips the job, so
-# hand every error status back unmapped instead of retrying/raising.
-_DETAIL_HANDLED = frozenset(range(400, 600))
+# Detail enrichment is best-effort: any final 3xx, 4xx or 5xx just skips the
+# job, so hand every such status back unmapped instead of retrying/raising.
+_DETAIL_HANDLED = frozenset(range(300, 600))
 
 _TAG_RE = re.compile(r"<[^>]+>")
 
@@ -95,6 +104,38 @@ class SmartRecruitersScraper(BaseScraper):
 
         return self._run_sync(run())
 
+    def get_details(self, job: Job) -> Job:
+        """Read the detail payload of ``job`` and return a filled copy; never
+        mutates ``job``. One request, no retry.
+
+        Raises :class:`PostingClosedError` when the payload says the posting
+        is no longer active, and :class:`DetailFetchError` on any failure.
+        """
+        if not job.ats_id:
+            raise DetailFetchError(
+                "SmartRecruiters job has no ats_id", status_code=None, url=str(job.url)
+            )
+        url = DETAIL_TEMPLATE.format(slug=self.company_slug, id=job.ats_id)
+
+        posting_id = job.ats_id
+
+        async def run() -> dict[str, Any]:
+            async with self.make_fetcher(retries=1) as fetch:
+                return await _detail_payload(fetch, url, posting_id)
+
+        detail = self._run_sync(run())
+        try:
+            read = self._parse_job(detail)
+            _apply_detail_to_job(read, detail)
+        except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
+            raise DetailFetchError(
+                f"SmartRecruiters detail returned a malformed posting for {url}: {exc}",
+                status_code=200,
+                url=url,
+                body=json.dumps(detail)[:2048],
+            ) from exc
+        return with_known(read, job)
+
     async def afetch(self) -> list[Job]:
         url = API_TEMPLATE.format(slug=self.company_slug)
         all_jobs: list[Job] = []
@@ -128,15 +169,9 @@ class SmartRecruitersScraper(BaseScraper):
         url = DETAIL_TEMPLATE.format(slug=self.company_slug, id=job.ats_id)
         async with sem:
             try:
-                response = await fetch.request("GET", url, handled=_DETAIL_HANDLED)
-            except ScraperError:
+                data = await _detail_payload(fetch, url, job.ats_id)
+            except (DetailFetchError, PostingClosedError):
                 return
-        if response.status_code != 200:
-            return
-        try:
-            data = response.json()
-        except ValueError:
-            return
         _apply_detail_to_job(job, data)
 
     def _parse_job(self, item: dict[str, Any]) -> Job:
@@ -212,6 +247,39 @@ class SmartRecruitersScraper(BaseScraper):
             fetched_at=datetime.now(UTC),
             raw=raw or None,
         )
+
+
+async def _detail_payload(fetch: Fetcher, url: str, posting_id: str) -> dict[str, Any]:
+    """The payload of posting ``posting_id``; :class:`PostingClosedError` when
+    it says ``"active": false``, :class:`DetailFetchError` for any other answer.
+
+    Error bodies are JSON with a ``code``: a posting of another company
+    answers 400 ``ILLEGAL_ARGUMENT``.
+    """
+    try:
+        response = await fetch.request("GET", url, handled=_DETAIL_HANDLED)
+    except ScraperError as exc:
+        raise transport_error("SmartRecruiters", url, exc) from exc
+    if response.status_code != 200:
+        code = json_text(response, "code")
+        reason = f"{response.status_code} {code}" if code else None
+        raise response_error("SmartRecruiters", url, response, reason=reason, error_code=code)
+    try:
+        data = response.json()
+    except ValueError as exc:
+        raise response_error("SmartRecruiters", url, response, reason="200 non-JSON") from exc
+    if not isinstance(data, dict):
+        raise response_error("SmartRecruiters", url, response, reason="200 non-object JSON")
+    name = data.get("name")
+    if data.get("id") != posting_id or not (isinstance(name, str) and name.strip()):
+        # Only an answer that names the posting (its id and title) says anything
+        # about it, live or closed.
+        raise response_error(
+            "SmartRecruiters", url, response, reason="a posting that does not name it"
+        )
+    if data.get("active") is False:
+        raise PostingClosedError(f"SmartRecruiters posting {url} is closed (active: false)")
+    return data
 
 
 def _apply_detail_to_job(job: Job, detail: dict[str, Any]) -> None:

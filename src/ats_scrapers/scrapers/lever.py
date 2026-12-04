@@ -28,8 +28,22 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 from urllib.parse import quote, unquote, urlparse
 
-from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
+import httpx
+
+from ats_scrapers.exceptions import (
+    CompanyNotFoundError,
+    DetailFetchError,
+    PostingClosedError,
+    ScraperError,
+)
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._details import (
+    detail_request,
+    json_text,
+    response_error,
+    transport_error,
+    with_known,
+)
 from ats_scrapers.scrapers._engagement import engagement_from_label
 from ats_scrapers.scrapers._job_places import distinct_places, job_location, workplace_type
 from ats_scrapers.scrapers._public_page import PAGE_CHECK_ATTEMPTS, page_is_gone
@@ -38,15 +52,17 @@ from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 if TYPE_CHECKING:
     from typing import Any
 
-    from ats_scrapers.models import JobLocation
+    from ats_scrapers.models import EmploymentType, JobLocation, SalaryPeriod
 
 API_TEMPLATE = "https://{host}/v0/postings/{slug}?mode=json"
+# One posting, in the shape of a listing entry.
+DETAIL_TEMPLATE = "https://{host}/v0/postings/{slug}/{posting_id}"
 DEFAULT_REGION = "us"
 # The two regions, each with its API host and its board host.
 API_HOSTS = {"us": "api.lever.co", "eu": "api.eu.lever.co"}
 BOARD_HOSTS = {"jobs.lever.co": "us", "jobs.eu.lever.co": "eu"}
 
-_LEVER_INTERVAL_MAP = {
+_LEVER_INTERVAL_MAP: dict[str, SalaryPeriod] = {
     "1-YEAR": "YEAR",
     "PER-YEAR-SALARY": "YEAR",
     "1-MONTH": "MONTH",
@@ -64,7 +80,7 @@ _LEVER_INTERVAL_MAP = {
 # ``categories.commitment`` is a freeform string set by the employer.
 # Map common variants to the canonical employment-type enum; keep the
 # original string in ``commitment`` for downstream display.
-_COMMITMENT_TO_EMPLOYMENT_TYPE = {
+_COMMITMENT_TO_EMPLOYMENT_TYPE: dict[str, EmploymentType] = {
     "full-time": "FULL_TIME",
     "fulltime": "FULL_TIME",
     "full time": "FULL_TIME",
@@ -141,9 +157,97 @@ class LeverScraper(BaseScraper):
         async with self.make_fetcher(retries=PAGE_CHECK_ATTEMPTS) as probe:
             return await page_is_gone(probe, self._board_url())
 
-    def _board_url(self) -> str:
-        host = next(h for h, region in BOARD_HOSTS.items() if region == self.region)
+    def _board_url(self, region: str | None = None) -> str:
+        wanted = region or self.region
+        host = next(h for h, found in BOARD_HOSTS.items() if found == wanted)
         return f"https://{host}/{quote(self.tenant, safe='')}"
+
+    def get_details(self, job: Job) -> Job:
+        """Read ``job``'s posting, then its board page, and return a filled
+        copy, parsed as the listing parses it. Raises
+        :class:`DetailFetchError` on any failure, status 404 once the
+        posting is taken down, and :class:`PostingClosedError` when its
+        board page is closed; never mutates ``job``."""
+        region = self._job_region(job)
+        read = self._read_posting(job, region)
+        self._check_board_page(region, job)
+        return with_known(read, job)
+
+    def get_description(self, job: Job) -> str | None:
+        """The listing carries descriptions; a job without one is read again."""
+        if job.description:
+            return job.description
+        try:
+            return self._read_posting(job, self._job_region(job)).description
+        except DetailFetchError:
+            return None
+
+    def _job_region(self, job: Job) -> str:
+        """The region of the board host in ``job.url``, where the posting
+        lives whatever region the scraper was built with; else the scraper's."""
+        host = (urlparse(str(job.url)).hostname or "").lower()
+        return BOARD_HOSTS.get(host, self.region)
+
+    def _read_posting(self, job: Job, region: str) -> Job:
+        """GET one posting and parse it. No retry."""
+        posting_id = (job.ats_id or "").strip()
+        if not posting_id:
+            raise DetailFetchError("Lever job has no ats_id", status_code=None, url=str(job.url))
+        url = DETAIL_TEMPLATE.format(
+            host=API_HOSTS[region],
+            slug=quote(self.tenant, safe=""),
+            posting_id=quote(posting_id, safe=""),
+        )
+        try:
+            response = detail_request(self, url)
+        except httpx.HTTPError as exc:
+            raise transport_error("Lever", url, exc) from exc
+        # A posting taken down answers 404 {"ok":false,"error":"Document not found"},
+        # and so does every posting of a board taken down, or of the other region.
+        if response.status_code != 200:
+            error = json_text(response, "error")
+            reason = f"{response.status_code} {error}" if error else None
+            raise response_error("Lever", url, response, reason=reason)
+        try:
+            item = response.json()
+        except ValueError as exc:
+            content_type = response.headers.get("Content-Type", "unknown")
+            raise response_error(
+                "Lever", url, response, reason=f"non-JSON (content-type {content_type})"
+            ) from exc
+        if not (
+            isinstance(item, dict)
+            and item.get("id") == posting_id
+            and all(isinstance(item.get(key), str) for key in ("text", "hostedUrl"))
+            and item["text"].strip()
+        ):
+            # A posting is live only when its own answer names it: its id and title.
+            raise response_error(
+                "Lever", url, response, reason="a payload that does not name the posting"
+            )
+        try:
+            return self._parse_job(item)
+        except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
+            raise response_error("Lever", url, response, reason="a malformed posting") from exc
+
+    def _check_board_page(self, region: str, job: Job) -> None:
+        """A board whose public page is closed (404) still serves its postings
+        through the API. Unlike afetch's best-effort check, a page that cannot
+        be read fails: a posting is not called open on a guess."""
+        url = self._board_url(region)
+        try:
+            response = detail_request(self, url, method="HEAD")
+        except httpx.HTTPError as exc:
+            raise transport_error("Lever", url, exc) from exc
+        if response.status_code == 404:
+            raise PostingClosedError(
+                f"Lever still serves posting {job.ats_id} of {self.tenant!r}, "
+                f"but its board page is closed"
+            )
+        if not 200 <= response.status_code < 300:
+            raise response_error(
+                "Lever", url, response, reason=f"{response.status_code} on the board page"
+            )
 
     def _parse_job(self, item: dict[str, Any]) -> Job:
         categories = item.get("categories") or {}
@@ -157,7 +261,7 @@ class LeverScraper(BaseScraper):
 
         # Map the freeform ``commitment`` text to our canonical
         # employment-type enum. Keep the original in ``commitment``.
-        employment_type: str | None = None
+        employment_type: EmploymentType | None = None
         if isinstance(commitment, str):
             norm = commitment.strip().lower()
             for key, mapped in _COMMITMENT_TO_EMPLOYMENT_TYPE.items():
@@ -248,6 +352,8 @@ class LeverScraper(BaseScraper):
             fetched_at=datetime.now(UTC),
             raw=raw or None,
         )
+
+
 
 
 def _lever_places(categories: dict[str, Any], country: object) -> list[JobLocation] | None:
