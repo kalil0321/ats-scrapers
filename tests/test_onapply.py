@@ -195,6 +195,7 @@ def test_keeps_a_job_once_and_skips_jobs_of_other_sites(httpx_mock) -> None:
         "Initiativbewerbung", "INITIATIVBEWERBUNGEN (m/w/d)", "Initiativ-Bewerbung kaufmännisch",
         "Initiativ bewerben", "Initiative Bewerbungen 2026", "Initiativstelle – Elektroniker (m/w/d)",
         "Pflegefachkraft (m/w/d) - Initiativbewerbung", "Initiativ", "Open application",
+        "Open application - Vertrieb",
     ],
 )
 def test_leaves_out_open_applications(httpx_mock, title: str) -> None:
@@ -211,8 +212,11 @@ def test_a_company_with_only_an_open_application_has_no_jobs(httpx_mock) -> None
     assert OnapplyScraper("acme").fetch() == []
 
 
-def test_a_job_about_initiatives_is_a_job(httpx_mock) -> None:
-    httpx_mock.add_response(url=FEED, json=_feed(_listing(name="Referent für Bürgerinitiativen (m/w/d)")))
+@pytest.mark.parametrize(
+    "title", ["Referent für Bürgerinitiativen (m/w/d)", "Open Application Security Engineer (m/w/d)"],
+)
+def test_a_job_named_like_an_open_application_is_a_job(httpx_mock, title: str) -> None:
+    httpx_mock.add_response(url=FEED, json=_feed(_listing(name=title)))
 
     assert len(OnapplyScraper("acme", include_descriptions=False).fetch()) == 1
 
@@ -314,6 +318,36 @@ def test_a_job_page_that_cannot_be_read_leaves_the_job_as_listed(httpx_mock) -> 
     assert [(job.description, job.posted_at, job.company) for job in jobs] == [
         (None, None, "Acme"), (None, None, "Acme"),
     ]
+
+
+@pytest.mark.parametrize("status", [403, 429, 503])
+def test_a_job_page_refused_or_down_leaves_the_job_as_listed(httpx_mock, status: int) -> None:
+    httpx_mock.add_response(url=FEED, json=_feed(_listing(), _listing("2")))
+    httpx_mock.add_response(url=f"{SITE}/details/351266.html", status_code=status, is_reusable=True)
+    httpx_mock.add_response(url=f"{SITE}/details/2.html", text=_posting())
+
+    first, second = OnapplyScraper("acme", company_name="Acme").fetch()
+
+    assert (first.description, first.company) == (None, "Acme")
+    assert second.description == "Karriere\nWir suchen Verstärkung.\nPflege"
+
+
+def test_get_description_is_none_when_the_page_cannot_be_read(httpx_mock) -> None:
+    httpx_mock.add_response(url=FEED, json=_feed(_listing()))
+    scraper = OnapplyScraper("acme", include_descriptions=False)
+    (job,) = scraper.fetch()
+    httpx_mock.add_response(url=str(job.url), status_code=503, is_reusable=True)
+
+    assert scraper.get_description(job) is None
+
+
+def test_a_malformed_posting_leaves_the_job_as_listed(httpx_mock) -> None:
+    httpx_mock.add_response(url=FEED, json=_feed(_listing()))
+    httpx_mock.add_response(url=f"{SITE}/details/351266.html", text=_posting(hiringOrganization={"name": 7}, datePosted=["x"]))
+
+    (job,) = OnapplyScraper("acme", company_name="Acme").fetch()
+
+    assert job.company == "Acme"
 
 
 def test_get_description_fills_the_job_from_its_page(httpx_mock) -> None:

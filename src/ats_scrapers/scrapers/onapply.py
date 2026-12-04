@@ -46,8 +46,10 @@ _LOCALE_RE = re.compile(r"([a-z]{2})(?:-[A-Z]{2})?")
 # An open application ("Initiativbewerbung", "Initiativstelle") is listed
 # like a job but offers none.
 _OPEN_APPLICATION = re.compile(
-    r"\binitiativ(?:e|-)?\s*-?\s*bewerb|\binitiativstelle\b|^\s*initiativ\s*$|"
-    r"\bspontanbewerbung|\bopen application\b|\bunsolicited application\b",
+    r"\binitiativ(?:e|-)?\s*-?\s*bewerb|\binitiativstelle\b|^\s*initiativ\s*$|\bspontanbewerbung|"
+    # In English only a title that is the phrase, alone or before a separator:
+    # "Open Application Security Engineer" is a job.
+    r"^\s*(?:open|unsolicited|spontaneous) application(?:\s*[-–:(|].*)?$",
     re.IGNORECASE,
 )
 # What a closed posting's page says instead of the posting.
@@ -231,12 +233,20 @@ class OnapplyScraper(BaseScraper):
         )
 
     async def _detail(self, fetch: Fetcher, job: Job) -> None:
-        response = await fetch.request("GET", str(job.url), handled=_REDIRECTS | frozenset({404, 410}))
-        if response.status_code != 200:
+        """Fill ``job`` from its page; a page that cannot be read leaves it as listed."""
+        try:
+            response = await fetch.request(
+                "GET", str(job.url), handled=_REDIRECTS | frozenset({404, 410}),
+            )
+        except ScraperError:
             return
-        posting = job_posting(response.text)
-        if posting:
+        posting = job_posting(response.text) if response.status_code == 200 else {}
+        if not posting:
+            return
+        try:
             _apply_posting(job, posting)
+        except (AttributeError, TypeError, ValueError):  # ValidationError included
+            return
 
 
 def _apply_posting(job: Job, posting: dict[str, Any]) -> None:
