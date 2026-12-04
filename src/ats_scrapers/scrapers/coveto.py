@@ -30,13 +30,15 @@ from ats_scrapers.exceptions import (
 from ats_scrapers.models import ATSType, EmploymentType, Job
 from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
 from ats_scrapers.scrapers._htmltree import parse_html
-from ats_scrapers.scrapers._job_places import job_location
+from ats_scrapers.scrapers._job_places import distinct_places, job_location
 from ats_scrapers.scrapers._posting_detail import body_text, fill_missing, job_posting
 from ats_scrapers.scrapers._posting_fields import finite_number
 from ats_scrapers.scrapers._slug import require_host_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
+    from collections.abc import Coroutine, Iterable
+
     from ats_scrapers.fetch import Fetcher
     from ats_scrapers.scrapers._htmltree import Node
 
@@ -46,7 +48,8 @@ DETAIL_CONCURRENCY = 2
 MAX_PAGES = 200
 
 _REDIRECTS = frozenset({301, 302, 303, 307, 308})
-_JOB_PATH = re.compile(r"^/job-[^/]*?-?(\d{1,9})\.html$")
+# The number ends the page name, after "job-" or a word of the title.
+_JOB_PATH = re.compile(r"^/job-(?:[^/]*-)?(\d{1,9})\.html$")
 _CARD_ID = re.compile(r"^coveto_job_id_(\d{1,9})$")
 _PAGE = re.compile(r"[?&]page=(\d{1,4})\b")
 _REFERENCE = re.compile(r"#\s*(\S+)")
@@ -117,7 +120,7 @@ class CovetoScraper(BaseScraper):
                     async with semaphore:
                         return await self._page(fetch, number)
 
-                pages += await asyncio.gather(*(read(number) for number in range(2, last + 1)))
+                pages += await _together(read(number) for number in range(2, last + 1))
             jobs: dict[str, Job] = {}
             cards = opened = 0
             for page in pages:
@@ -235,12 +238,31 @@ class CovetoScraper(BaseScraper):
         )
 
     async def _detail(self, fetch: Fetcher, job: Job) -> None:
-        response = await fetch.request("GET", str(job.url), handled=_REDIRECTS | frozenset({404, 410}))
-        if response.status_code != 200:
+        """Fill ``job`` from its page; a page that cannot be read leaves it as listed."""
+        try:
+            response = await fetch.request(
+                "GET", str(job.url), handled=_REDIRECTS | frozenset({404, 410}),
+            )
+        except ScraperError:
             return
-        posting = job_posting(response.text)
-        if posting:
+        posting = job_posting(response.text) if response.status_code == 200 else {}
+        if not posting:
+            return
+        try:
             _apply_posting(job, posting)
+        except (AttributeError, TypeError, ValueError):  # ValidationError included
+            return
+
+
+async def _together(reads: Iterable[Coroutine[Any, Any, str]]) -> list[str]:
+    """Read pages side by side. One failure stops the others before the client closes."""
+    tasks = [asyncio.ensure_future(read) for read in reads]
+    try:
+        return list(await asyncio.gather(*tasks))
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def _last_page(tree: Node) -> int:
@@ -279,30 +301,38 @@ def _apply_posting(job: Job, posting: dict[str, Any]) -> None:
     types = {_EMPLOYMENT[k.upper()] for k in kinds if k.upper() in _EMPLOYMENT}
     if len(types) == 1:
         job.employment_type = types.pop()
-    place = posting.get("jobLocation")
-    if isinstance(place, list):
-        place = place[0] if len(place) == 1 else None
-    address = place.get("address") if isinstance(place, dict) else None
-    if isinstance(address, dict):
-        located = job_location(
-            job.location,
+    found = posting.get("jobLocation")
+    places = [p for p in (found if isinstance(found, list) else [found]) if isinstance(p, dict)]
+    addresses = [p["address"] for p in places if isinstance(p.get("address"), dict)]
+    located = distinct_places(
+        job_location(
+            job.location if len(addresses) == 1 else None,
             city=address.get("addressLocality"),
             region=address.get("addressRegion"),
-            country_code=address.get("addressCountry"),
+            country_code=_country(address.get("addressCountry")),
         )
-        if located is not None:
-            job.locations = [located]
-            job.country_iso = located.country_iso or job.country_iso
-            job.region = located.region or job.region
-            job.location = job.location or located.label
-        postal = address.get("postalCode")
-        if isinstance(postal, str) and postal.strip():
-            job.raw = {**(job.raw or {}), "postal_code": postal.strip()}
-    geo = place.get("geo") if isinstance(place, dict) else None
+        for address in addresses
+    )
+    if located:
+        job.locations = located
+        countries = {place.country_iso for place in located}
+        if len(countries) == 1 and None not in countries:
+            job.country_iso = countries.pop()
+        job.location = job.location or "; ".join(place.label for place in located)
+    postal = [a["postalCode"].strip() for a in addresses if isinstance(a.get("postalCode"), str) and a["postalCode"].strip()]
+    if len(postal) == 1:
+        job.raw = {**(job.raw or {}), "postal_code": postal[0]}
+    # Coordinates only for a posting with a single place.
+    geo = places[0].get("geo") if len(places) == 1 else None
     if isinstance(geo, dict):
         lat, lon = finite_number(geo.get("latitude")), finite_number(geo.get("longitude"))
         if lat is not None and lon is not None and -90 <= lat <= 90 and -180 <= lon <= 180:
             job.lat, job.lon = lat, lon
+
+
+def _country(value: object) -> object:
+    """A country given as text, or as a schema.org Country with a name."""
+    return value.get("name") if isinstance(value, dict) else value
 
 
 def _moment(value: object) -> datetime | None:
