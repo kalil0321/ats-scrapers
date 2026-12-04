@@ -253,6 +253,11 @@ RESOLVES = [
         "acme",
     ),
     (
+        "https://acme.onapply.de/details/351266.html",
+        ATSType.ONAPPLY,
+        "acme",
+    ),
+    (
         "https://bemobile.careerplug.com/jobs/3692843",
         ATSType.CAREERPLUG,
         "bemobile",
