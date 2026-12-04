@@ -12,6 +12,10 @@ Some portals list their jobs without the text and the opening date; the page
 of each job has both. ``include_descriptions=False`` skips the job pages and
 keeps what the list carries. A site can go on listing a job whose page says
 it is no longer available: that job is closed.
+
+A career site served on the employer's own domain is the same site: pass its
+address (``https://careers.example.com/jobs/Careers``) instead of the
+``zohorecruit`` one.
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ from ats_scrapers.exceptions import CompanyNotFoundError, PostingClosedError, Sc
 from ats_scrapers.models import ATSType, EmploymentType, Job
 from ats_scrapers.scrapers._engagement import engagement_from_label
 from ats_scrapers.scrapers._htmltree import parse_html
+from ats_scrapers.scrapers._slug import require_http_url
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -44,6 +49,10 @@ DEFAULT_PORTAL = "Careers"
 
 _HOST_RE = re.compile(
     r"[a-z0-9][a-z0-9-]*\.zohorecruit\.(?:com|eu|in|jp|sa|ca|com\.au|com\.cn)"
+)
+# Zoho's own domains: a host on one is a tenant's (``_HOST_RE``) or none.
+_ZOHO_DOMAIN_RE = re.compile(
+    r"(?:.+\.)?zohorecruit\.(?:com|eu|in|jp|sa|ca|com\.au|com\.cn)"
 )
 _PORTAL_RE = re.compile(r"[A-Za-z0-9._~%-]+")
 # Checked in order: "Temps plein" (full time, in French) must not read as
@@ -94,7 +103,8 @@ class ZohoRecruitScraper(BaseScraper):
 
     ``company_slug`` is the career site URL
     (``https://acme.zohorecruit.com/jobs/Careers``) or its host, in which
-    case the default portal ``Careers`` is read.
+    case the default portal ``Careers`` is read. A site on the employer's own
+    domain is given by its URL (``https://careers.example.com/jobs/Careers``).
     """
 
     ats = ATSType.ZOHO_RECRUIT
@@ -233,9 +243,14 @@ def _split_slug(company_slug: str) -> tuple[str, str]:
     slug = company_slug.strip()
     parsed = urlparse(slug if "://" in slug else f"https://{slug}")
     host = (parsed.hostname or "").lower()
-    if not _HOST_RE.fullmatch(host):
+    own_host = "://" in slug and host and not _ZOHO_DOMAIN_RE.fullmatch(host)
+    if own_host:
+        # Refuses credentials and hosts that name internal targets.
+        require_http_url(slug, provider="ZohoRecruitScraper")
+    elif not _HOST_RE.fullmatch(host):
         raise ScraperError(
-            f"ZohoRecruitScraper needs a *.zohorecruit.* career site, got {company_slug!r}"
+            "ZohoRecruitScraper needs a *.zohorecruit.* career site or the URL of "
+            f"one on the employer's own domain, got {company_slug!r}"
         )
     segments = [part for part in parsed.path.split("/") if part]
     portal = DEFAULT_PORTAL
@@ -327,7 +342,10 @@ def _company_name(page: str) -> str | None:
 
 
 def _tenant(portal_url: str) -> str:
-    return (urlparse(portal_url).hostname or "").split(".", 1)[0]
+    """The tenant label of a ``zohorecruit`` host; the host itself for one on
+    the employer's own domain."""
+    host = urlparse(portal_url).hostname or ""
+    return host.split(".", 1)[0] if _HOST_RE.fullmatch(host) else host.removeprefix("www.")
 
 
 def _text(value: object) -> str | None:
