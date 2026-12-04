@@ -72,8 +72,10 @@ _CLOSED = re.compile(
 # An open application or a standing call for interest is listed like a job but
 # offers none.
 _OPEN_APPLICATION = re.compile(
-    r"^\s*(?:generell\s+)?intresseanmälan\b|\(intresseanmälan\)|\bspontan\s?ansökan\b|"
-    r"\böppen ansökan\b|\bopen application\b|\bgeneral application\b|\bexpression of interest\b",
+    r"^\s*(?:generell\s+)?intresseanmälan\b|\(intresseanmälan\)|\bspontan\s?ansökan\b|\böppen ansökan\b|"
+    # In English only a title that is the phrase, alone or before a separator:
+    # "Open Application Security Engineer" is a job.
+    r"^\s*(?:(?:open|general|unsolicited|spontaneous) application|expression of interest)(?:\s*[-–:(|].*)?$",
     re.IGNORECASE,
 )
 _PERMANENT = re.compile(r"tillsvidare|fast anställning|permanent", re.IGNORECASE)
@@ -147,6 +149,7 @@ class Board:
             and (parts.hostname or "").lower() == self.host
             and parts.path == f"/ext/{self.instance}/{self.customer}/{kind}"
             and (query.get("site") or [""])[0] == self.site
+            and (query.get("validator") or [""])[0].lower() == self.validator
         )
         return job_id if same_site and _JOB_ID.fullmatch(job_id) else None
 
@@ -316,7 +319,6 @@ class ReachMeeScraper(BaseScraper):
             location=place,
             locations=[located] if located else None,
             country_iso=code,
-            region=county,
             department=unit or department,
             team=department if unit else None,
             job_category=value(_FIELD) or value(_POSITION),
@@ -334,12 +336,22 @@ class ReachMeeScraper(BaseScraper):
         )
 
     async def _detail(self, fetch: Fetcher, job: Job) -> None:
-        response = await fetch.request("GET", str(job.url), handled=_REDIRECTS | frozenset({404, 410}))
+        """Fill ``job`` from its page; a page that cannot be read leaves it as listed."""
+        try:
+            response = await fetch.request(
+                "GET", str(job.url), handled=_REDIRECTS | frozenset({404, 410}),
+            )
+        except ScraperError:
+            return
         if response.status_code != 200:
             return
         tree = parse_html(response.text)
-        if _heading(tree) is not None:
+        if _heading(tree) is None:
+            return
+        try:
             _apply_page(job, tree, self.board)
+        except ValueError:  # ValidationError included
+            return
 
 
 def _apply_page(job: Job, tree: Node, board: Board) -> None:
