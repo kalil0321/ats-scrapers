@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from typing import Any, ClassVar
 
 import httpx
@@ -48,13 +49,14 @@ def test_a_sync_transport_sends_the_request() -> None:
     assert seen[0].headers["Accept"] == "text/html"
 
 
-def test_an_async_transport_sends_the_request() -> None:
+def test_an_async_only_transport_is_left_to_its_loop(httpx_mock) -> None:
+    httpx_mock.add_response(url=URL, method="HEAD", text="direct")
     transport = _AsyncOnly()
 
     response = detail_request(_Scraper("acme", transport=transport), URL, method="HEAD")
 
-    assert response.text == "async"
-    assert [(r.method, str(r.url)) for r in transport.requests] == [("HEAD", URL)]
+    assert response.text == "direct"
+    assert transport.requests == []
 
 
 class _RecordingClient:
@@ -112,20 +114,14 @@ class _WithHeaders(_Scraper):
     }
 
 
-@pytest.mark.parametrize("asynchronous", [False, True])
-def test_the_scrapers_default_headers_go_with_every_request(asynchronous: bool) -> None:
+def test_the_scrapers_default_headers_go_with_a_transports_request() -> None:
     seen: list[httpx.Request] = []
 
     def answer(request: httpx.Request) -> httpx.Response:
         seen.append(request)
         return httpx.Response(200)
 
-    class AsyncOnly(httpx.AsyncBaseTransport):
-        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-            return answer(request)
-
-    transport = AsyncOnly() if asynchronous else httpx.MockTransport(answer)
-    scraper = _WithHeaders("acme", transport=transport)  # type: ignore[arg-type]
+    scraper = _WithHeaders("acme", transport=httpx.MockTransport(answer))  # type: ignore[arg-type]
 
     detail_request(scraper, URL, headers={"Accept": "text/html"})
 
@@ -163,18 +159,50 @@ def test_an_override_replaces_its_default_whatever_its_case() -> None:
     assert seen[0].headers.get_list("Accept") == ["text/html"]
 
 
-def test_reads_through_one_async_transport_share_one_event_loop() -> None:
-    loops: list[asyncio.AbstractEventLoop] = []
+class _Pooled(httpx.AsyncHTTPTransport):
+    """A pooled async transport that notes the loop of every request it sends."""
 
-    class AsyncOnly(httpx.AsyncBaseTransport):
-        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-            loops.append(asyncio.get_running_loop())
-            return httpx.Response(200)
+    def __init__(self) -> None:
+        super().__init__()
+        self.loops: list[asyncio.AbstractEventLoop] = []
 
-    scraper = _Scraper("acme", transport=AsyncOnly())
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.loops.append(asyncio.get_running_loop())
+        return await super().handle_async_request(request)
 
-    detail_request(scraper, URL)
-    detail_request(scraper, URL)
 
-    assert len(loops) == 2
-    assert loops[0] is loops[1]
+def test_a_listing_then_two_details_on_one_pooled_async_transport(httpx_mock) -> None:
+    listing = "https://jobs.example.com/jobs"
+    httpx_mock.add_response(url=listing, text="listing")
+    httpx_mock.add_response(url=URL, text="first")
+    httpx_mock.add_response(url=URL, text="second")
+    transport = _Pooled()
+    scraper = _Scraper("acme", transport=transport)
+
+    async def read_listing() -> str:
+        async with scraper.make_fetcher() as fetch:
+            return await fetch.get_text(listing)
+
+    assert asyncio.run(read_listing()) == "listing"
+    assert [detail_request(scraper, URL).text for _ in range(2)] == ["first", "second"]
+    # The details never drove the pool the listing opened on its own loop.
+    assert len(transport.loops) == 1
+
+
+@dataclass
+class _Unhashable(httpx.AsyncBaseTransport):
+    """A dataclass with ``eq`` and no ``frozen``: instances cannot be hashed."""
+
+    name: str = "unhashable"
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        raise AssertionError("a synchronous detail read must not drive it")
+
+
+def test_an_unhashable_async_transport_does_not_break_a_read(httpx_mock) -> None:
+    httpx_mock.add_response(url=URL, text="direct")
+    transport = _Unhashable()
+    with pytest.raises(TypeError):
+        hash(transport)
+
+    assert detail_request(_Scraper("acme", transport=transport), URL).text == "direct"

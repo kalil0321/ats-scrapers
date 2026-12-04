@@ -269,12 +269,16 @@ def test_a_transport_carries_every_request_instead_of_httpcloak(cloak) -> None:
     assert transport.closed == []
 
 
-def test_get_description_reads_through_an_async_only_transport() -> None:
+def test_get_description_leaves_an_async_only_transport_to_its_loop(httpx_mock) -> None:
     class AsyncOnly(httpx.AsyncBaseTransport):
         async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-            info = {"title": "Job", "jobDescription": "<p>Read</p>"}
-            return httpx.Response(200, json={"jobPostingInfo": info})
+            raise AssertionError("a synchronous detail read must not drive it")
 
+    info = {"title": "Job", "jobDescription": "<p>Read</p>"}
+    httpx_mock.add_response(
+        url="https://acme.wd5.myworkdayjobs.com/wday/cxs/acme/External/job/X/Job_R01",
+        json={"jobPostingInfo": info},
+    )
     job = Job(
         url=f"{URL}/job/X/Job_R01", title="Job", company="Acme",
         ats_type=ATSType.WORKDAY, ats_id="R01",

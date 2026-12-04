@@ -223,19 +223,16 @@ def test_a_typed_job_without_a_title_is_not_live(httpx_mock) -> None:
     assert not isinstance(caught.value, PostingClosedError)
 
 
-def test_an_async_transport_carries_the_request() -> None:
-    seen: list[str] = []
-
+def test_an_async_only_transport_is_left_to_its_loop(httpx_mock) -> None:
     class AsyncOnly(httpx.AsyncBaseTransport):
         async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-            seen.append(str(request.url))
-            return httpx.Response(200, text=_fixture("site_live.html"))
+            raise AssertionError("a synchronous detail read must not drive it")
 
+    httpx_mock.add_response(url=LIVE_URL, text=_fixture("site_live.html"))
     scraper = SuccessFactorsScraper(SITE)
     scraper.transport = AsyncOnly()
 
     assert scraper.get_details(_job()).title == "IAM Engineer (a)"
-    assert seen == [LIVE_URL]
 
 
 def _certificate_failure() -> httpx.ConnectError:

@@ -379,26 +379,33 @@ def test_workday_get_description_lets_a_session_that_cannot_start_propagate(
     assert not isinstance(excinfo.value, DetailFetchError)
 
 
-def test_workday_get_details_sends_through_an_async_transport() -> None:
-    seen: list[str] = []
+class _AsyncOnly(httpx.AsyncBaseTransport):
+    """An async-only transport, which synchronous detail reads must leave alone."""
 
-    class AsyncOnly(httpx.AsyncBaseTransport):
-        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-            seen.append(str(request.url))
-            return httpx.Response(200, json=_detail_payload())
+    def __init__(self) -> None:
+        self.sent = 0
 
-    scraper = WorkdayScraper(TENANT, transport=AsyncOnly())
-
-    assert scraper.get_details(_workday_job()).description == "Build & ship"
-    assert seen == [DETAIL_URL]
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.sent += 1
+        return httpx.Response(500)
 
 
-def test_workday_get_details_reports_a_failure_through_an_async_transport() -> None:
-    class AsyncOnly(httpx.AsyncBaseTransport):
-        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-            raise httpx.ConnectError("refused", request=request)
+def test_workday_get_details_leaves_an_async_only_transport_to_its_loop(httpx_mock) -> None:
+    httpx_mock.add_response(url=DETAIL_URL, json=_detail_payload())
+    httpx_mock.add_response(url=DETAIL_URL, json=_detail_payload())
+    transport = _AsyncOnly()
+    scraper = WorkdayScraper(TENANT, transport=transport)
+
+    for _ in range(2):
+        assert scraper.get_details(_workday_job()).description == "Build & ship"
+
+    assert transport.sent == 0
+
+
+def test_workday_get_details_reports_a_failure_beside_an_async_only_transport(httpx_mock) -> None:
+    httpx_mock.add_exception(httpx.ConnectError("refused"), url=DETAIL_URL)
 
     with pytest.raises(DetailFetchError) as excinfo:
-        WorkdayScraper(TENANT, transport=AsyncOnly()).get_details(_workday_job())
+        WorkdayScraper(TENANT, transport=_AsyncOnly()).get_details(_workday_job())
 
     assert excinfo.value.status_code is None

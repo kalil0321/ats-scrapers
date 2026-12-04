@@ -240,19 +240,16 @@ def test_requests_go_through_the_scrapers_transport() -> None:
     assert seen == [LIVE_PAGE]
 
 
-def test_an_async_transport_carries_the_request() -> None:
-    seen: list[str] = []
-
+def test_an_async_only_transport_is_left_to_its_loop(httpx_mock) -> None:
     class AsyncOnly(httpx.AsyncBaseTransport):
         async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-            seen.append(str(request.url))
-            return httpx.Response(200, text=_fixture("ups_live.html"))
+            raise AssertionError("a synchronous detail read must not drive it")
 
+    httpx_mock.add_response(url=LIVE_PAGE, text=_fixture("ups_live.html"))
     scraper = PhenomScraper(UPS)
     scraper.transport = AsyncOnly()
 
     assert scraper.get_details(_job()).title == LIVE_TITLE
-    assert seen == [LIVE_PAGE]
 
 
 def test_a_posting_without_a_title_is_not_live(httpx_mock) -> None:
