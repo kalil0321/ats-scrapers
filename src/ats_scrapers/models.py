@@ -85,6 +85,8 @@ class ATSType(StrEnum):
     MERCOR = "mercor"
     MOKA = "moka"
     NINEHIRE = "ninehire"
+    # onapply career sites ({company}.onapply.de).
+    ONAPPLY = "onapply"
     # onlyfy career pages ({company}.onlyfy.jobs).
     ONLYFY = "onlyfy"
     ORACLE = "oracle"

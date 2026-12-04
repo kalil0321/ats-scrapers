@@ -27,6 +27,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   - SuccessFactors: a job page whose "position filled" notice stands in for
     the posting, or a legacy page's "no longer available" message, raises
     `PostingClosedError`.
+- onapply career sites, including those whose page forwards to the
+  employer's own website (`onapply`).
 - onlyfy career pages (`onlyfy`).
 - Pandapé career pages (`pandape`).
 - CareerPlug hiring sites (`careerplug`).
