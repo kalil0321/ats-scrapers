@@ -14,6 +14,8 @@ from ats_scrapers.scrapers import ScraperRegistry, ZohoRecruitScraper
 from ats_scrapers.scrapers.zoho_recruit import LIST_CAP
 
 PORTAL = "https://acme.zohorecruit.com/jobs/Careers"
+# The same kind of site on the employer's own domain.
+OWN_PORTAL = "https://careers.acme-builders.com/jobs/Careers"
 
 
 def _job(job_id: str = "9001", **fields: object) -> dict:
@@ -90,6 +92,27 @@ def test_company_falls_back_to_the_tenant(httpx_mock) -> None:
     [job] = ZohoRecruitScraper(PORTAL).fetch()
 
     assert job.company == "acme"
+
+
+def test_a_site_on_the_employers_own_domain_is_read_there(httpx_mock) -> None:
+    httpx_mock.add_response(url=OWN_PORTAL, text=_portal_page([_job(Job_Description=None)]))
+    httpx_mock.add_response(url=f"{OWN_PORTAL}/9001", text=_job_page(_job()))
+
+    [job] = ZohoRecruitScraper(OWN_PORTAL).fetch()
+
+    # The job's page is on the same host as the list.
+    assert str(job.url) == f"{OWN_PORTAL}/9001"
+    assert job.description == "Run the site."
+    assert job.company == "Acme Builders"
+    assert job.ats_type is ATSType.ZOHO_RECRUIT
+
+
+def test_company_on_an_own_domain_falls_back_to_the_host(httpx_mock) -> None:
+    httpx_mock.add_response(url=OWN_PORTAL, text=_portal_page([_job()], company=None))
+
+    [job] = ZohoRecruitScraper(OWN_PORTAL).fetch()
+
+    assert job.company == "careers.acme-builders.com"
 
 
 def test_a_missing_text_is_read_from_the_job_page(httpx_mock) -> None:
@@ -392,6 +415,9 @@ def test_unreadable_list_data_is_reported(httpx_mock) -> None:
         ("https://acme.zohorecruit.eu/jobs/carrieres", "https://acme.zohorecruit.eu/jobs/carrieres"),
         ("https://acme.zohorecruit.in/jobs/Carri%C3%A8re", "https://acme.zohorecruit.in/jobs/Carri%C3%A8re"),
         ("https://acme.zohorecruit.com.au/recruit/Portal.na", "https://acme.zohorecruit.com.au/jobs/Careers"),
+        ("https://Careers.Acme-Builders.com/jobs/Careers", OWN_PORTAL),
+        ("https://careers.acme-builders.com", OWN_PORTAL),
+        ("https://careers.acme-builders.com/jobs/Karriere/9001", "https://careers.acme-builders.com/jobs/Karriere"),
     ],
 )
 def test_slug_forms(slug: str, portal_url: str) -> None:
@@ -406,4 +432,18 @@ def test_slug_forms(slug: str, portal_url: str) -> None:
 )
 def test_an_unusable_slug_is_refused(slug: str) -> None:
     with pytest.raises(ScraperError, match="needs a"):
+        ZohoRecruitScraper(slug)
+
+
+@pytest.mark.parametrize(
+    "slug",
+    [
+        "https://localhost/jobs/Careers",
+        "https://10.0.0.1/jobs/Careers",
+        "https://user:secret@careers.acme-builders.com/jobs/Careers",
+        "ftp://careers.acme-builders.com/jobs/Careers",
+    ],
+)
+def test_an_own_domain_address_must_be_public(slug: str) -> None:
+    with pytest.raises(ScraperError):
         ZohoRecruitScraper(slug)

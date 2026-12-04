@@ -44,6 +44,9 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   Ids of the other providers are unchanged.
 - Teamtailor: a career site served on the employer's own domain is read by
   passing its address as the slug.
+- Zoho Recruit: a career site served on the employer's own domain is read
+  by passing its address as the slug (`https://careers.example.com/jobs/Careers`);
+  its jobs' pages are read on that host.
 - `Fetcher`: the clients a thread creates share one SSL context, so the CA
   bundle is loaded once per thread instead of once per client (about 30 ms of
   CPU each). A SmartRecruiters detail read, one client each, drops from 70 to
