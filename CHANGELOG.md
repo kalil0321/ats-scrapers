@@ -15,6 +15,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   `get_description` and cannot report failures that method swallows.
   Workday returns every location, the attendance and the posting dates
   alongside the description.
+- ReachMee career sites, read by the field id of each column a customer
+  shows (`reachmee`).
 - onlyfy career pages (`onlyfy`).
 - Pandapé career pages (`pandape`).
 - CareerPlug hiring sites (`careerplug`).

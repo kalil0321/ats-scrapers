@@ -156,6 +156,8 @@ class ATSType(StrEnum):
     BAMBOOHR = "bamboohr"
     BREEZY = "breezy"
     JAZZHR = "jazzhr"
+    # ReachMee career sites (webNNN.reachmee.com/ext/...).
+    REACHMEE = "reachmee"
     RECRUITEE = "recruitee"
     TALEO = "taleo"
     # Oracle Taleo Enterprise Edition career sections ({zone}.taleo.net);

@@ -253,6 +253,13 @@ RESOLVES = [
         "acme",
     ),
     (
+        "https://web103.reachmee.com/ext/I018/846/job?site=6&lang=SE"
+        "&validator=8c908dcfa179ca5a04fcfd42e363083d&job_id=7728",
+        ATSType.REACHMEE,
+        "https://web103.reachmee.com/ext/I018/846/main?site=6"
+        "&validator=8c908dcfa179ca5a04fcfd42e363083d&lang=SE",
+    ),
+    (
         "https://bemobile.careerplug.com/jobs/3692843",
         ATSType.CAREERPLUG,
         "bemobile",
