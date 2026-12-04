@@ -169,7 +169,10 @@ class BambooHRScraper(BaseScraper):
                 await self._enrich_one(fetch, sem, copy)
             return copy.description
 
-        return self._run_sync(run())
+        description = self._run_sync(run())
+        # The page also gives the type, pay, date and place, kept as a full read keeps them.
+        self._adopt_detail(job, copy)
+        return description
 
     async def afetch(self) -> list[Job]:
         async with self.make_fetcher() as fetch:
