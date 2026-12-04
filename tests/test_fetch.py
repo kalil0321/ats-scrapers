@@ -599,6 +599,29 @@ def test_each_thread_and_ca_source_has_its_own_ssl_context(monkeypatch) -> None:
     assert _ssl_context(False) is _ssl_context(False)
 
 
+def test_a_new_key_log_file_gets_its_own_ssl_context(monkeypatch, tmp_path) -> None:
+    from ats_scrapers.fetch import _ssl_context
+
+    _counted_ssl_contexts(monkeypatch)
+    monkeypatch.delenv("SSLKEYLOGFILE", raising=False)
+    plain = _ssl_context(False)
+    monkeypatch.setenv("SSLKEYLOGFILE", str(tmp_path / "keys.log"))
+    assert _ssl_context(False) is not plain
+
+
+async def test_a_given_transport_needs_no_ca_bundle(monkeypatch) -> None:
+    built = _counted_ssl_contexts(monkeypatch)
+    monkeypatch.setenv("SSL_CERT_FILE", "/nonexistent/ca-bundle.crt")
+    for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    transport = _Recorder(payload={"ok": True})
+
+    async with _fetcher(transport=transport, proxy=None) as fetch:
+        assert await fetch.get_json(URL) == {"ok": True}
+
+    assert built == []
+
+
 # --- FetchResponse ----------------------------------------------------------
 
 

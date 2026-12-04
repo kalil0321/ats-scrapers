@@ -102,7 +102,7 @@ _NO_ADDRESS_ERRNOS = frozenset(
 _DOES_NOT_RESOLVE = "does not resolve"
 
 
-# Each thread's SSL contexts, by the CA locations they read. Loading the CA
+# Each thread's SSL contexts, by the variables they read. Loading the CA
 # bundle takes about 30 ms of CPU, which httpx spends again for every client.
 # Per thread: httpcore sets ALPN on the context for each connection it opens.
 _thread_ssl = threading.local()
@@ -110,13 +110,13 @@ _thread_ssl = threading.local()
 
 def _ssl_context(trust_env: bool) -> ssl.SSLContext:
     """The context httpx builds for a client with ``verify=True``, made once per
-    thread and CA source."""
+    thread, CA source and key log file (``ssl`` reads ``SSLKEYLOGFILE``)."""
     key = (
         (os.environ.get("SSL_CERT_FILE"), os.environ.get("SSL_CERT_DIR"))
         if trust_env
         else (None, None)
-    )
-    contexts: dict[tuple[str | None, str | None], ssl.SSLContext] | None = getattr(
+    ) + (os.environ.get("SSLKEYLOGFILE"),)
+    contexts: dict[tuple[str | None, ...], ssl.SSLContext] | None = getattr(
         _thread_ssl, "contexts", None
     )
     if contexts is None:
@@ -304,7 +304,9 @@ class Fetcher:
             self._client = httpx.AsyncClient(
                 timeout=self.timeout,
                 follow_redirects=self.follow_redirects,
-                verify=_ssl_context(trust_env),
+                # A given transport makes its own connections: httpx builds no
+                # context for it.
+                verify=_ssl_context(trust_env) if self.transport is None else True,
                 headers=self.headers or None,
                 # httpx sends through a proxy before a given transport.
                 proxy=None if self.transport else self.proxy or None,
