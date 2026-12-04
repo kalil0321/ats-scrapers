@@ -12,6 +12,8 @@ range, full-time/part-time type, and the canonical job URL.
 The list endpoint does NOT include the job description. Each detail
 page (``/p/{id}-{slug}``) is server-rendered HTML with the body in a
 ``<div class="description">`` block — we fetch it concurrently per job.
+Its header's website button links the employer's site
+(``company_website``).
 
 Tenants without an active Breezy careers site return a 302 redirect to
 ``https://breezy.hr/`` (the marketing site) — we treat that as
@@ -31,6 +33,7 @@ from typing import TYPE_CHECKING, ClassVar
 from ats_scrapers import fetch as fetch_layer
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._company_website import company_website
 from ats_scrapers.scrapers._htmltree import parse_html
 from ats_scrapers.scrapers._job_places import distinct_places, job_location, workplace_type
 from ats_scrapers.scrapers._posting_detail import body_text, job_posting
@@ -42,8 +45,10 @@ if TYPE_CHECKING:
 
     from ats_scrapers.fetch import Fetcher
     from ats_scrapers.models import JobLocation, WorkplaceType
+    from ats_scrapers.scrapers._htmltree import Node
 
 API_TEMPLATE = "https://{slug}.breezy.hr/json"
+_WEBSITE_LABEL = "%HEADER_COMPANY_WEBSITE%"
 # Per-tenant concurrent detail-page fetches. Tenants are usually
 # small (<50 jobs). Keep this low — Breezy fronts every tenant on a
 # shared CF/Akamai-style edge which 403-blocks bursty traffic. Empirically
@@ -107,6 +112,7 @@ class BreezyScraper(BaseScraper):
             async with self.make_fetcher() as fetch:
                 sem = asyncio.Semaphore(1)
                 await self._enrich_description(fetch, sem, copy)
+            self._adopt_detail(job, copy)
             return copy.description
 
         return self._run_sync(run())
@@ -159,9 +165,13 @@ class BreezyScraper(BaseScraper):
                 return
         if response.status_code != 200:
             return
-        description = _extract_description(response.text)
+        root = parse_html(response.text)
+        description = _extract_description(response.text, root)
         if description:
             job.description = description[:25_000]
+        website = company_website(_website_link(root))
+        if website is not None:
+            job.company_website = website
 
     async def _fetch_listing(self, fetch: Fetcher) -> list[dict[str, Any]]:
         url = API_TEMPLATE.format(slug=self.company_slug)
@@ -280,11 +290,20 @@ def _breezy_places(item: dict[str, Any]) -> tuple[list[JobLocation] | None, Work
     return distinct_places(locations), modes.pop() if len(modes) == 1 else None
 
 
-def _extract_description(html: str) -> str | None:
-    for node in parse_html(html).walk():
+def _extract_description(html: str, root: Node | None = None) -> str | None:
+    for node in (root or parse_html(html)).walk():
         if "description" in node.classes and (text := node.lines()):
             return text
     return body_text(job_posting(html).get("description")) or None
+
+
+def _website_link(root: Node) -> str | None:
+    """The header's company website button. Its label is a placeholder the
+    page translates in the browser."""
+    for node in root.walk():
+        if node.tag == "a" and _WEBSITE_LABEL in node.text():
+            return node.attrs.get("href")
+    return None
 
 
 def _format_location(value: object) -> str | None:

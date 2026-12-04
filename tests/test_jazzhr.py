@@ -215,6 +215,50 @@ def test_builds_canonical_job_url(httpx_mock) -> None:
     assert str(jobs[0].url) == "https://acme.applytojob.com/apply/jobs/details/K9zZ"
 
 
+# --- The employer's website -------------------------------------------------
+
+
+def _with_jsonld(page: str, data: object) -> str:
+    import json
+
+    block = f'<script type="application/ld+json">{json.dumps(data)}</script>'
+    return page.replace("<html>", f"<html><head>{block}</head>", 1)
+
+
+def test_listing_jsonld_names_the_employers_website(httpx_mock) -> None:
+    organization = {
+        "@context": "http://schema.org",
+        "@type": "Organization",
+        "name": "Bluestone",
+        "url": "https://www.bluestone.org/careers-at-bluestone",
+    }
+    page = _with_jsonld(_listing([_row(job_id="A1"), _row(job_id="B2")]), organization)
+    httpx_mock.add_response(url=URL, text=page)
+
+    jobs = JazzHRScraper("acme").fetch()
+
+    assert [str(j.company_website) for j in jobs] == [
+        "https://www.bluestone.org/careers-at-bluestone"
+    ] * 2
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        None,
+        {"@type": "Organization", "name": "Acme"},
+        {"@type": "Organization", "url": "https://acme.applytojob.com/apply"},
+    ],
+)
+def test_listing_without_a_website_of_its_own_names_none(httpx_mock, data) -> None:
+    page = _listing([_row(job_id="A1")])
+    httpx_mock.add_response(url=URL, text=page if data is None else _with_jsonld(page, data))
+
+    (job,) = JazzHRScraper("acme").fetch()
+
+    assert job.company_website is None
+
+
 # --- Error handling & retries ----------------------------------------------
 
 
