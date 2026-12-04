@@ -67,8 +67,9 @@ def with_known(read: Job, job: Job) -> Job:
         stale |= _PLACE_FIELDS | _ATTENDANCE_FIELDS
     if read.workplace_type is not None or read.is_remote is not None:
         stale |= _ATTENDANCE_FIELDS
-    # A read that states any pay states all of it: a new summary never keeps the old figures.
-    if any(getattr(read, name) is not None for name in _PAY_FIELDS):
+    # Pay that changed takes the old figures with it; a page that repeats the
+    # same summary (Ashby sends no numbers there) keeps the listing's.
+    if read.salary_summary is not None and read.salary_summary != job.salary_summary:
         stale |= _PAY_FIELDS
     missing = {
         name: copy.deepcopy(value)

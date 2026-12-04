@@ -276,9 +276,11 @@ def test_a_new_pay_does_not_keep_the_old_figures() -> None:
     known = job(salary_summary="$100K - $120K", salary_min=100_000.0, salary_max=120_000.0, salary_currency="USD")
 
     changed = with_known(job(salary_summary="$130K - $150K"), known)
+    same = with_known(job(salary_summary="$100K - $120K"), known)
     silent = with_known(job(), known)
 
     assert (changed.salary_summary, changed.salary_min, changed.salary_max) == ("$130K - $150K", None, None)
+    assert (same.salary_min, same.salary_max, same.salary_currency) == (100_000.0, 120_000.0, "USD")
     assert (silent.salary_min, silent.salary_max, silent.salary_currency) == (100_000.0, 120_000.0, "USD")
 
 
