@@ -435,6 +435,28 @@ def test_descriptions_enriched_via_detail_api(httpx_mock) -> None:
     assert job.posted_at is not None and job.posted_at.year == 2026
 
 
+def test_a_job_described_on_its_own_keeps_what_its_page_gives(httpx_mock) -> None:
+    httpx_mock.add_response(url=WIDGET_URL, text=_widget_html([
+        {"id": 1, "name": "Eng", "jobs": [{"id": 100, "title": "X", "location": "Y"}]},
+    ]))
+    httpx_mock.add_response(
+        url="https://acme.bamboohr.com/careers/100/detail",
+        json=_detail_payload(
+            description="<p>Join us.</p>",
+            employmentStatusLabel="Full-Time",
+            datePosted="2026-04-01",
+            compensation="$80,000 to $120,000",
+        ),
+    )
+    scraper = BambooHRScraper("acme", include_descriptions=False)
+    [job] = scraper.fetch()
+
+    assert scraper.get_description(job) == "Join us."
+    assert job.employment_type == "FULL_TIME"
+    assert job.salary_summary == "$80,000 to $120,000"
+    assert job.posted_at is not None and job.posted_at.year == 2026
+
+
 def test_description_failure_keeps_listing_row(httpx_mock) -> None:
     """A 500 on one job's detail call must not lose the listing-derived row."""
     httpx_mock.add_response(url=WIDGET_URL, text=_widget_html([
