@@ -66,6 +66,9 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   any more is reported as not found.
 - `Fetcher`: escalating to httpcloak leaves the `User-Agent` to httpcloak,
   keeps `follow_redirects=False`, and returns each header as one string.
+- WinTalent: requests send a full browser `User-Agent`. The WAF in front of
+  `wecruit.hotjob.cn`, which hosts most portals, answers 405 to a bare
+  `Mozilla/5.0`.
 
 ## [0.4.0] — 2026-11-19
 
