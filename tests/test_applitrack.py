@@ -445,15 +445,33 @@ def test_site_that_drops_connections_names_the_timeout(httpx_mock) -> None:
         AppliTrackScraper(TENANT).fetch()
 
 
-def test_listing_slower_than_max_fetch_seconds_fails(httpx_mock) -> None:
-    async def trickle(request: httpx.Request) -> httpx.Response:
-        await asyncio.sleep(5)
-        return httpx.Response(200, text=_payload(_posting()))
+async def _slow_answer(request: httpx.Request) -> httpx.Response:
+    await asyncio.sleep(5)
+    return httpx.Response(200, text=_payload(_posting()))
 
-    httpx_mock.add_callback(trickle, url=LISTING_URL)
+
+def test_listing_slower_than_max_fetch_seconds_fails(httpx_mock) -> None:
+    httpx_mock.add_callback(_slow_answer, url=LISTING_URL)
 
     with pytest.raises(ScraperError, match=r"listing not read within max_fetch_seconds=0\.2"):
         AppliTrackScraper(TENANT, max_fetch_seconds=0.2).fetch()
+
+
+def test_max_fetch_seconds_counts_the_retries(httpx_mock) -> None:
+    httpx_mock.add_exception(httpx.ConnectError("refused"), url=LISTING_URL)
+    httpx_mock.add_callback(_slow_answer, url=LISTING_URL)
+
+    with pytest.raises(ScraperError, match=r"listing not read within max_fetch_seconds=0\.2"):
+        AppliTrackScraper(TENANT, max_fetch_seconds=0.2).fetch()
+
+    assert len(httpx_mock.get_requests()) == 2
+
+
+@pytest.mark.parametrize("seconds", [None, 0])
+def test_no_max_fetch_seconds_sets_no_bound(httpx_mock, seconds: float | None) -> None:
+    httpx_mock.add_response(url=LISTING_URL, text=_payload(_posting()))
+
+    assert len(AppliTrackScraper(TENANT, max_fetch_seconds=seconds).fetch()) == 1
 
 
 @pytest.mark.parametrize(

@@ -51,10 +51,11 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 - `Fetcher` takes `connect_timeout`, a shorter limit for opening a
   connection than for the answer. A network failure that exhausts the
   retries names its type: `failed after 3 attempts: ConnectTimeout`.
-- AppliTrack: a connection gets 15 s to open (the answer keeps `timeout`),
-  and `max_fetch_seconds` bounds the whole listing read, retries included.
-  On 2026-12-08 www.applitrack.com dropped every connection: each board took
-  3 x 120 s to fail. On 2026-12-07 one board's listing took 3,602 s.
+- AppliTrack: a connection gets 15 s to open (the answer keeps `timeout`).
+  The new `max_fetch_seconds` bounds the whole listing read, retries
+  included. It is off by default, so a caller must pass it.
+  On 2026-12-08 www.applitrack.com dropped every connection, and each board
+  took 3 x 120 s to fail. On 2026-12-07 one board's listing took 3,602 s.
 
 ### Fixed
 

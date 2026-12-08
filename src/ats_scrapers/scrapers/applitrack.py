@@ -100,7 +100,8 @@ class AppliTrackScraper(BaseScraper):
     ) -> None:
         """``max_fetch_seconds`` bounds the whole listing read, retries
         included: a board whose server trickles its answer fails instead of
-        holding a caller for an hour."""
+        holding a caller for an hour. ``None`` or ``0``, the default, sets no
+        bound, as for Workday."""
         super().__init__(
             company_slug,
             timeout=timeout,
@@ -125,7 +126,7 @@ class AppliTrackScraper(BaseScraper):
             connect_timeout=min(self.connect_timeout, self.timeout)
         ) as fetch:
             read = fetch.get_text(self.listing_url)
-            if self.max_fetch_seconds is None:
+            if not self.max_fetch_seconds:
                 payload = await read
             else:
                 try:
