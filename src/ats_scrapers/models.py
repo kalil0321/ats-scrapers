@@ -52,6 +52,8 @@ class ATSType(StrEnum):
     AVATURE = "avature"
     BEISEN = "beisen"
     BEISEN_LEGACY = "beisen_legacy"
+    # BITE career sites, on employers' own hosts (bewerbung.example.de).
+    BITE = "bite"
     # Bizneo career sites ({site}.bizneo.cloud or the employer's own domain).
     BIZNEO = "bizneo"
     # CareerPlug hiring sites ({account}.careerplug.com).

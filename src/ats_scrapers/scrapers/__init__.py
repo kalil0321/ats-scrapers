@@ -20,6 +20,7 @@ from ats_scrapers.scrapers.bamboohr import BambooHRScraper
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry, get_scraper
 from ats_scrapers.scrapers.beisen import BeisenScraper
 from ats_scrapers.scrapers.beisen_legacy import BeisenLegacyScraper
+from ats_scrapers.scrapers.bite import BiteScraper
 from ats_scrapers.scrapers.bizneo import BizneoScraper
 from ats_scrapers.scrapers.breezy import BreezyScraper
 from ats_scrapers.scrapers.brightermonday import BrighterMondayScraper
@@ -130,6 +131,7 @@ __all__ = [
     "BaseScraper",
     "BeisenLegacyScraper",
     "BeisenScraper",
+    "BiteScraper",
     "BizneoScraper",
     "BreezyScraper",
     "BrighterMondayScraper",

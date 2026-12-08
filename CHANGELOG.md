@@ -36,6 +36,7 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 - Bizneo career sites, on `bizneo.cloud` and on employers' own domains (`bizneo`).
 - Jobtoolz career sites, on employers' own domains and on `jobtoolz.com`
   (`jobtoolz`).
+- BITE career sites, on employers' own hosts (`bite`).
 - onlyfy career pages (`onlyfy`).
 - Pandapé career pages (`pandape`).
 - CareerPlug hiring sites (`careerplug`).
