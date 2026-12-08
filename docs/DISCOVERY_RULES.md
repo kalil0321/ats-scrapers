@@ -712,10 +712,13 @@ backend) or on the rexx host itself. The slug is the portal origin
   two hosts is the same job. Keep one host whenever two share a job; an own
   host and its rexx host serve the same portal, keep the own host.
 - Name the employer from the portal: the posting's `hiringOrganization`, the
-  page title, the department field. `hiringOrganization` is free text set by
+  page title, or the list's department (`abteilung`) when it carries the
+  company's legal name. `hiringOrganization` is free text set by
   the employer and is often wrong: `Muster` placeholders, a sentence about the
   company, `... Jobportal`. On a group portal it names one member company: use
   the group's name from the page title. Never name it from the host name.
+  The scraper keeps the catalog name unless a posting's `hiringOrganization`
+  carries a legal form (`GmbH`, `AG`, ...).
 - Leave out staffing companies (some groups post most jobs through their own
   `Personaldienstleistungen` company), portals titled as staging or test, and
   portals whose robots.txt has a `*` group disallowing the list or job pages.

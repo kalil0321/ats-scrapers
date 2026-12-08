@@ -377,19 +377,19 @@ def test_reads_a_recorded_job_page(httpx_mock) -> None:
     httpx_mock.add_response(url=url, text=(FIXTURES / "job.html").read_text(encoding="utf-8"))
     httpx_mock.add_response(url=f"https://{host}/Key-Account-Manager-mwd-de-j1307.html", status_code=410)
 
-    first, second = RexxScraper(host, company_name="Example AG").fetch()
+    # The second job's page answers 410: the job is closed.
+    [first] = RexxScraper(host, company_name="Example AG").fetch()
 
     assert first.description is not None
     assert first.description.startswith("(Junior) Operations Engineer (m/w/d)\nAls einer der führenden")
-    assert "Abgeschlossene IT-Ausbildung" in first.description
-    assert "verantwortungsvolle Tätigkeit" in first.description
+    # The description holds the other sections already: none is added twice.
+    assert first.description.count("Abgeschlossene IT-Ausbildung") == 1
+    assert first.description.count("verantwortungsvolle Tätigkeit") == 1
     assert first.employment_type == "FULL_TIME"
     assert first.raw == {"postal_code": "8055"}
     assert first.posted_at == datetime(2026, 12, 3, tzinfo=UTC)
     # A company's legal name on the posting names the employer of that job.
     assert first.company == "ACP Group AG"
-    assert second.description is None
-    assert second.company == "Example AG"
 
 
 @pytest.mark.parametrize(
@@ -426,7 +426,58 @@ def test_the_portal_names_the_employer_when_the_caller_does_not(httpx_mock) -> N
     assert second.company == "karriere.example-gmbh.de"
 
 
-@pytest.mark.parametrize("status", [404, 410, 500])
+def test_adds_a_section_the_description_does_not_hold(httpx_mock) -> None:
+    httpx_mock.add_response(url=LIST, text=_list([_item("1", "A")]))
+    httpx_mock.add_response(url=f"{SITE}/A-de-j1.html", text=_posting())
+
+    [job] = RexxScraper(SITE).fetch()
+
+    assert job.description == (
+        "Du arbeitest gerne mit Zahlen.\nUmsatzreporting\nStudium mit Schwerpunkt Finance\nOffice in Frankfurt"
+    )
+
+
+def test_reads_a_country_given_by_its_name(httpx_mock) -> None:
+    places = [
+        {"@type": "Place", "address": {"addressLocality": "Berlin", "addressCountry": "Germany"}},
+        {"@type": "Place", "address": {"addressLocality": "Wien", "addressCountry": {"@type": "Country", "name": "Österreich"}}},
+    ]
+    httpx_mock.add_response(url=LIST, text=_list([_item("1", "A")]))
+    httpx_mock.add_response(url=f"{SITE}/A-de-j1.html", text=_posting(jobLocation=places))
+
+    [job] = RexxScraper(SITE).fetch()
+
+    assert [(place.city, place.country_iso) for place in job.locations or []] == [("Berlin", "DE"), ("Wien", "AT")]
+
+
+def test_a_job_whose_page_answers_410_is_closed(httpx_mock) -> None:
+    httpx_mock.add_response(url=LIST, text=_list([_item("1", "A"), _item("2", "B")]))
+    httpx_mock.add_response(url=f"{SITE}/A-de-j1.html", text=_posting())
+    httpx_mock.add_response(url=f"{SITE}/B-de-j2.html", status_code=410)
+
+    assert [job.ats_id for job in RexxScraper(SITE).fetch()] == ["karriere.example-gmbh.de/1"]
+
+
+def test_a_redirect_with_a_bad_port_is_not_followed(httpx_mock) -> None:
+    httpx_mock.add_response(url=LIST, text=_list([_item("1", "A")]))
+    httpx_mock.add_response(url=f"{SITE}/A-de-j1.html", status_code=302, headers={"Location": f"{SITE}:99999/x"})
+
+    [job] = RexxScraper(SITE).fetch()
+
+    assert job.description is None
+
+
+def test_get_description_reads_no_page_of_another_host(httpx_mock) -> None:
+    httpx_mock.add_response(url=LIST, text=_list([_item("1", "A")]))
+    scraper = RexxScraper(SITE, include_descriptions=False)
+    [job] = scraper.fetch()
+
+    for url in ("http://169.254.169.254/latest/meta-data/", "https://evil.example/A-de-j1.html"):
+        assert scraper.get_description(job.model_copy(update={"url": url})) is None
+    assert len(httpx_mock.get_requests()) == 1
+
+
+@pytest.mark.parametrize("status", [404, 500])
 def test_a_job_page_that_cannot_be_read_leaves_the_job_as_listed(httpx_mock, caplog, status: int, monkeypatch) -> None:
     monkeypatch.setattr("ats_scrapers.fetch.DEFAULT_RETRIES", 1)
     httpx_mock.add_response(url=LIST, text=_list([_item("14380", "Controller (m/w/d), InsurTech", slug="Controller-mwd-InsurTech")]))

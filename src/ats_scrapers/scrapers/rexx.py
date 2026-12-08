@@ -25,7 +25,7 @@ import math
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import SplitResult, urljoin, urlsplit
 
 import httpx
 from pydantic import HttpUrl
@@ -38,7 +38,12 @@ from ats_scrapers.exceptions import (
 )
 from ats_scrapers.models import ATSType, EmploymentType, Job, JobLocation
 from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
-from ats_scrapers.scrapers._job_places import distinct_places, job_location, workplace_type
+from ats_scrapers.scrapers._job_places import (
+    country_from_name,
+    distinct_places,
+    job_location,
+    workplace_type,
+)
 from ats_scrapers.scrapers._posting_detail import body_text, fill_missing, job_posting
 from ats_scrapers.scrapers._public_page import REDIRECTS
 from ats_scrapers.scrapers._slug import require_http_url
@@ -163,7 +168,9 @@ class RexxScraper(BaseScraper):
                 raise ScraperError(f"rexx ({self.host}) lists {len(items)} jobs and none could be read")
             found = list(jobs.values())
             if self.include_descriptions:
-                await fill_missing(found, lambda job: self._detail(fetch, job), DETAIL_CONCURRENCY)
+                closed: set[str] = set()
+                await fill_missing(found, lambda job: self._detail(fetch, job, closed), DETAIL_CONCURRENCY)
+                found = [job for job in found if job.ats_id not in closed]
         return found
 
     def get_description(self, job: Job) -> str | None:
@@ -173,7 +180,7 @@ class RexxScraper(BaseScraper):
 
             async def run() -> None:
                 async with self.make_fetcher(follow_redirects=False) as fetch:
-                    await self._detail(fetch, job)
+                    await self._detail(fetch, job, set())
 
             self._run_sync(run())
         return job.description
@@ -297,18 +304,26 @@ class RexxScraper(BaseScraper):
         if (
             parts.scheme != "https"
             or (parts.hostname or "").lower() != self.host
-            or parts.port not in (None, 443)
+            or _port(parts) not in (None, 443)
             or not _JOB_PATH.match(parts.path)
         ):
             return None
         return f"https://{self.host}{parts.path}"
 
-    async def _detail(self, fetch: Fetcher, job: Job) -> None:
-        """Fill ``job`` from its page; a page that cannot be read leaves it as listed."""
+    async def _detail(self, fetch: Fetcher, job: Job, closed: set[str]) -> None:
+        """Fill ``job`` from its page; a page that cannot be read leaves it as
+        listed. A page that answers 410 adds the job's id to ``closed``."""
+        url = self._job_url(str(job.url))
+        if url is None:
+            logger.warning("rexx job URL %s is not a job page of %s", job.url, self.host)
+            return
         try:
-            response = await _on_host(fetch, str(job.url), handled=frozenset({404, 410}))
+            response = await _on_host(fetch, url, handled=frozenset({404, 410}))
         except (CompanyNotFoundError, ScraperError) as exc:
             logger.warning("rexx job page %s not read: %s", job.url, exc)
+            return
+        if response.status_code == 410:
+            closed.add(job.ats_id or "")
             return
         posting = job_posting(response.text) if response.status_code == 200 else {}
         if not posting:
@@ -340,6 +355,14 @@ def portal_host(slug: str) -> str:
     return host
 
 
+def _port(parts: SplitResult) -> int | None:
+    """The address's port; -1 when it is not a valid one."""
+    try:
+        return parts.port
+    except ValueError:
+        return -1
+
+
 def _is_ip(host: str) -> bool:
     try:
         ipaddress.ip_address(host)
@@ -365,7 +388,7 @@ async def _on_host(
         location = next((v for k, v in response.headers.items() if k.lower() == "location"), "")
         target = urljoin(url, location)
         parts = urlsplit(target)
-        if not location or parts.scheme != "https" or parts.hostname != host or parts.port not in (None, 443):
+        if not location or parts.scheme != "https" or parts.hostname != host or _port(parts) not in (None, 443):
             raise CompanyNotFoundError(f"rexx portal {url} redirects to {target or 'nowhere'}")
         # The address redirected to carries its own query.
         url, params = target, None
@@ -398,8 +421,14 @@ def _one_country(places: list[JobLocation] | None) -> str | None:
 def _apply_posting(job: Job, posting: dict[str, Any], *, named: bool) -> None:
     """Fill ``job`` from its posting. ``named``: the caller gave the
     employer's name, which only a company's legal name replaces."""
-    parts = [body_text(posting.get(name)) for name in _SECTIONS]
-    job.description = "\n".join(part for part in parts if part)[:25_000] or job.description
+    # The description usually holds the other sections already: each is added
+    # only when it is not there.
+    text = ""
+    for section in _SECTIONS:
+        part = body_text(posting.get(section))
+        if part and " ".join(part.split()) not in " ".join(text.split()):
+            text = f"{text}\n{part}" if text else part
+    job.description = text[:25_000] or job.description
     job.title = _text(posting.get("title")) or job.title
     job.posted_at = _moment(posting.get("datePosted")) or job.posted_at
     organization = posting.get("hiringOrganization")
@@ -420,7 +449,7 @@ def _apply_posting(job: Job, posting: dict[str, Any], *, named: bool) -> None:
             job.location if len(addresses) == 1 else None,
             city=address.get("addressLocality"),
             region=address.get("addressRegion"),
-            country_code=_country(address.get("addressCountry")),
+            country_code=_country_code(address.get("addressCountry")),
         )
         for address in addresses
     )
@@ -465,6 +494,16 @@ def _language(value: str) -> str | None:
 def _country(value: object) -> object:
     """A country given as text, or as a schema.org Country with a name."""
     return value.get("name") if isinstance(value, dict) else value
+
+
+def _country_code(value: object) -> str | None:
+    """The ISO code of a country given by its code or its name."""
+    text = _text(_country(value))
+    if not text:
+        return None
+    if len(text) == 2 and text.isascii() and text.isalpha():
+        return text.upper()
+    return _COUNTRIES.get(text.casefold()) or country_from_name(text)
 
 
 def _day(value: object) -> datetime | None:
