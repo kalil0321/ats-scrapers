@@ -667,3 +667,18 @@ def test_a_posting_that_is_gone_is_not_stored(httpx_mock) -> None:
     BiteScraper(SITE, known=known).fetch()
 
     assert list(known) == [PAGE_A]
+
+
+def test_a_known_posting_without_its_text_is_read_again_for_it(httpx_mock) -> None:
+    known: dict = {}
+    httpx_mock.add_response(url=SITEMAP, text=_sitemap(PAGE_A))
+    httpx_mock.add_response(url=PAGE_A, text=_posting())
+    (first,) = BiteScraper(SITE, known=known).fetch()
+    known[PAGE_A] = first.model_copy(update={"description": None})
+
+    httpx_mock.add_response(url=SITEMAP, text=_sitemap(PAGE_A))
+    httpx_mock.add_response(url=PAGE_A, text=_posting())
+    (again,) = BiteScraper(SITE, known=known).fetch()
+
+    assert again.description == first.description
+    assert known[PAGE_A].description == first.description

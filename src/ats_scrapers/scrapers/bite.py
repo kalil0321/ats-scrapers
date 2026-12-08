@@ -271,6 +271,8 @@ class BiteScraper(BaseScraper):
             and stored.source_updated_at == changed
             and stored.ats_id == posting_hash
             and str(stored.url) == url
+            # A stored posting without its text is read again for it.
+            and (stored.description or not self.include_descriptions)
         ):
             job = stored.model_copy(deep=True)
             job.fetched_at = datetime.now(UTC)
