@@ -118,6 +118,19 @@ _LEGACY_LOCATION_COUNTRIES = {
 }
 # Google Merchant namespace
 _GOOGLE_NS = {"g": "http://base.google.com/ns/1.0"}
+# Sites whose ``g:employer`` (and job page ``hiringOrganization``) names the
+# vendor or group account that set the site up, on every job: their jobs take
+# the tenant's listed name, else the channel title.
+_EMPLOYER_TAG_IGNORED = frozenset({
+    "careers.faurecia.com",  # ADP LLC
+    "jobpostings.alberta.ca",  # Accenture Inc.
+    "jobs.prezero.com",  # Schwarz IT KG
+    "jobs.scania.com",  # Volkswagen AG
+    "jobs.vibrantm.com",  # SUSONITY
+    "jobsearch.createyourowncareer.com",  # Levio
+    "lavoraconnoi.finiper.it",  # Northgate Information Solutions Holdings
+    "workforindiana.in.gov",  # INDIANAOFFICEOFTECHNOLOGY
+})
 
 _PAGE_HEADERS = {
     "User-Agent": "Mozilla/5.0",
@@ -421,10 +434,11 @@ class SuccessFactorsScraper(BaseScraper):
         from the tree once read, so the parse holds one item at a time."""
         parser: ET.XMLPullParser[ET.Element] = ET.XMLPullParser(events=("start", "end"))
         host = urlparse(self._resolve_feed_url()).hostname or ""
+        employer_tagged = host not in _EMPLOYER_TAG_IGNORED
         open_elements: list[ET.Element] = []
         root_tag: str | None = None
         has_channel = False
-        company: str | None = None
+        company: str | None = None if employer_tagged else self.company_name
         # Jobs read before the channel title, which RSS does not force first.
         untitled: list[Job] = []
         jobs: list[Job] = []
@@ -461,9 +475,12 @@ class SuccessFactorsScraper(BaseScraper):
             if element.tag != "item":
                 continue
             job = self._parse_item(
-                element, company=company or self.company_slug, host=host
+                element,
+                company=company or self.company_slug,
+                host=host,
+                employer_tagged=employer_tagged,
             )
-            has_employer = bool(
+            has_employer = employer_tagged and bool(
                 _first_text(element.findtext("g:employer", namespaces=_GOOGLE_NS))
             )
             if parent is not None:
@@ -488,7 +505,7 @@ class SuccessFactorsScraper(BaseScraper):
         return jobs
 
     def _parse_item(
-        self, item: ET.Element, *, company: str, host: str
+        self, item: ET.Element, *, company: str, host: str, employer_tagged: bool = True
     ) -> Job | None:
         link = (item.findtext("link") or "").strip()
         if not link:
@@ -531,7 +548,7 @@ class SuccessFactorsScraper(BaseScraper):
         # ``g:employer`` is the actual employer name (the recruiting-
         # marketing channel title is typically the parent brand).
         employer = _first_text(item.findtext("g:employer", namespaces=_GOOGLE_NS))
-        if employer:
+        if employer and employer_tagged:
             company = employer
 
         # ``g:job_function`` is the closest analog to a ``department``
@@ -721,7 +738,8 @@ def _apply_site_page(job: Job, url: str, response: httpx.Response) -> None:
     job.title, title_location = _split_title_location(title_text)
     if location := title_location or _meta_content(page, "streetAddress"):
         job.location = location
-    if company := _meta_content(page, "hiringOrganization"):
+    company = _meta_content(page, "hiringOrganization")
+    if company and (urlparse(url).hostname or "") not in _EMPLOYER_TAG_IGNORED:
         job.company = company
     if description := _page_text(_element_html(page, _DESCRIPTION_START_RE)):
         job.description = description

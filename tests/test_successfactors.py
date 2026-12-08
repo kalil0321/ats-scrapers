@@ -48,8 +48,10 @@ def _item(
     description: str = "<![CDATA[<p>Manage things.</p>]]>",
     gid: str | None = "86101",
     expiration: str | None = None,
+    employer: str | None = None,
 ) -> str:
     g_id = f"<g:id>{gid}</g:id>" if gid else ""
+    g_employer = f"<g:employer>{employer}</g:employer>" if employer else ""
     g_expiration = (
         f"<g:expiration_date>{expiration}</g:expiration_date>"
         if expiration is not None
@@ -62,6 +64,7 @@ def _item(
 <description>{description}</description>
 {g_id}
 {g_expiration}
+{g_employer}
 </item>"""
 
 
@@ -203,6 +206,32 @@ def test_parses_basic_rss(httpx_mock) -> None:
     assert job.ats_type is ATSType.SUCCESSFACTORS
     assert str(job.url).startswith("https://job.acme.com")
     assert job.posted_at is not None and job.posted_at.year == 2026
+
+
+def test_employer_tag_names_the_company(httpx_mock) -> None:
+    httpx_mock.add_response(url=FEED_URL, text=_rss([_item(employer="Acme Robotics GmbH")]))
+    jobs = SuccessFactorsScraper("job.acme.com", company_name="Acme careers").fetch()
+    assert [j.company for j in jobs] == ["Acme Robotics GmbH"]
+
+
+ALBERTA_FEED = "https://jobpostings.alberta.ca/sitemal.xml"
+ALBERTA_JOB = "https://jobpostings.alberta.ca/job/Edmonton-Intake-Officer/608728417/"
+
+
+def test_site_whose_employer_tag_names_its_vendor_keeps_the_listed_name(httpx_mock) -> None:
+    feed = _rss([_item(link=ALBERTA_JOB, employer="Accenture Inc.")], company="")
+    httpx_mock.add_response(url=ALBERTA_FEED, text=feed)
+    jobs = SuccessFactorsScraper(
+        "https://jobpostings.alberta.ca", company_name="Government of Alberta"
+    ).fetch()
+    assert [j.company for j in jobs] == ["Government of Alberta"]
+
+
+def test_site_whose_employer_tag_names_its_vendor_falls_back_to_the_channel(httpx_mock) -> None:
+    feed = _rss([_item(link=ALBERTA_JOB, employer="Accenture Inc.")], company="Alberta jobs")
+    httpx_mock.add_response(url=ALBERTA_FEED, text=feed)
+    jobs = SuccessFactorsScraper("jobpostings.alberta.ca").fetch()
+    assert [j.company for j in jobs] == ["Alberta jobs"]
 
 
 def test_expiration_date_present_date_only(httpx_mock) -> None:
