@@ -39,7 +39,7 @@ from ats_scrapers.models import ATSType, EmploymentType, Job, SalaryPeriod
 from ats_scrapers.scrapers._company_website import company_website, organization_link
 from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
 from ats_scrapers.scrapers._htmltree import parse_html
-from ats_scrapers.scrapers._job_places import distinct_places, job_location
+from ats_scrapers.scrapers._job_places import country_from_name, distinct_places, job_location
 from ats_scrapers.scrapers._posting_detail import body_text, fill_missing, job_posting
 from ats_scrapers.scrapers._posting_fields import finite_number
 from ats_scrapers.scrapers._public_page import REDIRECTS
@@ -477,7 +477,7 @@ def _apply_places(job: Job, found: object, *, refresh: bool = False) -> None:
             job.location if len(addresses) == 1 else None,
             city=address.get("addressLocality"),
             region=address.get("addressRegion"),
-            country_code=address.get("addressCountry"),
+            country_code=_country_code(address.get("addressCountry")),
         )
         for address in addresses
     )
@@ -485,9 +485,21 @@ def _apply_places(job: Job, found: object, *, refresh: bool = False) -> None:
         return
     job.locations = located
     countries = {place.country_iso for place in located}
-    if len(countries) == 1 and None not in countries:
-        job.country_iso = countries.pop()
+    known = countries - {None}
+    if len(known) > 1:
+        job.country_iso = None
+    elif known and None not in countries:
+        job.country_iso = known.pop()
     job.location = job.location or "; ".join(place.label for place in located)
+
+
+def _country_code(value: object) -> str | None:
+    """The ISO code of a country given by its code, its name or a schema.org Country."""
+    name = value.get("name") if isinstance(value, dict) else value
+    text = " ".join(name.split()) if isinstance(name, str) else ""
+    if len(text) == 2 and text.isascii() and text.isalpha():
+        return text.upper()
+    return country_from_name(text)
 
 
 def _same_towns(job: Job, addresses: list[dict[str, Any]]) -> bool:

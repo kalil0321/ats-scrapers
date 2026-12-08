@@ -429,6 +429,20 @@ def test_get_details_keeps_a_label_only_for_the_same_towns(httpx_mock, label, to
     assert (detail.location == label) is kept
 
 
+def test_get_details_reads_a_country_by_its_name_and_no_single_country_for_several(httpx_mock) -> None:
+    listed = _listed().model_copy(update={"location": "Gent, Lille", "country_iso": "BE"})
+    places = [
+        {"@type": "Place", "address": {"addressLocality": "Gent", "addressCountry": "Belgium"}},
+        {"@type": "Place", "address": {"addressLocality": "Lille", "addressCountry": {"@type": "Country", "name": "France"}}},
+    ]
+    httpx_mock.add_response(url=JOB, text=_job_page(jobLocation=places))
+
+    detail = JobtoolzScraper(HOST).get_details(listed)
+
+    assert [(place.city, place.country_iso) for place in detail.locations or []] == [("Gent", "BE"), ("Lille", "FR")]
+    assert detail.country_iso is None
+
+
 def test_get_details_compares_the_towns_a_job_was_read_with(httpx_mock) -> None:
     read = _listed().model_copy(update={
         "location": "Brussels; Paris",
