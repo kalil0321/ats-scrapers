@@ -164,7 +164,7 @@ class OnapplyScraper(BaseScraper):
                 url=url,
             )
         try:
-            response = detail_request(self, url, headers=self.default_headers, follow_redirects=False)
+            response = detail_request(self, url, follow_redirects=False)
         except httpx.HTTPError as exc:
             raise transport_error("onapply", url, exc) from exc
         if response.status_code != 200:
