@@ -11,6 +11,7 @@ employer's name. ``include_descriptions=False`` reads the feed alone.
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -33,6 +34,8 @@ from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
     from ats_scrapers.fetch import Fetcher
+
+logger = logging.getLogger(__name__)
 
 FEED_URL = "https://{host}/feed/render.html?format=json"
 DETAIL_CONCURRENCY = 4
@@ -238,14 +241,17 @@ class OnapplyScraper(BaseScraper):
             response = await fetch.request(
                 "GET", str(job.url), handled=_REDIRECTS | frozenset({404, 410}),
             )
-        except ScraperError:
+        except ScraperError as exc:
+            logger.warning("onapply job page %s not read: %s", job.url, exc)
             return
         posting = job_posting(response.text) if response.status_code == 200 else {}
         if not posting:
+            logger.warning("onapply job page %s has no posting (HTTP %s)", job.url, response.status_code)
             return
         try:
             _apply_posting(job, posting)
-        except (AttributeError, TypeError, ValueError):  # ValidationError included
+        except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
+            logger.warning("onapply job page %s has a posting that cannot be read: %s", job.url, exc)
             return
 
 
