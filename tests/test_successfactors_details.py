@@ -90,6 +90,14 @@ def test_live_posting_is_returned_filled(httpx_mock) -> None:
     assert len(httpx_mock.get_requests()) == 1
 
 
+def test_page_on_a_site_whose_employer_tag_names_its_vendor_keeps_the_company(httpx_mock) -> None:
+    url = "https://jobpostings.alberta.ca/job/Edmonton-Intake-Officer/608728417/"
+    httpx_mock.add_response(url=url, text=_fixture("site_live.html"))
+    job = _job(url, company="Government of Alberta")
+    result = SuccessFactorsScraper("jobpostings.alberta.ca").get_details(job)
+    assert (result.title, result.company) == ("IAM Engineer (a)", "Government of Alberta")
+
+
 def test_live_posting_without_an_id_gets_the_url_one(httpx_mock) -> None:
     httpx_mock.add_response(url=LIVE_URL, text=_fixture("site_live.html"))
 
