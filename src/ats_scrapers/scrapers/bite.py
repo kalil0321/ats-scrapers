@@ -42,7 +42,7 @@ from ats_scrapers.exceptions import (
 from ats_scrapers.fetch import RetryExhaustedError
 from ats_scrapers.models import ATSType, EmploymentType, Job, SalaryPeriod
 from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
-from ats_scrapers.scrapers._job_places import distinct_places, job_location
+from ats_scrapers.scrapers._job_places import country_from_name, distinct_places, job_location
 from ats_scrapers.scrapers._posting_detail import body_text, job_posting
 from ats_scrapers.scrapers._posting_fields import finite_number
 from ats_scrapers.scrapers._public_page import REDIRECTS
@@ -402,7 +402,7 @@ def _apply_places(job: Job, found: object) -> None:
         job_location(
             city=address.get("addressLocality"),
             region=_region(address.get("addressRegion"), address.get("addressCountry")),
-            country_code=_country(address.get("addressCountry")),
+            country_code=_country_code(address.get("addressCountry")),
         )
         for address in addresses
     )
@@ -462,6 +462,15 @@ def _region(value: object, country: object) -> object:
 def _country(value: object) -> object:
     """A country given as text, or as a schema.org Country with a name."""
     return value.get("name") if isinstance(value, dict) else value
+
+
+def _country_code(value: object) -> str | None:
+    """The ISO code of a country given by its code or its name."""
+    name = _country(value)
+    text = " ".join(name.split()) if isinstance(name, str) else ""
+    if len(text) == 2 and text.isascii() and text.isalpha():
+        return text.upper()
+    return country_from_name(text)
 
 
 def _moment(value: object) -> datetime | None:

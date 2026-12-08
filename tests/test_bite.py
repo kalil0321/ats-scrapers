@@ -523,6 +523,18 @@ def test_get_details_keeps_nothing_of_a_previous_place(httpx_mock) -> None:
     )
 
 
+@pytest.mark.parametrize("country", ["Germany", {"@type": "Country", "name": "Germany"}, "de"])
+def test_reads_a_country_by_its_code_or_name(httpx_mock, country) -> None:
+    scraper, job = _listed_job(httpx_mock)
+    place = {"@type": "Place", "address": {"addressLocality": "Ulm", "addressCountry": country}}
+    httpx_mock.add_response(url=PAGE_A, text=_posting(jobLocation=place))
+
+    detail = scraper.get_details(job)
+
+    assert detail.country_iso == "DE"
+    assert detail.locations == [JobLocation(label="Ulm, DE", city="Ulm", country_iso="DE")]
+
+
 def test_get_description_fills_the_job_in_place(httpx_mock) -> None:
     scraper, job = _listed_job(httpx_mock)
     httpx_mock.add_response(url=PAGE_A, text=_posting())
