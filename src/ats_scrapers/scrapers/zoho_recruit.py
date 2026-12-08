@@ -12,18 +12,23 @@ Some portals list their jobs without the text and the opening date; the page
 of each job has both. ``include_descriptions=False`` skips the job pages and
 keeps what the list carries. A site can go on listing a job whose page says
 it is no longer available: that job is closed.
+
+A career site served on the employer's own domain is the same site: pass its
+address (``https://careers.example.com/jobs/Careers``) instead of the
+``zohorecruit`` one.
 """
 
 from __future__ import annotations
 
 import asyncio
 import html
+import ipaddress
 import json
 import logging
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from pydantic import HttpUrl
 
@@ -31,6 +36,8 @@ from ats_scrapers.exceptions import CompanyNotFoundError, PostingClosedError, Sc
 from ats_scrapers.models import ATSType, EmploymentType, Job
 from ats_scrapers.scrapers._engagement import engagement_from_label
 from ats_scrapers.scrapers._htmltree import parse_html
+from ats_scrapers.scrapers._public_page import REDIRECTS
+from ats_scrapers.scrapers._slug import require_http_url
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -41,9 +48,15 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 DEFAULT_PORTAL = "Careers"
+# A site on the employer's own domain is followed only within its host.
+OWN_HOST_REDIRECTS = 5
 
 _HOST_RE = re.compile(
     r"[a-z0-9][a-z0-9-]*\.zohorecruit\.(?:com|eu|in|jp|sa|ca|com\.au|com\.cn)"
+)
+# Zoho's own domains: a host on one is a tenant's (``_HOST_RE``) or none.
+_ZOHO_DOMAIN_RE = re.compile(
+    r"(?:.+\.)?zohorecruit\.(?:com|eu|in|jp|sa|ca|com\.au|com\.cn)"
 )
 _PORTAL_RE = re.compile(r"[A-Za-z0-9._~%-]+")
 # Checked in order: "Temps plein" (full time, in French) must not read as
@@ -94,7 +107,8 @@ class ZohoRecruitScraper(BaseScraper):
 
     ``company_slug`` is the career site URL
     (``https://acme.zohorecruit.com/jobs/Careers``) or its host, in which
-    case the default portal ``Careers`` is read.
+    case the default portal ``Careers`` is read. A site on the employer's own
+    domain is given by its URL (``https://careers.example.com/jobs/Careers``).
     """
 
     ats = ATSType.ZOHO_RECRUIT
@@ -108,7 +122,7 @@ class ZohoRecruitScraper(BaseScraper):
         proxy: str | None = None,
         company_name: str | None = None,
     ) -> None:
-        host, portal = _split_slug(company_slug)
+        host, portal, self._own_host = _split_slug(company_slug)
         self.portal_url = f"https://{host}/jobs/{portal}"
         super().__init__(
             self.portal_url,
@@ -119,8 +133,8 @@ class ZohoRecruitScraper(BaseScraper):
         self.company_name = (company_name or "").strip() or None
 
     async def afetch(self) -> list[Job]:
-        async with self.make_fetcher() as fetch:
-            page = await fetch.get_text(self.portal_url)
+        async with self._fetcher() as fetch:
+            page = await _get_page(fetch, self.portal_url)
             postings = _hidden_json(page, "jobs")
             if not isinstance(postings, list):
                 if _MISSING_PAGE_RE.search(page):
@@ -163,8 +177,13 @@ class ZohoRecruitScraper(BaseScraper):
         return _description_text(record.get("Job_Description"))
 
     async def _job_record(self, url: str) -> dict[str, Any] | None:
-        async with self.make_fetcher() as fetch:
+        async with self._fetcher() as fetch:
             return await _read_job_page(fetch, url)
+
+    def _fetcher(self) -> Fetcher:
+        """A site on the employer's own domain is read without following
+        redirects: ``_get_page`` follows those that stay on its host."""
+        return self.make_fetcher(follow_redirects=False) if self._own_host else self.make_fetcher()
 
     async def _add_missing_descriptions(self, fetch: Fetcher, jobs: list[Job]) -> list[Job]:
         """Some portals list jobs without their text; it is on the job page.
@@ -228,14 +247,23 @@ class ZohoRecruitScraper(BaseScraper):
         )
 
 
-def _split_slug(company_slug: str) -> tuple[str, str]:
-    """``(host, portal)`` of a career site URL or host."""
+def _split_slug(company_slug: str) -> tuple[str, str, bool]:
+    """``(host, portal, on the employer's own domain)`` of a career site URL or host."""
     slug = company_slug.strip()
     parsed = urlparse(slug if "://" in slug else f"https://{slug}")
     host = (parsed.hostname or "").lower()
-    if not _HOST_RE.fullmatch(host):
+    own_host = bool("://" in slug and host and not _ZOHO_DOMAIN_RE.fullmatch(host))
+    if own_host:
+        # Refuses credentials and hosts that name internal targets.
+        require_http_url(slug, provider="ZohoRecruitScraper")
+        if _is_ip(host) or parsed.port not in (None, 443):
+            raise ScraperError(
+                f"ZohoRecruitScraper needs a host name on the default https port, got {company_slug!r}"
+            )
+    elif not _HOST_RE.fullmatch(host):
         raise ScraperError(
-            f"ZohoRecruitScraper needs a *.zohorecruit.* career site, got {company_slug!r}"
+            "ZohoRecruitScraper needs a *.zohorecruit.* career site or the URL of "
+            f"one on the employer's own domain, got {company_slug!r}"
         )
     segments = [part for part in parsed.path.split("/") if part]
     portal = DEFAULT_PORTAL
@@ -243,7 +271,33 @@ def _split_slug(company_slug: str) -> tuple[str, str]:
         portal = segments[1]
     if not _PORTAL_RE.fullmatch(portal):
         raise ScraperError(f"ZohoRecruitScraper got an unsafe portal name {portal!r}")
-    return host, portal
+    return host, portal, own_host
+
+
+def _is_ip(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
+async def _get_page(fetch: Fetcher, url: str) -> str:
+    """The page at ``url``. A fetcher built without following redirects gets
+    those that stay on the host followed here; one to another host is a site
+    that moved."""
+    host = urlparse(url).hostname
+    for _ in range(OWN_HOST_REDIRECTS + 1):
+        response = await fetch.request("GET", url, handled=REDIRECTS)
+        if response.status_code not in REDIRECTS:
+            return response.text
+        location = next((v for k, v in response.headers.items() if k.lower() == "location"), "")
+        target = urljoin(url, location)
+        parts = urlparse(target)
+        if not location or parts.scheme != "https" or parts.hostname != host or parts.port not in (None, 443):
+            raise CompanyNotFoundError(f"Zoho Recruit site {url} redirects to {target or 'nowhere'}")
+        url = target
+    raise ScraperError(f"Zoho Recruit site {url} redirects more than {OWN_HOST_REDIRECTS} times")
 
 
 def _hidden_json(page: str, element_id: str) -> Any:
@@ -265,7 +319,7 @@ def _hidden_json(page: str, element_id: str) -> Any:
 async def _read_job_page(fetch: Fetcher, url: str) -> dict[str, Any] | None:
     """The job behind a job page; a page that is gone is not found, and one
     that says the job is no longer available is closed."""
-    page = await fetch.get_text(url)
+    page = await _get_page(fetch, url)
     record = _job_page_record(page)
     if record is not None:
         return record
@@ -327,7 +381,10 @@ def _company_name(page: str) -> str | None:
 
 
 def _tenant(portal_url: str) -> str:
-    return (urlparse(portal_url).hostname or "").split(".", 1)[0]
+    """The tenant label of a ``zohorecruit`` host; the host itself for one on
+    the employer's own domain."""
+    host = urlparse(portal_url).hostname or ""
+    return host.split(".", 1)[0] if _HOST_RE.fullmatch(host) else host.removeprefix("www.")
 
 
 def _text(value: object) -> str | None:
