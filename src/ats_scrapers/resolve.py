@@ -152,6 +152,12 @@ _PLATFORM_HOSTS = frozenset({
     "assets.homerun.co", "static.homerun.co",
 })
 
+_BIZNEO_SUFFIX = ".bizneo.cloud"
+# Bizneo's own hosts under bizneo.cloud, and its test environments. Same sets
+# as ``bizneo._PLATFORM_LABELS`` and ``bizneo._TEST_ZONES``.
+_BIZNEO_PLATFORM_LABELS = frozenset({"www", "app", "ats", "ext", "api", "assets"})
+_BIZNEO_TEST_ZONES = frozenset({"staging", "stagingblue", "ats-dev", "career-demo", "career-demo2"})
+
 # Full-URL tenants: the scraper's slug IS the careers URL.
 _MANATAL_SLUG_RE = re.compile(r"-?[A-Za-z0-9][A-Za-z0-9._~-]*")
 _FEISHU_HIRE_SUFFIX = ".jobs.feishu.cn"
@@ -613,6 +619,21 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
 
     if host in _PLATFORM_HOSTS:
         return None
+
+    if input_host.endswith(_BIZNEO_SUFFIX):
+        # {site}.bizneo.cloud, or a site's own name under it (jobs.acme.bizneo.cloud),
+        # which BizneoScraper takes as an address. ``www.`` is one of Bizneo's
+        # own hosts here, so the host is read as given.
+        labels = input_host.removesuffix(_BIZNEO_SUFFIX).split(".")
+        if (
+            labels[0] in _BIZNEO_PLATFORM_LABELS
+            or labels[-1] in _BIZNEO_TEST_ZONES
+            or not all(_DNS_LABEL_RE.fullmatch(label) for label in labels)
+        ):
+            return None
+        if len(labels) == 1:
+            return ResolvedCareersUrl(ATSType.BIZNEO, labels[0])
+        return ResolvedCareersUrl(ATSType.BIZNEO, f"https://{input_host}")
 
     for suffix, ats in _SUBDOMAIN_SUFFIXES.items():
         if host.endswith(suffix):

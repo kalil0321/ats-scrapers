@@ -714,6 +714,43 @@ Validation:
    as the career site states it.
 4. Two hosts can lead to one Homerun name: list the name once.
 
+### Bizneo
+
+Rows use the site's address (`https://{host}`) as `slug` and its job list
+(`https://{host}/jobs`) as `url`. A site is served on any `*.bizneo.cloud`
+host (`{tenant}.bizneo.cloud`, `{tenant}.careers.ats.bizneo.cloud`,
+`jobs.{tenant}.bizneo.cloud`) or on the employer's own domain, whose name
+points (CNAME) at `ext.bizneo.com` or `ext.kbp.bizneo.cloud`. Skip Bizneo's
+own hosts (first label `www`, `app`, `ats`, `ext`, `api`, `assets`) and test
+zones (last label `staging`, `stagingblue`, `ats-dev`, `career-demo`,
+`career-demo2`).
+
+Validation:
+
+1. Run the scraper. `/jobs` must answer the job list (`id="job-board"`); a
+   site switched off answers Bizneo's "page not found" (title `Bizneo`).
+   `careersites.bizneo.com` hosts serve Bizneo's marketing pages without a
+   job list: not a row.
+2. Add a site only when it lists at least one job that is not an open
+   application ("Autocandidatura", "Envíanos tu CV").
+3. One row per site. A tenant reached on its own domain and on its
+   `bizneo.cloud` host lists the same job slugs: keep the own domain when its
+   cards link its own pages, else the host the cards link. Drop a site whose
+   jobs are all listed on another row's site. A group's site that lists only
+   some jobs of a company's site keeps both rows: `ats_id` names the job's
+   own host, so a shared job is one posting.
+4. Take the name from the site's own data: the list page title, checked
+   against the employer a job page names (its title reads
+   "{employer} | {job}"). Reject generic titles ("Ofertas").
+5. Reject demo, test, trial and QA tenants (`-demo`, `-pruebas`, `-test`,
+   `-qa`, `entorno-...`), tenants named after a person, internal-only and
+   volunteer boards, and staffing, temporary-work and recruitment firms
+   (ETT, headhunting, selección de personal, "nosso cliente"), which post
+   their clients' jobs. Firms that employ the staff they place on a client's
+   site (cleaning, facility services, field marketing) stay.
+6. Reject a tenant whose employer cannot be confirmed: its site title and the
+   employer its job pages name disagree, and no public site ties them.
+
 ## Automation Hints
 
 An automated discovery agent should keep separate stages:
