@@ -329,7 +329,10 @@ class WorkdayScraper(BaseScraper):
             return job.description
         try:
             payload = self._detail_payload(job)
-        except DetailFetchError:
+        except DetailFetchError as exc:
+            if isinstance(exc.__cause__, ScraperError):
+                # httpcloak could not start a session: a setup failure, not this job's.
+                raise exc.__cause__ from None
             return None
         self._apply_detail(job, payload)
         return job.description
@@ -424,23 +427,20 @@ class WorkdayScraper(BaseScraper):
         Callers ask for one job at a time. Every job of a site lives on the
         same host, so the connection is kept between calls instead of being
         opened again for each job. :meth:`close` releases it, and so does
-        discarding the scraper.
+        discarding the scraper. An async-only transport belongs to the event
+        loop it was made for, so these synchronous reads never drive it: they
+        go out as they would without a transport.
         """
         with self._detail_lock:
             if self._detail_http is None:
                 client: httpx.Client | _CloakClient
-                if self.transport is not None:
-                    if not isinstance(self.transport, httpx.BaseTransport):
-                        raise TypeError(
-                            "get_description sends synchronous requests: the "
-                            "transport must also be an httpx.BaseTransport"
-                        )
+                if isinstance(self.transport, httpx.BaseTransport):
                     client = httpx.Client(
                         timeout=self.timeout,
                         follow_redirects=True,
                         transport=borrowed_transport(self.transport),
                     )
-                elif self._uses_cloak():
+                elif self._uses_cloak(for_details=True):
                     client = _CloakClient(timeout=self.timeout, proxy=self._cloak_proxy(url))
                 else:
                     client = httpx.Client(
@@ -456,8 +456,13 @@ class WorkdayScraper(BaseScraper):
                 self._detail_http = client
             return self._detail_http
 
-    def _uses_cloak(self) -> bool:
-        if self.transport is not None or self.fetch_engine != "cloak":
+    def _uses_cloak(self, *, for_details: bool = False) -> bool:
+        """Whether requests go through httpcloak. Synchronous detail reads
+        (``for_details``) leave an async-only transport aside."""
+        transport = self.transport
+        if for_details and not isinstance(transport, httpx.BaseTransport):
+            transport = None
+        if transport is not None or self.fetch_engine != "cloak":
             return False
         if _cloak_available():
             return True

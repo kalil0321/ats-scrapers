@@ -65,6 +65,7 @@ def test_live_posting_is_returned_filled_from_its_url_alone(httpx_mock) -> None:
     assert result.posted_at.date().isoformat() == "2026-12-02"
     assert job.description is None
     assert job.location == "2 Locations"
+    assert len(httpx_mock.get_requests()) == 1
 
 
 def test_unposted_posting_carries_status_body_and_error_code(httpx_mock) -> None:
@@ -84,6 +85,7 @@ def test_unposted_posting_carries_status_body_and_error_code(httpx_mock) -> None
     assert error.body is not None and '"errorCode":"S22"' in error.body
     assert error.url == AMARILLO_DETAIL
     assert "403 S22" in str(error)
+    assert len(httpx_mock.get_requests()) == 1
 
 
 def test_removed_posting_is_a_404(httpx_mock) -> None:
@@ -99,6 +101,7 @@ def test_removed_posting_is_a_404(httpx_mock) -> None:
 
     assert excinfo.value.status_code == 404
     assert excinfo.value.error_code == "HTTP_404"
+    assert len(httpx_mock.get_requests()) == 1
 
 
 def test_rate_limit_page_is_a_failure_without_error_code(httpx_mock) -> None:

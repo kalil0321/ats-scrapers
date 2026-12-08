@@ -184,19 +184,16 @@ def test_a_partial_or_malformed_posting_is_not_live(httpx_mock, change) -> None:
     assert caught.value.body is not None
 
 
-def test_an_async_transport_carries_the_request() -> None:
-    seen: list[str] = []
-
+def test_an_async_only_transport_is_left_to_its_loop(httpx_mock) -> None:
     class AsyncOnly(httpx.AsyncBaseTransport):
         async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-            seen.append(str(request.url))
-            return httpx.Response(200, json=_live_item())
+            raise AssertionError("a synchronous detail read must not drive it")
 
+    httpx_mock.add_response(url=DETAIL.format(LIVE_ID), json=_live_item())
     scraper = GreenhouseScraper("anthropic")
     scraper.transport = AsyncOnly()
 
     assert scraper.get_details(_job()).ats_id == LIVE_ID
-    assert seen == [DETAIL.format(LIVE_ID)]
 
 
 def test_a_not_modified_answer_keeps_its_status_and_body(httpx_mock) -> None:
