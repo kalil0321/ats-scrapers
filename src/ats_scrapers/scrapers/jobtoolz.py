@@ -67,6 +67,8 @@ PLATFORM_LABELS = frozenset({
 
 _HOST_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+")
 _LANGUAGE = r"[a-z]{2}(?:[-_][a-z]{2})?"
+# The separators of a label that lists towns: "Brugge / Gent", "Aalst, Sint-Niklaas of Waregem".
+_LABEL_PARTS = re.compile(r"\s*(?:[,;/|]|\s-\s|\s(?:en|of|et|ou|and|or)\s)\s*", re.IGNORECASE)
 _LANGUAGE_PATH = re.compile(rf"^/({_LANGUAGE})/?$", re.IGNORECASE)
 _JOB_PATH = re.compile(rf"^/({_LANGUAGE})/[^/?#]+$", re.IGNORECASE)
 _JOB_ID = re.compile(r"^\d{1,12}$")
@@ -466,7 +468,7 @@ def _apply_page(job: Job, page: str, *, refresh: bool = False) -> bool:
 def _apply_places(job: Job, found: object, *, refresh: bool = False) -> None:
     places = [p for p in (found if isinstance(found, list) else [found]) if isinstance(p, dict)]
     addresses = [p["address"] for p in places if isinstance(p.get("address"), dict)]
-    if refresh and addresses and not _names_every_town(job.location, addresses):
+    if refresh and addresses and not _same_towns(job, addresses):
         # The job moved: nothing of its old place is kept.
         job.location = job.country_iso = job.region = job.lat = job.lon = None
         job.locations = None
@@ -488,10 +490,18 @@ def _apply_places(job: Job, found: object, *, refresh: bool = False) -> None:
     job.location = job.location or "; ".join(place.label for place in located)
 
 
-def _names_every_town(label: str | None, addresses: list[dict[str, Any]]) -> bool:
-    towns = [a.get("addressLocality") for a in addresses]
-    named = [" ".join(town.split()).casefold() for town in towns if isinstance(town, str) and town.strip()]
-    return bool(label) and all(town in (label or "").casefold() for town in named)
+def _same_towns(job: Job, addresses: list[dict[str, Any]]) -> bool:
+    """Whether the page names the towns ``job`` had: those of its read places,
+    else those its label lists."""
+    towns = {_town(a.get("addressLocality")) for a in addresses} - {""}
+    before = {_town(place.city) for place in job.locations or []} - {""}
+    if not before:
+        before = {_town(part) for part in _LABEL_PARTS.split(job.location or "")} - {""}
+    return bool(towns) and towns == before
+
+
+def _town(value: object) -> str:
+    return " ".join(value.split()).casefold() if isinstance(value, str) else ""
 
 
 def _apply_pay(job: Job, base: object) -> None:

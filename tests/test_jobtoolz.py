@@ -411,6 +411,38 @@ def test_get_details_keeps_the_listed_place_when_the_page_names_it(httpx_mock) -
 
 
 @pytest.mark.parametrize(
+    ("label", "towns", "kept"),
+    [
+        ("Brugge / Gent", ["Gent", "Brugge"], True),
+        ("Brugge / Gent", ["Gent"], False),
+        ("New York", ["York"], False),
+        ("Zaventem", [None], False),
+    ],
+)
+def test_get_details_keeps_a_label_only_for_the_same_towns(httpx_mock, label, towns, kept) -> None:
+    listed = _listed().model_copy(update={"location": label})
+    places = [{"@type": "Place", "address": {"addressLocality": town, "addressCountry": "BE"}} for town in towns]
+    httpx_mock.add_response(url=JOB, text=_job_page(jobLocation=places))
+
+    detail = JobtoolzScraper(HOST).get_details(listed)
+
+    assert (detail.location == label) is kept
+
+
+def test_get_details_compares_the_towns_a_job_was_read_with(httpx_mock) -> None:
+    read = _listed().model_copy(update={
+        "location": "Brussels; Paris",
+        "locations": [JobLocation(label="Brussels", city="Brussels"), JobLocation(label="Paris", city="Paris")],
+    })
+    paris = {"@type": "Place", "address": {"addressLocality": "Paris", "addressCountry": "FR"}}
+    httpx_mock.add_response(url=JOB, text=_job_page(jobLocation=paris))
+
+    detail = JobtoolzScraper(HOST).get_details(read)
+
+    assert (detail.location, detail.country_iso) == ("Paris, FR", "FR")
+
+
+@pytest.mark.parametrize(
     ("status", "error"),
     [(404, PostingClosedError), (410, PostingClosedError), (500, DetailFetchError), (302, DetailFetchError)],
 )
