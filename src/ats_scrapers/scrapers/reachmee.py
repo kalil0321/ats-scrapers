@@ -18,6 +18,7 @@ and, when the employer takes applications online, the link to its form.
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, ClassVar
@@ -42,6 +43,8 @@ from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 if TYPE_CHECKING:
     from ats_scrapers.fetch import Fetcher
     from ats_scrapers.scrapers._htmltree import Node
+
+logger = logging.getLogger(__name__)
 
 DETAIL_CONCURRENCY = 2
 
@@ -75,7 +78,7 @@ _OPEN_APPLICATION = re.compile(
     r"^\s*(?:generell\s+)?intresseanmälan\b|\(intresseanmälan\)|\bspontan\s?ansökan\b|\böppen ansökan\b|"
     # In English only a title that is the phrase, alone or before a separator:
     # "Open Application Security Engineer" is a job.
-    r"^\s*(?:(?:open|general|unsolicited|spontaneous) application|expression of interest)(?:\s*[-–:(|].*)?$",
+    r"^\s*(?:(?:open|general|unsolicited|spontaneous) application|expression of interest)(?:\s*[-–—:(|/,].*)?$",
     re.IGNORECASE,
 )
 _PERMANENT = re.compile(r"tillsvidare|fast anställning|permanent", re.IGNORECASE)
@@ -153,8 +156,9 @@ class Board:
         )
         return job_id if same_site and _JOB_ID.fullmatch(job_id) else None
 
-    def apply_link(self, url: str) -> bool:
-        return self.job_id(url, "apply") is not None
+    def apply_link(self, url: str, job_id: str) -> bool:
+        """``url`` is the apply form of job ``job_id`` on this site."""
+        return self.job_id(url, "apply") == job_id
 
 
 @ScraperRegistry.register(ATSType.REACHMEE)
@@ -341,20 +345,25 @@ class ReachMeeScraper(BaseScraper):
             response = await fetch.request(
                 "GET", str(job.url), handled=_REDIRECTS | frozenset({404, 410}),
             )
-        except ScraperError:
+        except ScraperError as exc:
+            logger.warning("ReachMee job page %s not read: %s", job.url, exc)
             return
         if response.status_code != 200:
+            logger.warning("ReachMee job page %s answered HTTP %s", job.url, response.status_code)
             return
         tree = parse_html(response.text)
         if _heading(tree) is None:
+            logger.warning("ReachMee job page %s has no posting", job.url)
             return
         try:
             _apply_page(job, tree, self.board)
-        except ValueError:  # ValidationError included
+        except ValueError as exc:  # ValidationError included
+            logger.warning("ReachMee job page %s cannot be read: %s", job.url, exc)
             return
 
 
 def _apply_page(job: Job, tree: Node, board: Board) -> None:
+    job_id = board.job_id(str(job.url)) or ""
     heading = _heading(tree)
     # A site may list a shortened title; the page's heading is the posting's
     # own. An older page adds the place to the heading in a span.
@@ -363,7 +372,7 @@ def _apply_page(job: Job, tree: Node, board: Board) -> None:
     apply = next(
         (
             node.attrs["href"] for node in tree.walk()
-            if node.tag == "a" and board.apply_link(node.attrs.get("href", ""))
+            if node.tag == "a" and board.apply_link(node.attrs.get("href", ""), job_id)
         ),
         None,
     )

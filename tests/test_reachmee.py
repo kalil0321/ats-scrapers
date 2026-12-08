@@ -54,7 +54,10 @@ LUDVIKA = _list_page(
 )
 
 
-def _job_page(*, title: str = "Nämndsekreterare", body: str = "<p><strong>Vill du</strong> bidra?</p><h2>Arbetsplatsen</h2><p>Kansliet.</p>") -> str:
+def _job_page(
+    *, title: str = "Nämndsekreterare", body: str = "<p><strong>Vill du</strong> bidra?</p><h2>Arbetsplatsen</h2><p>Kansliet.</p>",
+    job_id: str = "7728",
+) -> str:
     return (
         f"<html><head><title>Ludvika kommun | {title}</title></head><body class='job_page'>"
         "<main role='main' class='ad'><div class='jobad-header'>"
@@ -62,7 +65,7 @@ def _job_page(*, title: str = "Nämndsekreterare", body: str = "<p><strong>Vill 
         "<p class='text-color-muted extid'></p>"
         "<p class='text-color-muted extid'><span>Referensnummer</span> 2026/457</p>"
         f"<div class='jobad-body'><p class='prefix-text'></p>{body}<p class='suffix-text'></p></div>"
-        f"<nav class='footer-navigation'><a href='{BASE}/apply?site=6&lang=SE&validator={VALIDATOR}&job_id=7728' class='button'>Ansök</a></nav>"
+        f"<nav class='footer-navigation'><a href='{BASE}/apply?site=6&lang=SE&validator={VALIDATOR}&job_id={job_id}' class='button'>Ansök</a></nav>"
         "</main></body></html>"
     )
 
@@ -291,7 +294,8 @@ def test_reads_a_site_on_the_older_template(httpx_mock) -> None:
         "Spontanansökan", "Spontan ansökan till Individ- och familjeomsorgen", "Öppen ansökan Kronoberg",
         "Tekniker lås- och säkerhetssystem - öppen ansökan", "Intresseanmälan timvikariat förskola",
         "Generell intresseanmälan", "Fritidsledare (intresseanmälan)", "Open application",
-        "General application - Stockholm",
+        "General application - Stockholm", "Open application / Stockholm", "Open application — Göteborg",
+        "Open application, Malmö",
     ],
 )
 def test_leaves_out_open_applications(httpx_mock, title: str) -> None:
@@ -419,12 +423,25 @@ def test_a_job_page_refused_or_down_leaves_the_job_as_listed(httpx_mock, status:
     httpx_mock.add_response(
         url=f"{BASE}/job?site=6&lang=SE&validator={VALIDATOR}&job_id=7728", status_code=status, is_reusable=True,
     )
-    httpx_mock.add_response(url=f"{BASE}/job?site=6&lang=SE&validator={VALIDATOR}&job_id=7720", text=_job_page(title="Undersköterskor"))
+    httpx_mock.add_response(
+        url=f"{BASE}/job?site=6&lang=SE&validator={VALIDATOR}&job_id=7720",
+        text=_job_page(title="Undersköterskor", job_id="7720"),
+    )
 
     first, second = ReachMeeScraper(LIST).fetch()
 
     assert (first.title, first.description) == ("Nämndsekreterare", None)
     assert second.description == "Vill du bidra?\nArbetsplatsen\nKansliet."
+    assert str(second.apply_url) == f"{BASE}/apply?site=6&lang=SE&validator={VALIDATOR}&job_id=7720"
+
+
+def test_an_apply_link_to_another_job_is_not_the_jobs_own(httpx_mock) -> None:
+    httpx_mock.add_response(url=LIST, text=LUDVIKA)
+    scraper = ReachMeeScraper(LIST, include_descriptions=False)
+    job = scraper.fetch()[0]
+    httpx_mock.add_response(url=str(job.url), text=_job_page(job_id="7720"))
+
+    assert scraper.get_details(job).apply_url == job.url
 
 
 def test_get_description_is_none_when_the_page_cannot_be_read(httpx_mock) -> None:
