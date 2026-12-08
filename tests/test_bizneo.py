@@ -7,6 +7,7 @@ import socket
 import httpx
 import pytest
 
+from ats_scrapers import resolve
 from ats_scrapers.exceptions import (
     CompanyNotFoundError,
     DetailFetchError,
@@ -113,8 +114,16 @@ def test_registry_and_addresses_resolve_bizneo() -> None:
     resolved = resolve_careers_url(f"{VENDOR}/jobs?page=2")
     assert resolved is not None
     assert (resolved.ats, resolved.slug) == (ATSType.BIZNEO, VENDOR)
-    for platform in ("https://ats.bizneo.cloud", "https://www.bizneo.cloud", "https://jobs.staging.bizneo.cloud"):
+    for platform in (
+        "https://ats.bizneo.cloud", "https://www.bizneo.cloud", "https://jobs.staging.bizneo.cloud",
+        "https://www.sivsa.bizneo.cloud", "https://career-demo.bizneo.cloud",
+    ):
         assert resolve_careers_url(platform) is None
+
+
+def test_the_resolver_and_the_scraper_skip_the_same_hosts() -> None:
+    assert resolve._BIZNEO_PLATFORM_LABELS == bizneo._PLATFORM_LABELS
+    assert resolve._BIZNEO_TEST_ZONES == bizneo._TEST_ZONES
 
 
 @pytest.mark.parametrize(
@@ -291,7 +300,8 @@ def test_leaves_out_open_applications(httpx_mock, title: str) -> None:
      "¡Trabaja con nosotros como Asesor/a Energético!", "¡Únete a Oxfam Intermón! Captador/a F2F (890 € bruto/mes)",
      "Técnico/a de Voluntariado", "Hardware Test Engineer", "Administrador/a Base de Datos - DBA",
      "Bolsa de Investigação (BI)", "Técnico/a de Selección y Talento", "Trabajador/a Social en Emergencias sociales",
-     "QA Tester – Pruebas manuales y automatización (Playwright, Postman, CI/CD)"],
+     "QA Tester – Pruebas manuales y automatización (Playwright, Postman, CI/CD)",
+     "Join our team as Senior Software Engineer"],
 )
 def test_keeps_jobs_that_only_mention_work_or_talent(httpx_mock, title: str) -> None:
     httpx_mock.add_response(url=LIST, text=_list([_card("a", title)]))
@@ -517,6 +527,42 @@ def test_get_details_returns_a_filled_copy(httpx_mock) -> None:
     assert (job.description, job.company) == (None, "Lactalis Iberia")
     assert (detail.company, detail.location, detail.ats_id) == ("Lactalis", "Villarrobledo", job.ats_id)
     assert detail.fetched_at is not None
+
+
+def test_get_details_keeps_no_figure_of_a_previous_place_or_pay(httpx_mock) -> None:
+    scraper, job = _listed(httpx_mock)
+    enriched = job.model_copy(update={
+        "country_iso": "ES", "lat": 40.4, "lon": -3.7, "salary_summary": "20.000 €",
+        "salary_min": 20_000.0, "salary_currency": "EUR",
+    })
+    rows = _row("location-01-stroke-rounded", "Ubicación", "Lisboa") + _row(
+        "coins-01-stroke-rounded", "Salario", "30.000 €",
+    )
+    httpx_mock.add_response(url=JOB_PAGE, text=_job_page(rows=rows))
+
+    detail = scraper.get_details(enriched)
+
+    assert (detail.location, detail.salary_summary) == ("Lisboa", "30.000 €")
+    assert (detail.country_iso, detail.lat, detail.lon) == (None, None, None)
+    assert (detail.salary_min, detail.salary_currency) == (None, None)
+    assert (detail.ats_id, detail.uuid) == (job.ats_id, job.uuid)
+
+
+def test_get_description_reads_no_page_of_another_host(httpx_mock) -> None:
+    scraper, job = _listed(httpx_mock)
+    for url in ("http://169.254.169.254/latest/meta-data/", "https://evil.example/jobs/a"):
+        assert scraper.get_description(job.model_copy(update={"url": url})) is None
+
+    assert len(httpx_mock.get_requests()) == 1
+
+
+def test_a_job_address_may_name_the_default_port(httpx_mock) -> None:
+    scraper, job = _listed(httpx_mock)
+    httpx_mock.add_response(url=JOB_PAGE, text=_job_page())
+
+    detail = scraper.get_details(job.model_copy(update={"url": JOB_PAGE.replace(".es/", ".es:443/")}))
+
+    assert detail.title == "Beca departamento de producción"
 
 
 def test_get_details_reports_a_job_the_site_no_longer_shows(httpx_mock) -> None:

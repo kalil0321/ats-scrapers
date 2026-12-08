@@ -36,7 +36,12 @@ from ats_scrapers.exceptions import (
     ScraperError,
 )
 from ats_scrapers.models import ATSType, EmploymentType, Job, WorkplaceType
-from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
+from ats_scrapers.scrapers._details import (
+    detail_request,
+    response_error,
+    transport_error,
+    with_known,
+)
 from ats_scrapers.scrapers._htmltree import parse_html
 from ats_scrapers.scrapers._posting_detail import fill_missing
 from ats_scrapers.scrapers._public_page import REDIRECTS
@@ -61,15 +66,15 @@ _LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 # Bizneo's own hosts under bizneo.cloud, and its test environments. Same sets
 # as ``resolve._BIZNEO_PLATFORM_LABELS`` and ``resolve._BIZNEO_TEST_ZONES``.
 _PLATFORM_LABELS = frozenset({"www", "app", "ats", "ext", "api", "assets"})
-_TEST_ZONES = frozenset({"staging", "stagingblue", "ats-dev"})
+_TEST_ZONES = frozenset({"staging", "stagingblue", "ats-dev", "career-demo", "career-demo2"})
 # A job's slug is made from its title, with a UUID added when the title was taken.
 _JOB_PATH = re.compile(r"^/jobs/([a-z0-9]+(?:-[a-z0-9]+)*)/?$")
 _PAGE = re.compile(r"[?&]page=(\d{1,4})\b")
 # An open application is listed like a job but offers none, and so are a
 # test posting ("PRUEBA - Administrativo") and a call for volunteers. A title
 # that is only an invitation ("Únete a nuestro equipo", "Trabaja con
-# nosotros") is one too; it names a job when it goes on with "como ..." or a
-# figure.
+# nosotros") is one too; it names a job when it goes on with "como ..." or
+# "as ..." or a figure.
 _OPEN_APPLICATION = re.compile(
     r"\bauto[-\s]?candidatur(?:as?|es?)\b|\bcandidaturas?\s+e?[sx]pont[aâá]ne[ao]s?\b|\bcandidature\s+spontan[ée]e\b"
     r"|\bcandidatura\s+libre\b|\boferta\s+espont[aá]nea\b|\bgeneral\s+application\b|\bcandidatos\s+referenciados\b"
@@ -85,7 +90,7 @@ _OPEN_APPLICATION = re.compile(
     r"|\bapply\s+here\b|\bpost[uú]late\s+aqu[ií]\b|^\W*inscr[ií]bete\s+aqu[ií]\W*$|\bcandidati\s+come\s+impresa\b"
     r"|\bno\s+hay\s+match\b|\bd[eé]janos\s+conocerte\b|\bninguna\s+de\s+(?:nuestras|las)\b.*\b(?:ofertas|vacantes)\b"
     r"|\bno\s+(?:encuentras|ves|hay)\b.*\b(?:oferta|trabajo)|\b[úu]n[eé]te\s+a\s+nosotr[oa]s\W*$|\bgrow\s+with\s+us\b"
-    r"|^(?!.*\b(?:como|as\s+an?)\s)(?!.*\d\d)\W*(?:(?:(?:quieres|te\s+interesa)\s+)?trabaja(?:r)?\s+(?:con|en)\b"
+    r"|^(?!.*\s(?:como|as)\s)(?!.*\d\d)\W*(?:(?:(?:quieres|te\s+interesa)\s+)?trabaja(?:r)?\s+(?:con|en)\b"
     r"|[úu]n[eé]te|uneix-te|s[úu]mate|vols\s+treballar|treballa\s+amb\s+nosaltres|trabalhe\s+conosco|vem\s+trabalhar"
     r"|junte-se|queremos\s+conocerte|join\s+(?:us|our|(?:to\s+)?the\s+team)\b|work\s+with\s+us\b)",
     re.IGNORECASE,
@@ -228,11 +233,15 @@ class BizneoScraper(BaseScraper):
             raise PostingClosedError(f"Bizneo job {url} is gone")
         if response.status_code != 200:
             raise response_error("bizneo", url, response)
-        detail = job.model_copy(deep=True)
-        if not _apply_page(detail, parse_html(response.text)):
+        # Read afresh, so that a moved place or changed pay keeps none of the
+        # figures derived from the old one.
+        read = Job(
+            url=job.url, title=job.title, company=job.company, ats_type=self.ats, ats_id=job.ats_id,
+            fetched_at=datetime.now(UTC),
+        )
+        if not _apply_page(read, parse_html(response.text)):
             raise response_error("bizneo", url, response, reason="a page without the job")
-        detail.fetched_at = datetime.now(UTC)
-        return detail
+        return with_known(read, job)
 
     def _fetcher(self) -> Fetcher:
         # A host that no longer resolves is a site taken down.
@@ -275,6 +284,9 @@ class BizneoScraper(BaseScraper):
 
     async def _detail(self, fetch: Fetcher, job: Job) -> None:
         """Fill ``job`` from its page; a page that cannot be read leaves it as listed."""
+        if _job_slug(str(job.url), self.host) is None:
+            logger.warning("Bizneo job URL %s is not a job page of %s", job.url, self.host)
+            return
         try:
             response = await _get(fetch, str(job.url), handled=frozenset({404, 410}))
         except ScraperError as exc:
@@ -329,7 +341,7 @@ def _job_slug(url: str, site_host: str) -> str | None:
     """The slug of a job page on the site's host or on a ``bizneo.cloud`` site."""
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()
-    if parts.scheme != "https" or parts.port is not None or parts.username or parts.password:
+    if parts.scheme != "https" or parts.port not in (None, 443) or parts.username or parts.password:
         return None
     if host != site_host and not _is_vendor_site(host):
         return None
@@ -348,7 +360,7 @@ async def _get(fetch: Fetcher, url: str, *, handled: frozenset[int]) -> FetchRes
         location = next((v for k, v in response.headers.items() if k.lower() == "location"), "")
         target = urljoin(url, location)
         parts = urlsplit(target)
-        if not location or parts.scheme != "https" or parts.hostname != host or parts.port is not None:
+        if not location or parts.scheme != "https" or parts.hostname != host or parts.port not in (None, 443):
             raise CompanyNotFoundError(f"Bizneo site {url} redirects to {target or 'nowhere'}")
         url = target
     raise ScraperError(f"Bizneo site {url} redirects more than {OWN_HOST_REDIRECTS} times")

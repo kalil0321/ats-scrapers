@@ -717,11 +717,13 @@ Validation:
 ### Bizneo
 
 Rows use the site's address (`https://{host}`) as `slug` and its job list
-(`https://{host}/jobs`) as `url`. A site is served on `bizneo.cloud`
-(`{tenant}.careers.ats.bizneo.cloud`, `jobs.{tenant}.bizneo.cloud`) or on the
-employer's own domain, whose name points (CNAME) at `ext.bizneo.com` or
-`ext.kbp.bizneo.cloud`. Skip Bizneo's own and test zones (`www`, `app`, `ats`,
-`staging`, `stagingblue`, `ats-dev`, `career-demo`).
+(`https://{host}/jobs`) as `url`. A site is served on any `*.bizneo.cloud`
+host (`{tenant}.bizneo.cloud`, `{tenant}.careers.ats.bizneo.cloud`,
+`jobs.{tenant}.bizneo.cloud`) or on the employer's own domain, whose name
+points (CNAME) at `ext.bizneo.com` or `ext.kbp.bizneo.cloud`. Skip Bizneo's
+own hosts (first label `www`, `app`, `ats`, `ext`, `api`, `assets`) and test
+zones (last label `staging`, `stagingblue`, `ats-dev`, `career-demo`,
+`career-demo2`).
 
 Validation:
 
