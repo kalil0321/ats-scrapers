@@ -333,6 +333,27 @@ def test_a_429_on_the_last_paced_try_holds_the_pacer(httpx_mock) -> None:
     assert pacer.held == [(url, 600.0)]
 
 
+def test_a_paced_posting_page_waits_the_retry_after_of_a_5xx(httpx_mock, monkeypatch) -> None:
+    url = "https://acme.careerplug.com/jobs/7"
+    httpx_mock.add_response(url=LIST_URL, status_code=302, headers={"location": "/jobs/7"})
+    httpx_mock.add_response(url=url, status_code=503, headers={"Retry-After": "120"})
+    httpx_mock.add_response(url=url, text=_posting_html(7))
+    pacer = _Pacer(httpx_mock)
+    slept: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(careerplug.asyncio, "sleep", sleep)
+
+    (job,) = CareerPlugScraper("acme", include_descriptions=False, pacer=pacer).fetch()
+
+    assert job.ats_id == "7"
+    assert slept == [120.0]
+    # The other pages of the pacer were not asked to wait.
+    assert pacer.held == []
+
+
 def test_without_descriptions_no_posting_page_is_read(httpx_mock) -> None:
     httpx_mock.add_response(
         url=LIST_URL,

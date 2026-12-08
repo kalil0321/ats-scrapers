@@ -12,8 +12,10 @@ then read from its posting page.
 The site limits the posting pages each address may read in a few minutes;
 list pages do not count. ``pacer`` spaces every attempt at a posting page,
 the one a single-job site is read from included, and holds back the pages
-for as long as a 429 asks. To count the sites of one address together, share
-one pacer grouping every host, e.g. ``HostPacer(rate, key=lambda _host: "")``.
+for as long as a 429 asks. The page a posting page forwards to is not paced
+on its own: the site counts the two as one read. To count the sites of one
+address together, share one pacer grouping every host, e.g.
+``HostPacer(rate, key=lambda _host: "")``.
 """
 
 from __future__ import annotations
@@ -318,14 +320,18 @@ class CareerPlugScraper(BaseScraper):
             if response.status_code not in _AGAIN:
                 return response
             wait = response.headers.get("Retry-After") or response.headers.get("retry-after")
-            if response.status_code == 429 and isinstance(wait, str) and wait.isdigit():
+            seconds = float(wait) if isinstance(wait, str) and wait.isdigit() else None
+            if response.status_code == 429 and seconds is not None:
                 # Held on the last try too: the other pages behind this pacer wait.
-                self.pacer.hold(url, float(wait))
+                self.pacer.hold(url, seconds)
             if last:
                 raise RetryExhaustedError(
                     f"{fetch.label}: {url} returned {response.status_code} "
                     f"after {POSTING_ATTEMPTS} attempts"
                 )
+            if response.status_code != 429 and seconds is not None:
+                # Only this page was asked to wait.
+                await asyncio.sleep(seconds)
 
     async def _detail(self, fetch: Fetcher, job: Job) -> None:
         response = await self._posting_page(fetch, str(job.url))
