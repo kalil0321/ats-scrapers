@@ -254,7 +254,8 @@ def _country_code(value: object) -> str | None:
     name = value.get("name") if isinstance(value, dict) else value
     text = " ".join(name.split()) if isinstance(name, str) else ""
     if len(text) == 2 and text.isascii() and text.isalpha():
-        return text.upper()
+        # "UK" is an alias, not an ISO code.
+        return country_from_name(text) or text.upper()
     return country_from_name(text)
 
 
@@ -351,8 +352,8 @@ def _apply_posting(job: Job, posting: dict[str, Any]) -> None:
     kind = posting.get("employmentType")
     kinds = [kind] if isinstance(kind, str) else [k for k in kind or [] if isinstance(k, str)]
     types = {_LD_EMPLOYMENT[k.upper()] for k in kinds if k.upper() in _LD_EMPLOYMENT}
-    if len(types) == 1:
-        job.employment_type = types.pop()
+    if types:
+        job.employment_type = types.pop() if len(types) == 1 else None
     found = posting.get("jobLocation")
     places = [p for p in (found if isinstance(found, list) else [found]) if isinstance(p, dict)]
     addresses = [p["address"] for p in places if isinstance(p.get("address"), dict)]
@@ -368,14 +369,10 @@ def _apply_posting(job: Job, posting: dict[str, Any]) -> None:
     if located:
         job.locations = located
         countries = {place.country_iso for place in located}
-        known = countries - {None}
-        if len(known) > 1:
+        if len(countries) > 1:
             job.country_iso = None
-        elif known and None not in countries:
-            job.country_iso = known.pop()
-        regions = {place.region for place in located}
-        if len(regions) == 1 and None not in regions:
-            job.region = regions.pop()
+        elif None not in countries:
+            job.country_iso = countries.pop()
         job.location = job.location or "; ".join(place.label for place in located)
     postal = [
         a["postalCode"].strip() for a in addresses

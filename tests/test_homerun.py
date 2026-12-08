@@ -315,7 +315,8 @@ def test_get_details_reads_the_job_page(httpx_mock) -> None:
     assert detail.locations == [
         JobLocation(label="Amsterdam", city="Amsterdam", region="Noord Holland", country_iso="NL"),
     ]
-    assert (detail.country_iso, detail.region, detail.location) == ("NL", "Noord Holland", "Amsterdam")
+    # A job's region is its continent; the province stays on its place.
+    assert (detail.country_iso, detail.region, detail.location) == ("NL", None, "Amsterdam")
     assert str(detail.company_website) == "http://www.volkshotel.nl/"
     assert detail.raw == {"postal_code": "1091 GR"}
     assert detail.posted_at == datetime(2026, 3, 17, tzinfo=UTC)
@@ -338,8 +339,11 @@ def test_get_details_reports_a_closed_job(httpx_mock) -> None:
     assert len(httpx_mock.get_requests()) == 2
 
 
-@pytest.mark.parametrize("country", ["Netherlands", {"@type": "Country", "name": "Netherlands"}, "nl"])
-def test_get_details_reads_a_country_by_its_code_or_name(httpx_mock, country) -> None:
+@pytest.mark.parametrize(
+    ("country", "code"),
+    [("Netherlands", "NL"), ({"@type": "Country", "name": "Netherlands"}, "NL"), ("nl", "NL"), ("UK", "GB")],
+)
+def test_get_details_reads_a_country_by_its_code_or_name(httpx_mock, country, code) -> None:
     httpx_mock.add_response(url=FEED, text=_feed(_entry()))
     address = {"@type": "PostalAddress", "addressLocality": "Amsterdam", "addressCountry": country}
     httpx_mock.add_response(url=JOB_PAGE, text=_posting(jobLocation={"@type": "Place", "address": address}))
@@ -348,8 +352,8 @@ def test_get_details_reads_a_country_by_its_code_or_name(httpx_mock, country) ->
 
     detail = scraper.get_details(job)
 
-    assert detail.country_iso == "NL"
-    assert detail.locations == [JobLocation(label="Amsterdam", city="Amsterdam", country_iso="NL")]
+    assert detail.country_iso == code
+    assert detail.locations == [JobLocation(label="Amsterdam", city="Amsterdam", country_iso=code)]
 
 
 def test_get_details_gives_no_single_country_for_places_in_several(httpx_mock) -> None:
@@ -359,13 +363,28 @@ def test_get_details_gives_no_single_country_for_places_in_several(httpx_mock) -
         {"@type": "Place", "address": {"addressLocality": "Antwerpen", "addressCountry": "BE"}},
     ]
     httpx_mock.add_response(url=JOB_PAGE, text=_posting(jobLocation=places))
+    httpx_mock.add_response(url=JOB_PAGE, text=_posting(jobLocation=[places[0], {"@type": "Place", "address": {
+        "addressLocality": "Atlantis", "addressCountry": "Atlantis",
+    }}]))
     scraper = HomerunScraper("volkshotel")
     (job,) = scraper.fetch()
 
-    detail = scraper.get_details(job)
-
+    # Two countries, then a known one and one that is not.
+    assert scraper.get_details(job).country_iso is None
+    assert scraper.get_details(job).country_iso is None
     assert job.country_iso == "NL"
-    assert detail.country_iso is None
+
+
+def test_get_details_takes_the_pages_types_over_the_feeds(httpx_mock) -> None:
+    httpx_mock.add_response(url=FEED, text=_feed(_entry()))
+    httpx_mock.add_response(url=JOB_PAGE, text=_posting(employmentType=["FULL_TIME", "PART_TIME"]))
+    httpx_mock.add_response(url=JOB_PAGE, text=_posting(employmentType="VOLUNTEER"))
+    scraper = HomerunScraper("volkshotel")
+    (job,) = scraper.fetch()
+
+    assert scraper.get_details(job).employment_type is None
+    # A type the page gives that names none of ours leaves the feed's.
+    assert scraper.get_details(job).employment_type == "FULL_TIME"
 
 
 def test_get_details_reads_the_job_id_whatever_the_order_of_its_tag(httpx_mock) -> None:
