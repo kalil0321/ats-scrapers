@@ -178,6 +178,21 @@ async def test_network_errors_retry(httpx_mock) -> None:
         assert await fetch.get_json(URL) == {"ok": 1}
 
 
+async def test_exhausted_network_error_names_its_type(httpx_mock) -> None:
+    import httpx
+
+    httpx_mock.add_exception(httpx.ConnectTimeout(""), is_reusable=True)
+    async with _fetcher() as fetch:
+        with pytest.raises(RetryExhaustedError, match=r"failed after 3 attempts: ConnectTimeout$"):
+            await fetch.get_json(URL)
+
+
+async def test_connect_timeout_is_shorter_than_the_read_timeout() -> None:
+    async with _fetcher(timeout=120.0, connect_timeout=15.0) as fetch:
+        timeout = fetch._httpx_client().timeout
+    assert (timeout.connect, timeout.read, timeout.write, timeout.pool) == (15.0, 120.0, 120.0, 120.0)
+
+
 def _connect_error(cause: BaseException) -> Exception:
     import httpx
 

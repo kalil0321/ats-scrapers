@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 
+import httpx
 import pytest
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
@@ -420,6 +422,38 @@ def test_404_maps_to_company_not_found(httpx_mock) -> None:
 
     with pytest.raises(CompanyNotFoundError):
         AppliTrackScraper(TENANT).fetch()
+
+
+def test_connection_is_given_less_time_than_the_answer(httpx_mock) -> None:
+    timeouts = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        timeouts.append(request.extensions["timeout"])
+        return httpx.Response(200, text=_payload(_posting()))
+
+    httpx_mock.add_callback(answer, url=LISTING_URL)
+
+    AppliTrackScraper(TENANT, timeout=120.0).fetch()
+
+    assert timeouts == [{"connect": 15.0, "read": 120.0, "write": 120.0, "pool": 120.0}]
+
+
+def test_site_that_drops_connections_names_the_timeout(httpx_mock) -> None:
+    httpx_mock.add_exception(httpx.ConnectTimeout(""), url=LISTING_URL, is_reusable=True)
+
+    with pytest.raises(ScraperError, match=r"failed after 3 attempts: ConnectTimeout$"):
+        AppliTrackScraper(TENANT).fetch()
+
+
+def test_listing_slower_than_max_fetch_seconds_fails(httpx_mock) -> None:
+    async def trickle(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(5)
+        return httpx.Response(200, text=_payload(_posting()))
+
+    httpx_mock.add_callback(trickle, url=LISTING_URL)
+
+    with pytest.raises(ScraperError, match=r"listing not read within max_fetch_seconds=0\.2"):
+        AppliTrackScraper(TENANT, max_fetch_seconds=0.2).fetch()
 
 
 @pytest.mark.parametrize(

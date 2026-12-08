@@ -11,6 +11,7 @@ content directly and never executes the JavaScript.
 
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import UTC, datetime
 from typing import ClassVar
@@ -94,7 +95,12 @@ class AppliTrackScraper(BaseScraper):
         proxy: str | None = None,
         company_name: str | None = None,
         country_iso: str | None = None,
+        connect_timeout: float = 15.0,
+        max_fetch_seconds: float | None = None,
     ) -> None:
+        """``max_fetch_seconds`` bounds the whole listing read, retries
+        included: a board whose server trickles its answer fails instead of
+        holding a caller for an hour."""
         super().__init__(
             company_slug,
             timeout=timeout,
@@ -107,13 +113,28 @@ class AppliTrackScraper(BaseScraper):
         )
         self.company_name = _string(company_name)
         self.country_iso = _country_iso(country_iso)
+        self.connect_timeout = connect_timeout
+        self.max_fetch_seconds = max_fetch_seconds
         self.listing_url = (
             f"{self.company_slug}/JobPostings/Output.asp?all=1"
         )
 
     async def afetch(self) -> list[Job]:
-        async with self.make_fetcher() as fetch:
-            payload = await fetch.get_text(self.listing_url)
+        # A connection opens in well under a second when the site is up.
+        async with self.make_fetcher(
+            connect_timeout=min(self.connect_timeout, self.timeout)
+        ) as fetch:
+            read = fetch.get_text(self.listing_url)
+            if self.max_fetch_seconds is None:
+                payload = await read
+            else:
+                try:
+                    payload = await asyncio.wait_for(read, self.max_fetch_seconds)
+                except TimeoutError as exc:
+                    raise ScraperError(
+                        f"AppliTrack ({self.tenant}): listing not read within "
+                        f"max_fetch_seconds={self.max_fetch_seconds:g}"
+                    ) from exc
         return self._parse_payload(payload)
 
     def _parse_payload(self, payload: str) -> list[Job]:
