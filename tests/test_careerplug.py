@@ -246,6 +246,121 @@ def test_reads_a_missing_description_from_the_posting_page(httpx_mock) -> None:
     assert cashier.raw == {"postal_code": "V3T 1V8", "industry": "Retail"}
 
 
+class _Pacer:
+    """Records each start it gives, with the requests already sent for that URL."""
+
+    def __init__(self, httpx_mock) -> None:
+        self.httpx_mock = httpx_mock
+        self.asked: list[tuple[str, int]] = []
+        self.held: list[tuple[str, float]] = []
+
+    async def wait(self, url: str, *, timeout: float | None = None) -> None:
+        self.asked.append((url, len(self.httpx_mock.get_requests(url=url))))
+
+    def hold(self, url: str, seconds: float) -> None:
+        self.held.append((url, seconds))
+
+
+def _posting_html(job_id: int) -> str:
+    return f'<html><script type="application/ld+json">{json.dumps(_posting(job_id))}</script></html>'
+
+
+def test_a_pacer_spaces_the_posting_pages_and_not_the_list(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url=LIST_URL,
+        text=_page(
+            [_row(7, "Store Manager", "CA-Del Mar-92014"), _row(8, "Cashier", "CA-Del Mar-92014")],
+            embedded=[_posting(7)],
+        ),
+    )
+    httpx_mock.add_response(url="https://acme.careerplug.com/jobs/8", text=_posting_html(8))
+    pacer = _Pacer(httpx_mock)
+
+    CareerPlugScraper("acme", pacer=pacer).fetch()
+
+    # Asked before the page was requested.
+    assert pacer.asked == [("https://acme.careerplug.com/jobs/8", 0)]
+
+
+def test_a_pacer_spaces_the_posting_page_of_a_single_job_site(httpx_mock) -> None:
+    httpx_mock.add_response(url=LIST_URL, status_code=302, headers={"location": "/jobs/7"})
+    httpx_mock.add_response(url="https://acme.careerplug.com/jobs/7", text=_posting_html(7))
+    pacer = _Pacer(httpx_mock)
+
+    CareerPlugScraper("acme", include_descriptions=False, pacer=pacer).fetch()
+
+    assert pacer.asked == [("https://acme.careerplug.com/jobs/7", 0)]
+
+
+def test_a_paced_posting_page_read_again_is_paced_again(httpx_mock) -> None:
+    url = "https://acme.careerplug.com/jobs/7"
+    httpx_mock.add_response(url=LIST_URL, status_code=302, headers={"location": "/jobs/7"})
+    httpx_mock.add_response(url=url, status_code=503)
+    httpx_mock.add_response(url=url, status_code=429, headers={"Retry-After": "300"})
+    httpx_mock.add_response(url=url, text=_posting_html(7))
+    pacer = _Pacer(httpx_mock)
+
+    (job,) = CareerPlugScraper("acme", include_descriptions=False, pacer=pacer).fetch()
+
+    assert job.ats_id == "7"
+    assert pacer.asked == [(url, 0), (url, 1), (url, 2)]
+    # Every page behind the same pacer waits as long as the site asked.
+    assert pacer.held == [(url, 300.0)]
+
+
+def test_a_paced_posting_page_refused_on_every_try_is_an_error(httpx_mock) -> None:
+    url = "https://acme.careerplug.com/jobs/7"
+    httpx_mock.add_response(url=LIST_URL, status_code=302, headers={"location": "/jobs/7"})
+    for _ in range(3):
+        httpx_mock.add_response(url=url, status_code=503)
+    pacer = _Pacer(httpx_mock)
+
+    with pytest.raises(ScraperError, match="503"):
+        CareerPlugScraper("acme", include_descriptions=False, pacer=pacer).fetch()
+    assert [count for _, count in pacer.asked] == [0, 1, 2]
+
+
+def test_a_429_on_the_last_paced_try_holds_the_pacer(httpx_mock) -> None:
+    url = "https://acme.careerplug.com/jobs/7"
+    httpx_mock.add_response(url=LIST_URL, status_code=302, headers={"location": "/jobs/7"})
+    httpx_mock.add_response(url=url, status_code=503)
+    httpx_mock.add_response(url=url, status_code=503)
+    httpx_mock.add_response(url=url, status_code=429, headers={"Retry-After": "600"})
+    pacer = _Pacer(httpx_mock)
+
+    with pytest.raises(ScraperError, match="returned 429 after 3 attempts"):
+        CareerPlugScraper("acme", include_descriptions=False, pacer=pacer).fetch()
+    assert pacer.held == [(url, 600.0)]
+
+
+def test_a_paced_posting_page_waits_the_retry_after_of_a_5xx(httpx_mock, monkeypatch) -> None:
+    url = "https://acme.careerplug.com/jobs/7"
+    httpx_mock.add_response(url=LIST_URL, status_code=302, headers={"location": "/jobs/7"})
+    httpx_mock.add_response(url=url, status_code=503, headers={"Retry-After": "120"})
+    httpx_mock.add_response(url=url, text=_posting_html(7))
+    pacer = _Pacer(httpx_mock)
+    # Each pacer start and each sleep, with the requests already sent.
+    events: list[tuple[str, int]] = []
+    paced = pacer.wait
+
+    async def wait(url: str, *, timeout: float | None = None) -> None:
+        events.append(("wait", len(httpx_mock.get_requests(url=url))))
+        await paced(url, timeout=timeout)
+
+    async def sleep(seconds: float) -> None:
+        events.append((f"sleep {seconds:g}", len(httpx_mock.get_requests(url=url))))
+
+    pacer.wait = wait  # type: ignore[method-assign]
+    monkeypatch.setattr(careerplug.asyncio, "sleep", sleep)
+
+    (job,) = CareerPlugScraper("acme", include_descriptions=False, pacer=pacer).fetch()
+
+    assert job.ats_id == "7"
+    assert events == [("wait", 0), ("sleep 120", 1), ("wait", 1)]
+    # The other pages of the pacer were not asked to wait.
+    assert pacer.held == []
+
+
 def test_without_descriptions_no_posting_page_is_read(httpx_mock) -> None:
     httpx_mock.add_response(
         url=LIST_URL,
