@@ -282,6 +282,7 @@ def test_follows_a_redirect_within_the_site(httpx_mock) -> None:
     [
         "https://www.bg-verkehr.de/karriere", "http://bewerbung.bg-verkehr.de/sitemap.xml.gz",
         "https://bewerbung.bg-verkehr.de:8443/sitemap.xml.gz", "http://169.254.169.254/latest/meta-data", "",
+        "https://bewerbung.bg-verkehr.de:99999/sitemap.xml.gz",
     ],
 )
 def test_a_site_that_redirects_elsewhere_is_not_found(httpx_mock, location: str) -> None:

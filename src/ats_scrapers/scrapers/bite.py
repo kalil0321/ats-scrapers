@@ -28,7 +28,7 @@ import logging
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import SplitResult, urljoin, urlsplit
 
 import httpx
 from pydantic import HttpUrl
@@ -168,7 +168,7 @@ class BiteScraper(BaseScraper):
         if (
             parts.scheme != "https"
             or (parts.hostname or "").lower() != self.host
-            or parts.port not in (None, 443)
+            or _port(parts) not in (None, 443)
             or not _POSTING_PATH.match(parts.path)
         ):
             raise DetailFetchError(
@@ -292,7 +292,7 @@ class BiteScraper(BaseScraper):
                 not location
                 or parts.scheme != "https"
                 or (parts.hostname or "").lower() != self.host
-                or parts.port not in (None, 443)
+                or _port(parts) not in (None, 443)
             ):
                 raise _MovedError(target or "nowhere")
             url = target
@@ -337,15 +337,19 @@ def site_host(slug: str) -> str:
     require_http_url(address, provider="BiteScraper")
     parts = urlsplit(address)
     host = (parts.hostname or "").lower().rstrip(".")
-    try:
-        port = parts.port
-    except ValueError:
-        port = -1
-    if parts.scheme != "https" or port not in (None, 443) or _is_ip(host):
+    if parts.scheme != "https" or _port(parts) not in (None, 443) or _is_ip(host):
         raise ScraperError(f"BiteScraper needs an https site on a host name, got {slug!r}")
     if _VENDOR_HOST.fullmatch(host):
         raise ScraperError(f"BiteScraper needs an employer's career site, not BITE's own host {host!r}")
     return host
+
+
+def _port(parts: SplitResult) -> int | None:
+    """The address's port; -1 when it is not a valid one."""
+    try:
+        return parts.port
+    except ValueError:
+        return -1
 
 
 def _is_ip(host: str) -> bool:
