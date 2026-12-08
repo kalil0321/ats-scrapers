@@ -167,7 +167,7 @@ class CovetoScraper(BaseScraper):
                 f"coveto job URL is not a job page of {self.host}: {url}", status_code=None, url=url,
             )
         try:
-            response = detail_request(self, url, headers=self.default_headers, follow_redirects=False)
+            response = detail_request(self, url, follow_redirects=False)
         except httpx.HTTPError as exc:
             raise transport_error("coveto", url, exc) from exc
         if response.status_code == 404 and _GONE in response.text:
