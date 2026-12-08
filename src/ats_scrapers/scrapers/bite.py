@@ -1,14 +1,20 @@
 """BITE career sites, on the employer's own host (``bewerbung.example.de``).
 
-A site lists its open postings in its sitemap, each at
-``/jobposting/{hash}``; the hash names the posting across BITE, and another
-site's host redirects it to its own. The sitemap names no titles, so every
-posting page is read, with or without ``include_descriptions``: its
-schema.org data gives the title, the employer, the places, the dates and the
-description (left out with ``include_descriptions=False``). A posting page
-that does not answer fails the read; one without readable posting data is
-left out. Open applications are left out. The apply form is linked, not
-read (``robots.txt`` disallows it).
+A site lists its postings in its sitemap, each at ``/jobposting/{hash}``
+with the time it was last changed (``lastmod``, kept as
+``source_updated_at``); the hash names the posting across BITE, and another
+site's host redirects it to its own. A posting missing from the sitemap is
+closed. The sitemap names no titles, so posting pages are read, with or
+without ``include_descriptions``: their schema.org data gives the title, the
+employer, the places, the dates and the description (left out with
+``include_descriptions=False``). A posting page that does not answer fails
+the read; one without readable posting data or answering 404 or 410 is left
+out. Open applications are left out. The apply form is linked, not read
+(``robots.txt`` disallows it).
+
+``known`` holds postings read before, by posting URL, as this scraper
+returned them; each posting read is stored there. A posting whose sitemap
+``lastmod`` is the one stored is taken from it without reading its page.
 
 A site is read on its own host only: redirects are followed within it, and a
 site that redirects elsewhere has left BITE.
@@ -47,10 +53,11 @@ from ats_scrapers.scrapers._posting_detail import body_text, job_posting
 from ats_scrapers.scrapers._posting_fields import finite_number
 from ats_scrapers.scrapers._public_page import REDIRECTS
 from ats_scrapers.scrapers._slug import require_http_url
+from ats_scrapers.scrapers._source_timestamp import source_timestamp
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, MutableMapping
 
     from ats_scrapers.fetch import Fetcher, FetchResponse, HostPacer
 
@@ -67,7 +74,9 @@ SITE_REDIRECTS = 5
 PACED_ATTEMPTS = 3
 
 _POSTING_PATH = re.compile(r"^/jobposting/([0-9a-f]{40})/?$")
+_URL = re.compile(r"<url>(.*?)</url>", re.DOTALL)
 _LOC = re.compile(r"<loc>\s*([^<\s]+)\s*</loc>")
+_LASTMOD = re.compile(r"<lastmod>\s*([^<\s]+)\s*</lastmod>")
 # Answers after which a paced request is sent again.
 _AGAIN = frozenset({408, 429}) | frozenset(range(500, 600))
 # Soft hyphens and zero-width characters that employers leave in titles and names.
@@ -123,6 +132,7 @@ class BiteScraper(BaseScraper):
         include_descriptions: bool = True,
         proxy: str | None = None,
         pacer: HostPacer | None = None,
+        known: MutableMapping[str, Job] | None = None,
     ) -> None:
         self.host = site_host(company_slug)
         super().__init__(
@@ -133,6 +143,7 @@ class BiteScraper(BaseScraper):
         )
         self.company_name = " ".join((company_name or "").split()) or None
         self.pacer = pacer
+        self.known = known
         self._unreadable = 0
 
     async def afetch(self) -> list[Job]:
@@ -140,8 +151,8 @@ class BiteScraper(BaseScraper):
         # With a pacer, each try is made in ``_send`` so that the pacer counts it.
         retries = {"retries": 1} if self.pacer is not None else {}
         async with self.make_fetcher(follow_redirects=False, missing_host_not_found=True, **retries) as fetch:
-            hashes = await self._postings(fetch)
-            jobs = await self._read_all(fetch, hashes)
+            postings = await self._postings(fetch)
+            jobs = await self._read_all(fetch, postings)
         return jobs
 
     def get_description(self, job: Job) -> str | None:
@@ -200,8 +211,9 @@ class BiteScraper(BaseScraper):
         detail.fetched_at = datetime.now(UTC)
         return detail
 
-    async def _postings(self, fetch: Fetcher) -> list[str]:
-        """The hashes of the postings the sitemap lists on this host, in order."""
+    async def _postings(self, fetch: Fetcher) -> list[tuple[str, datetime | None]]:
+        """The postings the sitemap lists on this host, in order: each hash
+        with the time the posting was last changed, when the sitemap gives it."""
         url = SITEMAP_URL.format(host=self.host)
         try:
             response = await self._get(fetch, url)
@@ -210,30 +222,32 @@ class BiteScraper(BaseScraper):
         text = response.text
         if response.status_code != 200 or "<urlset" not in text or not text.rstrip().endswith("</urlset>"):
             raise ScraperError(f"BITE site {self.host} has no sitemap ({response.status_code})")
-        locations = _LOC.findall(text)
-        hashes: list[str] = []
-        for location in locations:
-            parts = urlsplit(location)
-            match = _POSTING_PATH.match(parts.path)
-            if match and (parts.hostname or "").lower() == self.host:
-                hashes.append(match.group(1))
-        if locations and not hashes:
+        entries = _URL.findall(text)
+        postings: dict[str, datetime | None] = {}
+        for entry in entries:
+            location = _LOC.search(entry)
+            parts = urlsplit(location.group(1)) if location else None
+            match = _POSTING_PATH.match(parts.path) if parts else None
+            if match and parts and (parts.hostname or "").lower() == self.host:
+                changed = _LASTMOD.search(entry)
+                postings.setdefault(match.group(1), source_timestamp(changed.group(1)) if changed else None)
+        if entries and not postings:
             # The host serves another site's sitemap.
             raise CompanyNotFoundError(f"BITE site {self.host} lists no BITE posting")
-        hashes = list(dict.fromkeys(hashes))
-        if len(hashes) > MAX_POSTINGS:
+        if len(postings) > MAX_POSTINGS:
             raise ScraperError(f"BITE site {self.host} lists more than {MAX_POSTINGS} postings")
-        return hashes
+        return list(postings.items())
 
-    async def _read_all(self, fetch: Fetcher, hashes: list[str]) -> list[Job]:
+    async def _read_all(self, fetch: Fetcher, postings: list[tuple[str, datetime | None]]) -> list[Job]:
         read: dict[str, Job | None] = {}
-        pending = iter(hashes)
+        pending = iter(postings)
+        hashes = [posting_hash for posting_hash, _ in postings]
 
         async def worker() -> None:
-            for posting_hash in pending:
-                read[posting_hash] = await self._job(fetch, posting_hash)
+            for posting_hash, changed in pending:
+                read[posting_hash] = await self._posting(fetch, posting_hash, changed)
 
-        workers = [asyncio.ensure_future(worker()) for _ in range(min(DETAIL_CONCURRENCY, len(hashes)))]
+        workers = [asyncio.ensure_future(worker()) for _ in range(min(DETAIL_CONCURRENCY, len(postings)))]
         try:
             await asyncio.gather(*workers)
         finally:
@@ -246,10 +260,35 @@ class BiteScraper(BaseScraper):
             raise ScraperError(f"BITE site {self.host} lists {len(hashes)} postings and none could be read")
         return [job for job in jobs if not _OPEN_APPLICATION.search(job.title)]
 
-    async def _job(self, fetch: Fetcher, posting_hash: str) -> Job | None:
-        """The posting as a job; ``None`` when it is gone, belongs to another
-        site or its page carries no posting. A page that cannot be read
-        fails the read: leaving it out would report an open posting closed."""
+    async def _posting(self, fetch: Fetcher, posting_hash: str, changed: datetime | None) -> Job | None:
+        """The posting as a job: the one in ``known`` when the sitemap says it
+        has not changed since, else read from its page and stored there."""
+        url = POSTING_URL.format(host=self.host, hash=posting_hash)
+        stored = self.known.get(url) if self.known is not None else None
+        if (
+            stored is not None
+            and changed is not None
+            and stored.source_updated_at == changed
+            and stored.ats_id == posting_hash
+            and str(stored.url) == url
+        ):
+            job = stored.model_copy(deep=True)
+            job.fetched_at = datetime.now(UTC)
+        else:
+            read = await self._job(fetch, posting_hash, changed)
+            if read is None:
+                return None
+            if self.known is not None:
+                self.known[url] = read
+            job = read.model_copy(deep=True)
+        if not self.include_descriptions:
+            job.description = None
+        return job
+
+    async def _job(self, fetch: Fetcher, posting_hash: str, changed: datetime | None) -> Job | None:
+        """The posting read from its page; ``None`` when it is gone, belongs to
+        another site or its page carries no posting. A page that cannot be
+        read fails the read: leaving it out would report an open posting closed."""
         url = POSTING_URL.format(host=self.host, hash=posting_hash)
         try:
             response = await self._get(fetch, url, handled=frozenset({404, 410}))
@@ -270,6 +309,7 @@ class BiteScraper(BaseScraper):
             company=self.company_name or self.host,
             ats_type=self.ats,
             ats_id=posting_hash,
+            source_updated_at=changed,
             fetched_at=datetime.now(UTC),
         )
         try:
@@ -278,8 +318,6 @@ class BiteScraper(BaseScraper):
             logger.warning("BITE posting %s cannot be read: %s", url, exc)
             self._unreadable += 1
             return None
-        if not self.include_descriptions:
-            job.description = None
         return job
 
     async def _get(

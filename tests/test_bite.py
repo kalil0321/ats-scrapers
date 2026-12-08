@@ -29,10 +29,10 @@ PAGE_B = f"{SITE}/jobposting/{HASH_B}"
 GONE = '{"code":410,"message":"Gone"}'
 
 
-def _sitemap(*urls: str) -> str:
+def _sitemap(*urls: str, lastmod: str | None = "2026-11-19T13:28:24+00:00") -> str:
+    changed = f"<lastmod>{lastmod}</lastmod>" if lastmod else ""
     entries = "".join(
-        f"<url><loc>{url}</loc><lastmod>2026-11-19T13:28:24+00:00</lastmod>"
-        "<changefreq>daily</changefreq><priority>0.5</priority></url>"
+        f"<url><loc>{url}</loc>{changed}<changefreq>daily</changefreq><priority>0.5</priority></url>"
         for url in urls
     )
     return (
@@ -391,10 +391,10 @@ def test_a_failed_page_ends_the_read_with_no_page_read_left_running(monkeypatch)
     started: list[str] = []
     finished: list[str] = []
 
-    async def postings(self, fetch) -> list[str]:
-        return hashes
+    async def postings(self, fetch) -> list[tuple[str, None]]:
+        return [(posting_hash, None) for posting_hash in hashes]
 
-    async def job(self, fetch, posting_hash: str):
+    async def job(self, fetch, posting_hash: str, changed):
         started.append(posting_hash)
         if posting_hash == hashes[1]:
             raise ScraperError("page failed")
@@ -597,3 +597,73 @@ def test_get_details_reads_no_page_but_a_posting_of_its_site(httpx_mock, url: st
         scraper.get_details(job.model_copy(update={"url": url}))
 
     assert len(httpx_mock.get_requests()) == requests
+
+
+LASTMOD = datetime(2026, 11, 19, 13, 28, 24, tzinfo=UTC)
+
+
+def test_keeps_when_each_posting_last_changed(httpx_mock) -> None:
+    httpx_mock.add_response(url=SITEMAP, text=_sitemap(PAGE_A))
+    httpx_mock.add_response(url=PAGE_A, text=_posting())
+
+    (job,) = BiteScraper(SITE).fetch()
+
+    assert job.source_updated_at == LASTMOD
+
+
+def test_an_unchanged_posting_is_taken_from_known_without_reading_its_page(httpx_mock) -> None:
+    known: dict = {}
+    httpx_mock.add_response(url=SITEMAP, text=_sitemap(PAGE_A))
+    httpx_mock.add_response(url=PAGE_A, text=_posting())
+    (first,) = BiteScraper(SITE, known=known).fetch()
+    assert list(known) == [PAGE_A]
+
+    httpx_mock.add_response(url=SITEMAP, text=_sitemap(PAGE_A))
+    (again,) = BiteScraper(SITE, known=known).fetch()
+    httpx_mock.add_response(url=SITEMAP, text=_sitemap(PAGE_A))
+    (bare,) = BiteScraper(SITE, known=known, include_descriptions=False).fetch()
+
+    assert [str(r.url) for r in httpx_mock.get_requests()] == [SITEMAP, PAGE_A, SITEMAP, SITEMAP]
+    assert again.model_dump(exclude={"fetched_at"}) == first.model_dump(exclude={"fetched_at"})
+    assert again.fetched_at is not None and first.fetched_at is not None and again.fetched_at >= first.fetched_at
+    assert bare.description is None
+    assert known[PAGE_A].description == first.description
+
+
+@pytest.mark.parametrize("lastmod", ["2026-12-01T08:00:00+00:00", None])
+def test_a_posting_changed_since_or_without_a_time_is_read_again(httpx_mock, lastmod) -> None:
+    known: dict = {}
+    httpx_mock.add_response(url=SITEMAP, text=_sitemap(PAGE_A))
+    httpx_mock.add_response(url=PAGE_A, text=_posting())
+    BiteScraper(SITE, known=known).fetch()
+
+    httpx_mock.add_response(url=SITEMAP, text=_sitemap(PAGE_A, lastmod=lastmod))
+    httpx_mock.add_response(url=PAGE_A, text=_posting(title="Neuer Titel"))
+    (job,) = BiteScraper(SITE, known=known).fetch()
+
+    assert job.title == "Neuer Titel"
+    assert known[PAGE_A].title == "Neuer Titel"
+    assert known[PAGE_A].source_updated_at == (datetime(2026, 12, 1, 8, tzinfo=UTC) if lastmod else None)
+
+
+def test_a_posting_the_sitemap_no_longer_lists_is_closed_whatever_known_holds(httpx_mock) -> None:
+    known: dict = {}
+    httpx_mock.add_response(url=SITEMAP, text=_sitemap(PAGE_A, PAGE_B))
+    httpx_mock.add_response(url=PAGE_A, text=_posting())
+    httpx_mock.add_response(url=PAGE_B, text=_posting(HASH_B))
+    assert len(BiteScraper(SITE, known=known).fetch()) == 2
+
+    httpx_mock.add_response(url=SITEMAP, text=_sitemap(PAGE_B))
+
+    assert [job.ats_id for job in BiteScraper(SITE, known=known).fetch()] == [HASH_B]
+
+
+def test_a_posting_that_is_gone_is_not_stored(httpx_mock) -> None:
+    known: dict = {}
+    httpx_mock.add_response(url=SITEMAP, text=_sitemap(PAGE_A, PAGE_B))
+    httpx_mock.add_response(url=PAGE_A, text=_posting())
+    httpx_mock.add_response(url=PAGE_B, status_code=410)
+
+    BiteScraper(SITE, known=known).fetch()
+
+    assert list(known) == [PAGE_A]
