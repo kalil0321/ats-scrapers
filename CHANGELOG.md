@@ -32,6 +32,7 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 - ReachMee career sites, read by the field id of each column a customer
   shows (`reachmee`).
 - coveto career portals (`coveto`).
+- Homerun career sites, read from their public job feed (`homerun`).
 - onlyfy career pages (`onlyfy`).
 - Pandapé career pages (`pandape`).
 - CareerPlug hiring sites (`careerplug`).

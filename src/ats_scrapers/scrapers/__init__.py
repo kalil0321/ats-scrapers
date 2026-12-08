@@ -45,6 +45,7 @@ from ats_scrapers.scrapers.gupy import GupyScraper
 from ats_scrapers.scrapers.herp import HerpScraper
 from ats_scrapers.scrapers.hireology import HireologyScraper
 from ats_scrapers.scrapers.hiringthing import HiringThingScraper
+from ats_scrapers.scrapers.homerun import HomerunScraper
 from ats_scrapers.scrapers.hrmos import HrmosScraper
 from ats_scrapers.scrapers.icims import iCIMSScraper
 from ats_scrapers.scrapers.infojobs_es import InfoJobsSpainScraper
@@ -152,6 +153,7 @@ __all__ = [
     "HerpScraper",
     "HireologyScraper",
     "HiringThingScraper",
+    "HomerunScraper",
     "HrmosScraper",
     "InfoJobsSpainScraper",
     "IsolvedHireScraper",

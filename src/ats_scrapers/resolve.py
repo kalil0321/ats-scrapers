@@ -114,6 +114,7 @@ _SUBDOMAIN_SUFFIXES: dict[str, ATSType] = {
     ".applicantpro.com": ATSType.APPLICANTPRO,
     ".careerplug.com": ATSType.CAREERPLUG,
     ".hiringthing.com": ATSType.HIRINGTHING,
+    ".homerun.co": ATSType.HOMERUN,
     ".isolvedhire.com": ATSType.ISOLVED_HIRE,
     ".recruitee.com": ATSType.RECRUITEE,
     ".teamtailor.com": ATSType.TEAMTAILOR,
@@ -145,6 +146,10 @@ _PLATFORM_HOSTS = frozenset({
     # The platform's own sites and its job board, which mixes every company.
     "jobboard.onapply.de", "api-jobboard.onapply.de", "jobad.onapply.de", "cdn.onapply.de",
     "app.coveto.de",
+    # Homerun's own hosts; feed.homerun.co/{company} is read below.
+    "www.homerun.co", "app.homerun.co", "api.homerun.co", "feed.homerun.co", "cdn.homerun.co",
+    "proxy.homerun.co", "404.homerun.co", "help.homerun.co", "status.homerun.co",
+    "assets.homerun.co", "static.homerun.co",
 })
 
 # Full-URL tenants: the scraper's slug IS the careers URL.
@@ -598,6 +603,13 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
         if site and _FEISHU_HIRE_SITE_RE.fullmatch(site):
             return ResolvedCareersUrl(ATSType.FEISHU_HIRE, f"https://{host}/{site}")
         return ResolvedCareersUrl(ATSType.FEISHU_HIRE, tenant)
+
+    if host == "feed.homerun.co":
+        # A Homerun company's feed: the path is its Homerun name.
+        name = _first_path_segment(parsed)
+        if name and _DNS_LABEL_RE.fullmatch(name) and f"{name.lower()}.homerun.co" not in _PLATFORM_HOSTS:
+            return ResolvedCareersUrl(ATSType.HOMERUN, name.lower())
+        return None
 
     if host in _PLATFORM_HOSTS:
         return None

@@ -694,6 +694,26 @@ pages (`?embed=js`), which answers whenever the board exists.
 - Slugs are stored lowercased and percent-encoded (`marathon%20fusion`).
   Compare decoded slugs when checking whether a board is already listed.
 
+### Homerun
+
+Rows use the company's Homerun name as ``slug`` (the label of
+``{slug}.homerun.co`` and the key of ``https://feed.homerun.co/{slug}``) and
+the career site the employer uses as ``url``: its own domain when it has one.
+
+Validation:
+
+1. Learn the Homerun name from Homerun itself, never from the employer's
+   host name: the career page links ``feed.homerun.co/{name}``, and
+   ``{name}.homerun.co`` redirects to the employer's own domain. An own host
+   whose certificate does not cover its name is no longer served by Homerun.
+2. Read the feed. An unknown name redirects to ``404.homerun.co``. Require
+   that the feed's ``<id>`` is the row's ``url`` and that the feed lists at
+   least one job that is not an open application.
+3. The row name is the employer's name as its career site gives it (the
+   feed title). Some sites carry a page title there ("Vacatures - Werken bij
+   X"); write the employer's name, as the site states it, instead.
+4. Two hosts can lead to one Homerun name: list the name once.
+
 ## Automation Hints
 
 An automated discovery agent should keep separate stages:
