@@ -34,6 +34,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 - coveto career portals (`coveto`).
 - Homerun career sites, read from their public job feed (`homerun`).
 - Bizneo career sites, on `bizneo.cloud` and on employers' own domains (`bizneo`).
+- Jobtoolz career sites, on employers' own domains and on `jobtoolz.com`
+  (`jobtoolz`).
 - onlyfy career pages (`onlyfy`).
 - Pandapé career pages (`pandape`).
 - CareerPlug hiring sites (`careerplug`).

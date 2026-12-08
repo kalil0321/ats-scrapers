@@ -280,6 +280,11 @@ RESOLVES = [
         "https://jobs.abeienergy.bizneo.cloud",
     ),
     (
+        "https://quick.jobtoolz.com/nl/crew-member",
+        ATSType.JOBTOOLZ,
+        "quick",
+    ),
+    (
         "https://bemobile.careerplug.com/jobs/3692843",
         ATSType.CAREERPLUG,
         "bemobile",

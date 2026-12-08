@@ -30,6 +30,7 @@ def test_ats_type_includes_every_supported_platform() -> None:
         "wintalent", "zoho_recruit", "pandape", "onlyfy", "onapply", "reachmee", "coveto",
         "homerun",
         "bizneo",
+        "jobtoolz",
         # Big-tech custom careers systems
         "amazon", "apple", "bytedance", "google", "jd", "meta",
         "tesla", "tiktok", "uber", "usajobs",

@@ -110,6 +110,7 @@ _SUBDOMAIN_SUFFIXES: dict[str, ATSType] = {
     ".onlyfy.jobs": ATSType.ONLYFY,
     ".onapply.de": ATSType.ONAPPLY,
     ".coveto.de": ATSType.COVETO,
+    ".jobtoolz.com": ATSType.JOBTOOLZ,
     ".pandape.infojobs.com.br": ATSType.PANDAPE,
     ".applicantpro.com": ATSType.APPLICANTPRO,
     ".careerplug.com": ATSType.CAREERPLUG,
@@ -150,6 +151,8 @@ _PLATFORM_HOSTS = frozenset({
     "www.homerun.co", "app.homerun.co", "api.homerun.co", "feed.homerun.co", "cdn.homerun.co",
     "proxy.homerun.co", "404.homerun.co", "help.homerun.co", "status.homerun.co",
     "assets.homerun.co", "static.homerun.co",
+    "app.jobtoolz.com", "api.jobtoolz.com", "images.jobtoolz.com", "cname.jobtoolz.com",
+    "connect.jobtoolz.com", "marketplace.jobtoolz.com", "help.jobtoolz.com",
 })
 
 _BIZNEO_SUFFIX = ".bizneo.cloud"

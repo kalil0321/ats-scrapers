@@ -58,6 +58,7 @@ from ats_scrapers.scrapers.jobbankca import JobBankCAScraper
 from ats_scrapers.scrapers.jobberman import JobbermanScraper
 from ats_scrapers.scrapers.jobs_cz import JobsCzScraper
 from ats_scrapers.scrapers.jobsch import JobsChScraper
+from ats_scrapers.scrapers.jobtoolz import JobtoolzScraper
 from ats_scrapers.scrapers.jobvite import JobviteScraper
 from ats_scrapers.scrapers.join_com import JoinComScraper
 from ats_scrapers.scrapers.keka import KekaScraper
@@ -166,6 +167,7 @@ __all__ = [
     "JobbermanScraper",
     "JobsChScraper",
     "JobsCzScraper",
+    "JobtoolzScraper",
     "JobviteScraper",
     "JoinComScraper",
     "KekaScraper",
