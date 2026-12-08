@@ -140,7 +140,10 @@ class JoinComScraper(BaseScraper):
                 await self._enrich_with_detail(fetch, sem, copy)
             return copy.description
 
-        return self._run_sync(run())
+        description = self._run_sync(run())
+        # The page also gives the type, pay and remote flag, kept as a full read keeps them.
+        self._adopt_detail(job, copy)
+        return description
 
     async def _enrich_with_detail(
         self,

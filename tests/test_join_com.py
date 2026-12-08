@@ -450,3 +450,32 @@ def test_join_com_page_with_a_search_laid_out_otherwise_is_queried(httpx_mock) -
     httpx_mock.add_response(method="POST", url=GRAPHQL, json=_listing([_item(100)]))
 
     assert [job.ats_id for job in _scraper().fetch()] == ["100"]
+
+
+def test_join_com_job_described_on_its_own_keeps_what_its_page_gives(httpx_mock) -> None:
+    _company_page(httpx_mock)
+    item = _item(1)
+    item["workplaceType"] = None
+    httpx_mock.add_response(method="POST", url=GRAPHQL, json=_listing([item]))
+    posting = {
+        "@type": "JobPosting",
+        "description": "&lt;p&gt;Design things.&lt;/p&gt;",
+        "employmentType": "FULL_TIME",
+        "jobLocationType": "TELECOMMUTE",
+        "baseSalary": {
+            "@type": "MonetaryAmount",
+            "currency": "EUR",
+            "value": {"@type": "QuantitativeValue", "minValue": 50000, "maxValue": 60000, "unitText": "YEAR"},
+        },
+    }
+    httpx_mock.add_response(
+        url="https://join.com/companies/acme/jobs/1-designer",
+        text=f'<html><script type="application/ld+json">{json.dumps(posting)}</script></html>',
+    )
+    scraper = _scraper()
+    [job] = scraper.fetch()
+
+    assert scraper.get_description(job) == "Design things."
+    assert job.employment_type == "FULL_TIME"
+    assert job.is_remote is True
+    assert (job.salary_min, job.salary_max, job.salary_currency) == (50000, 60000, "EUR")
