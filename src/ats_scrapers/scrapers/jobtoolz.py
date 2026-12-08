@@ -485,11 +485,10 @@ def _apply_places(job: Job, found: object, *, refresh: bool = False) -> None:
         return
     job.locations = located
     countries = {place.country_iso for place in located}
-    known = countries - {None}
-    if len(known) > 1:
+    if len(countries) > 1:
         job.country_iso = None
-    elif known and None not in countries:
-        job.country_iso = known.pop()
+    elif None not in countries:
+        job.country_iso = countries.pop()
     job.location = job.location or "; ".join(place.label for place in located)
 
 
@@ -498,7 +497,8 @@ def _country_code(value: object) -> str | None:
     name = value.get("name") if isinstance(value, dict) else value
     text = " ".join(name.split()) if isinstance(name, str) else ""
     if len(text) == 2 and text.isascii() and text.isalpha():
-        return text.upper()
+        # "UK" is an alias, not an ISO code.
+        return country_from_name(text) or text.upper()
     return country_from_name(text)
 
 

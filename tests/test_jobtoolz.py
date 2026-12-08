@@ -443,6 +443,21 @@ def test_get_details_reads_a_country_by_its_name_and_no_single_country_for_sever
     assert detail.country_iso is None
 
 
+@pytest.mark.parametrize(("country", "code"), [("UK", "GB"), ("Atlantis", None)])
+def test_get_details_reads_an_alias_and_no_single_country_with_an_unknown_one(httpx_mock, country, code) -> None:
+    listed = _listed().model_copy(update={"location": "Gent, London", "country_iso": "BE"})
+    places = [
+        {"@type": "Place", "address": {"addressLocality": "Gent", "addressCountry": "BE"}},
+        {"@type": "Place", "address": {"addressLocality": "London", "addressCountry": country}},
+    ]
+    httpx_mock.add_response(url=JOB, text=_job_page(jobLocation=places))
+
+    detail = JobtoolzScraper(HOST).get_details(listed)
+
+    assert [place.country_iso for place in detail.locations or []] == ["BE", code]
+    assert detail.country_iso is None
+
+
 def test_get_details_compares_the_towns_a_job_was_read_with(httpx_mock) -> None:
     read = _listed().model_copy(update={
         "location": "Brussels; Paris",
