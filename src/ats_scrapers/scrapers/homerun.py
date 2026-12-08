@@ -368,8 +368,11 @@ def _apply_posting(job: Job, posting: dict[str, Any]) -> None:
     if located:
         job.locations = located
         countries = {place.country_iso for place in located}
-        if len(countries) == 1 and None not in countries:
-            job.country_iso = countries.pop()
+        known = countries - {None}
+        if len(known) > 1:
+            job.country_iso = None
+        elif known and None not in countries:
+            job.country_iso = known.pop()
         regions = {place.region for place in located}
         if len(regions) == 1 and None not in regions:
             job.region = regions.pop()

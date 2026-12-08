@@ -352,6 +352,22 @@ def test_get_details_reads_a_country_by_its_code_or_name(httpx_mock, country) ->
     assert detail.locations == [JobLocation(label="Amsterdam", city="Amsterdam", country_iso="NL")]
 
 
+def test_get_details_gives_no_single_country_for_places_in_several(httpx_mock) -> None:
+    httpx_mock.add_response(url=FEED, text=_feed(_entry(location="Amsterdam, Netherlands")))
+    places = [
+        {"@type": "Place", "address": {"addressLocality": "Amsterdam", "addressCountry": "NL"}},
+        {"@type": "Place", "address": {"addressLocality": "Antwerpen", "addressCountry": "BE"}},
+    ]
+    httpx_mock.add_response(url=JOB_PAGE, text=_posting(jobLocation=places))
+    scraper = HomerunScraper("volkshotel")
+    (job,) = scraper.fetch()
+
+    detail = scraper.get_details(job)
+
+    assert job.country_iso == "NL"
+    assert detail.country_iso is None
+
+
 def test_get_details_reads_the_job_id_whatever_the_order_of_its_tag(httpx_mock) -> None:
     httpx_mock.add_response(url=FEED, text=_feed(_entry()))
     page = _bare_page().replace(
