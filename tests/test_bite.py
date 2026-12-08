@@ -496,6 +496,17 @@ def test_get_details_returns_a_filled_copy(httpx_mock) -> None:
     assert detail.posted_at == datetime(2026, 11, 19, tzinfo=UTC)
 
 
+def test_get_details_holds_the_pacer_when_refused(httpx_mock) -> None:
+    _, job = _listed_job(httpx_mock)
+    httpx_mock.add_response(url=PAGE_A, status_code=429, headers={"Retry-After": "30"})
+    pacer = _CountingPacer()
+
+    with pytest.raises(DetailFetchError):
+        BiteScraper(SITE, pacer=pacer).get_details(job)  # type: ignore[arg-type]
+
+    assert pacer.held == [(PAGE_A, 30.0)]
+
+
 def test_get_details_keeps_nothing_of_a_previous_place(httpx_mock) -> None:
     scraper, job = _listed_job(httpx_mock)
     places = [

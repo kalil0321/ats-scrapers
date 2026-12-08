@@ -50,6 +50,8 @@ from ats_scrapers.scrapers._slug import require_http_url
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from ats_scrapers.fetch import Fetcher, FetchResponse, HostPacer
 
 logger = logging.getLogger(__name__)
@@ -182,6 +184,9 @@ class BiteScraper(BaseScraper):
             raise transport_error("BITE", url, exc) from exc
         if response.status_code in (404, 410):
             raise PostingClosedError(f"BITE posting {url} is gone ({response.status_code})")
+        seconds = _retry_after(response.headers)
+        if response.status_code == 429 and seconds is not None and self.pacer is not None:
+            self.pacer.hold(url, seconds)
         if response.status_code != 200:
             raise response_error("BITE", url, response)
         posting = job_posting(response.text)
@@ -313,8 +318,7 @@ class BiteScraper(BaseScraper):
                 continue
             if response.status_code not in _AGAIN:
                 return response
-            wait = response.headers.get("Retry-After") or response.headers.get("retry-after")
-            seconds = float(wait) if isinstance(wait, str) and wait.isdigit() else None
+            seconds = _retry_after(response.headers)
             if response.status_code == 429 and seconds is not None:
                 # Held on the last try too: the other sites behind this pacer wait.
                 self.pacer.hold(url, seconds)
@@ -326,6 +330,12 @@ class BiteScraper(BaseScraper):
         raise RetryExhaustedError(
             f"{fetch.label}: {url} returned {response.status_code} after {PACED_ATTEMPTS} attempts"
         )
+
+
+def _retry_after(headers: Mapping[str, str]) -> float | None:
+    """The seconds a ``Retry-After`` header asks to wait, when it gives a number."""
+    wait = headers.get("Retry-After") or headers.get("retry-after")
+    return float(wait) if isinstance(wait, str) and wait.isdigit() else None
 
 
 def site_host(slug: str) -> str:
