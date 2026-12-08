@@ -229,8 +229,11 @@ def test_every_request_names_a_full_browser(httpx_mock) -> None:
         request.headers["User-Agent"]
         for request in httpx_mock.get_requests()
     }
-    assert len(agents) == 1
-    assert "Chrome/" in agents.pop()
+    assert agents == {
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/147.0.0.0 Safari/537.36"
+    }
 
 
 def test_fetches_all_recruit_types_and_deduplicates_ids(httpx_mock) -> None:
