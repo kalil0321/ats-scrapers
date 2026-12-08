@@ -324,7 +324,7 @@ class ReachMeeScraper(BaseScraper):
             company=company,
             ats_type=self.ats,
             ats_id=f"{self.board.instance}/{self.board.customer}/{job_id}",
-            location=located.label if located else None,
+            location=located.label if located else place,
             locations=[located] if located else None,
             country_iso=code,
             department=unit or department,

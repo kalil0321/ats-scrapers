@@ -196,6 +196,15 @@ def test_a_county_without_a_place_is_the_location(httpx_mock) -> None:
     assert (second.location, second.region) == ("SE", None)
 
 
+def test_a_work_mode_as_the_place_stays_the_location(httpx_mock) -> None:
+    page = _list_page([("col-1", "Tjänst"), ("col-9", "Ort")], [[_job_link("1", "Utvecklare"), "Remote"]])
+    httpx_mock.add_response(url=LIST, text=page)
+
+    (job,) = ReachMeeScraper(LIST, include_descriptions=False).fetch()
+
+    assert (job.location, job.locations) == ("Remote", None)
+
+
 @pytest.mark.parametrize(
     ("label", "employment", "engagement"),
     [
