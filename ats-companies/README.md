@@ -44,6 +44,7 @@ Acme Corp,acme,https://acme.greenhouse.io
 | gem | `https://jobs.gem.com/<slug>` |
 | greenhouse | `https://job-boards.greenhouse.io/<slug>` |
 | hiringthing | `https://<board host>` (the slug is this address) |
+| homerun | `https://<slug>.homerun.co` or the employer's own career site (the slug is the Homerun name) |
 | icims | `https://careers-<slug>.icims.com` |
 | jazzhr | `https://<slug>.applytojob.com` |
 | join_com | `https://join.com/companies/<slug>` |

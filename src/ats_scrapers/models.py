@@ -73,6 +73,8 @@ class ATSType(StrEnum):
     HIREOLOGY = "hireology"
     # HiringThing boards, under its own name or a partner's domain.
     HIRINGTHING = "hiringthing"
+    # Homerun career sites ({company}.homerun.co or the employer's own domain).
+    HOMERUN = "homerun"
     HRMOS = "hrmos"
     ICIMS = "icims"
     # isolved Hire portals: the ApplicantPro platform under its own host.

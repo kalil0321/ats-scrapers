@@ -279,6 +279,8 @@ RESOLVES = [
         ATSType.HIRINGTHING,
         "yoursmartsource",
     ),
+    ("https://werkenbijbosveld.homerun.co/medewerker-incasso", ATSType.HOMERUN, "werkenbijbosveld"),
+    ("https://feed.homerun.co/volkshotel", ATSType.HOMERUN, "volkshotel"),
     (
         "https://www.wantedly.com/companies/Acme_Japan/projects",
         ATSType.WANTEDLY,
@@ -457,6 +459,11 @@ def test_icims_nonstandard_prefix_keeps_full_url() -> None:
         "https://100.keka.com/careers/custom/unknown/123",
         "https://www.paycomonline.net/v4/ats/web.php/portal/not-a-token/jobs/1",
         "https://evil.recruitee.com.attacker.io", # suffix-spoofing host
+        "https://app.homerun.co/login",
+        "https://404.homerun.co/working_at/acme",
+        "https://feed.homerun.co/",
+        "https://feed.homerun.co/proxy",
+        "https://feed.homerun.co/bad_key_atom_0a1b.xml",
         "https://evil.career.softgarden.de.attacker.io/jobs/1",
         "https://bad_slug.darwinbox.in/ms/candidate/careers",
         f"https://{'a' * 64}.darwinbox.com/ms/candidate/careers",

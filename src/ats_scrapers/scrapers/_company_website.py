@@ -28,7 +28,7 @@ NOT_WEBSITES = frozenset({
     # ATSs and their hosted career sites.
     "adp.com", "applicantpro.com", "applitrack.com", "applytojob.com", "ashbyhq.com", "avature.net",
     "bamboohr.com", "breezy.hr", "careerplug.com", "careers-page.com", "catsone.com", "clearcompany.com",
-    "csod.com", "dayforcehcm.com", "eightfold.ai", "greenhouse.io", "hireology.com", "hiringthing.com",
+    "csod.com", "dayforcehcm.com", "eightfold.ai", "greenhouse.io", "hireology.com", "hiringthing.com", "homerun.co",
     "icims.com", "isolvedhire.com", "jazzhr.com", "jobvite.com", "join.com", "lever.co", "manatal.com",
     "myworkdayjobs.com", "myworkdaysite.com", "oraclecloud.com", "pageuppeople.com", "paycomonline.net",
     "paylocity.com", "peopleadmin.com", "personio.com", "personio.de", "phenompeople.com", "pinpointhq.com",
