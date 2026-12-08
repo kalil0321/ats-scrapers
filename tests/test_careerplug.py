@@ -320,6 +320,19 @@ def test_a_paced_posting_page_refused_on_every_try_is_an_error(httpx_mock) -> No
     assert [count for _, count in pacer.asked] == [0, 1, 2]
 
 
+def test_a_429_on_the_last_paced_try_holds_the_pacer(httpx_mock) -> None:
+    url = "https://acme.careerplug.com/jobs/7"
+    httpx_mock.add_response(url=LIST_URL, status_code=302, headers={"location": "/jobs/7"})
+    httpx_mock.add_response(url=url, status_code=503)
+    httpx_mock.add_response(url=url, status_code=503)
+    httpx_mock.add_response(url=url, status_code=429, headers={"Retry-After": "600"})
+    pacer = _Pacer(httpx_mock)
+
+    with pytest.raises(ScraperError, match="returned 429 after 3 attempts"):
+        CareerPlugScraper("acme", include_descriptions=False, pacer=pacer).fetch()
+    assert pacer.held == [(url, 600.0)]
+
+
 def test_without_descriptions_no_posting_page_is_read(httpx_mock) -> None:
     httpx_mock.add_response(
         url=LIST_URL,

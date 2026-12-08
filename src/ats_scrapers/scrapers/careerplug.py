@@ -309,7 +309,7 @@ class CareerPlugScraper(BaseScraper):
             attempt += 1
             await self.pacer.wait(url)
             try:
-                response = await fetch.request("GET", url, handled=_GONE if last else _GONE | _AGAIN)
+                response = await fetch.request("GET", url, handled=_GONE | _AGAIN)
             except RetryExhaustedError:
                 # No answer (connection failed): tried again, unless it was the last try.
                 if last:
@@ -319,7 +319,13 @@ class CareerPlugScraper(BaseScraper):
                 return response
             wait = response.headers.get("Retry-After") or response.headers.get("retry-after")
             if response.status_code == 429 and isinstance(wait, str) and wait.isdigit():
+                # Held on the last try too: the other pages behind this pacer wait.
                 self.pacer.hold(url, float(wait))
+            if last:
+                raise RetryExhaustedError(
+                    f"{fetch.label}: {url} returned {response.status_code} "
+                    f"after {POSTING_ATTEMPTS} attempts"
+                )
 
     async def _detail(self, fetch: Fetcher, job: Job) -> None:
         response = await self._posting_page(fetch, str(job.url))
