@@ -29,6 +29,7 @@ from ats_scrapers.scrapers.careerplug import CareerPlugScraper
 from ats_scrapers.scrapers.catsone import CatsOneScraper
 from ats_scrapers.scrapers.clearcompany import ClearCompanyScraper
 from ats_scrapers.scrapers.cornerstone import CornerstoneScraper
+from ats_scrapers.scrapers.coveto import CovetoScraper
 from ats_scrapers.scrapers.darwinbox import DarwinboxScraper
 from ats_scrapers.scrapers.dayforce import DayforceScraper
 from ats_scrapers.scrapers.eightfold import EightfoldScraper
@@ -135,6 +136,7 @@ __all__ = [
     "CatsOneScraper",
     "ClearCompanyScraper",
     "CornerstoneScraper",
+    "CovetoScraper",
     "DarwinboxScraper",
     "DayforceScraper",
     "EightfoldScraper",

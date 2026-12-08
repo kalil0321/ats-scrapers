@@ -59,6 +59,8 @@ class ATSType(StrEnum):
     # ClearCompany hosted career sites (apply.clearcompany.com/{site}).
     CLEARCOMPANY = "clearcompany"
     CORNERSTONE = "cornerstone"
+    # coveto career portals ({portal}.coveto.de).
+    COVETO = "coveto"
     DARWINBOX = "darwinbox"
     DAYFORCE = "dayforce"
     EIGHTFOLD = "eightfold"

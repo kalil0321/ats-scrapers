@@ -22,6 +22,7 @@ page/rendered page rather than a structured job payload.
 | `catsone` | Yes | Yes | HTML (embedded data) | HTML (embedded data) |
 | `clearcompany` | Yes | No | API/feed + HTML bootstrap | API/feed |
 | `cornerstone` | Yes | No | API/feed + HTML bootstrap | API/feed |
+| `coveto` | Yes | Yes | HTML | HTML (JSON-LD) |
 | `eightfold` | Yes | Yes | API | API |
 | `emploitic` | Yes | No | HTML with embedded JSON | HTML with embedded JSON |
 | `feishu_hire` | Yes | No | API | API |

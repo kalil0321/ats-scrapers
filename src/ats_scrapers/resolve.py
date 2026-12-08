@@ -109,6 +109,7 @@ _PATH_HOSTS: dict[str, ATSType] = {
 _SUBDOMAIN_SUFFIXES: dict[str, ATSType] = {
     ".onlyfy.jobs": ATSType.ONLYFY,
     ".onapply.de": ATSType.ONAPPLY,
+    ".coveto.de": ATSType.COVETO,
     ".pandape.infojobs.com.br": ATSType.PANDAPE,
     ".applicantpro.com": ATSType.APPLICANTPRO,
     ".careerplug.com": ATSType.CAREERPLUG,
@@ -143,6 +144,7 @@ _PLATFORM_HOSTS = frozenset({
     "www.onlyfy.jobs",
     # The platform's own sites and its job board, which mixes every company.
     "jobboard.onapply.de", "api-jobboard.onapply.de", "jobad.onapply.de", "cdn.onapply.de",
+    "app.coveto.de",
 })
 
 # Full-URL tenants: the scraper's slug IS the careers URL.
