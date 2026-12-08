@@ -170,7 +170,8 @@ class OnapplyScraper(BaseScraper):
         if response.status_code != 200:
             raise response_error("onapply", url, response)
         posting = job_posting(response.text)
-        if not posting:
+        # A posting without its title is not the job's page.
+        if not posting or not _text(posting.get("title")):
             if _CLOSED in response.text:
                 raise PostingClosedError(f"onapply posting {url} is no longer open")
             raise response_error("onapply", url, response, reason="a page without the posting")

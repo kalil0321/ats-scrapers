@@ -388,7 +388,12 @@ def test_get_details_reports_a_closed_posting(httpx_mock) -> None:
 
 @pytest.mark.parametrize(
     ("status", "body", "expected"),
-    [(404, "Not Found", 404), (429, "Too Many Requests", 429), (200, "<html>Wartung</html>", 200)],
+    [
+        (404, "Not Found", 404),
+        (429, "Too Many Requests", 429),
+        (200, "<html>Wartung</html>", 200),
+        (200, _posting(title=""), 200),
+    ],
 )
 def test_get_details_reports_an_answer_that_is_not_the_posting(
     httpx_mock, status: int, body: str, expected: int,
