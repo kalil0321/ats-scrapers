@@ -214,9 +214,11 @@ def test_skips_entries_that_are_not_jobs_of_the_site(httpx_mock) -> None:
     other["url"] = "https://evil.example/en/x"
     query = _item(4, "With a query", "y")
     query["url"] = f"{SITE}/en/y?ref=1"
+    port = _item(7, "Bad port", "p")
+    port["url"] = f"https://{HOST}:99999/en/p"
     _home(httpx_mock)
     httpx_mock.add_response(url=f"{SITE}/en", text=_list([
-        _item(1, "Monteur", "monteur"), other, query, _item(5, "  ", "blank"),
+        _item(1, "Monteur", "monteur"), other, query, port, _item(5, "  ", "blank"),
         {**_item(6, "No number", "z"), "id": "abc"}, "not a job", _item(8, "Copy Copy", "copy-copy"),
         _item(9, "Talent Pool Nederland", "talent-pool"), _item(10, "Let's get in touch!", "get-in-touch"),
     ]))
@@ -249,6 +251,10 @@ def test_a_site_that_is_gone_or_moved_is_not_found(httpx_mock) -> None:
         JobtoolzScraper("quick").fetch()
     # Nothing is requested on the other host.
     assert [r.url.host for r in httpx_mock.get_requests()] == [HOST, "quick.jobtoolz.com"]
+
+    httpx_mock.add_response(url="https://boplan.jobtoolz.com/", status_code=302, headers={"Location": "https://boplan.jobtoolz.com:99999/nl"})
+    with pytest.raises(CompanyNotFoundError):
+        JobtoolzScraper("boplan").fetch()
 
 
 def test_a_redirect_with_a_query_is_not_followed(httpx_mock) -> None:

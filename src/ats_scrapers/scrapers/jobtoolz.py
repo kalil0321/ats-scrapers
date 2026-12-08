@@ -24,7 +24,7 @@ import logging
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import SplitResult, urljoin, urlsplit
 
 import httpx
 from pydantic import HttpUrl
@@ -234,7 +234,7 @@ class JobtoolzScraper(BaseScraper):
             parts = urlsplit(target)
             if (
                 not location or parts.scheme != "https" or (parts.hostname or "").lower() != self.host
-                or parts.port not in (None, 443)
+                or _port(parts) not in (None, 443)
             ):
                 moved = f"Jobtoolz site {self.host} redirects {url} to {target or 'nowhere'}"
                 raise CompanyNotFoundError(moved) if home else ScraperError(moved)
@@ -273,7 +273,7 @@ class JobtoolzScraper(BaseScraper):
         parts = urlsplit(url)
         return (
             parts.scheme == "https" and (parts.hostname or "").lower() == self.host
-            and parts.port in (None, 443) and not parts.query and not parts.fragment
+            and _port(parts) in (None, 443) and not parts.query and not parts.fragment
             and bool(_JOB_PATH.match(parts.path))
         )
 
@@ -337,7 +337,7 @@ def site_host(slug: str) -> str:
         # Refuses credentials and hosts that name internal targets.
         require_http_url(text, provider="JobtoolzScraper")
         parts = urlsplit(text)
-        if parts.scheme != "https" or parts.port not in (None, 443):
+        if parts.scheme != "https" or _port(parts) not in (None, 443):
             raise ScraperError(f"JobtoolzScraper needs an https address on the default port, got {slug!r}")
         host = (parts.hostname or "").lower()
     elif "." in text:
@@ -352,6 +352,14 @@ def site_host(slug: str) -> str:
         if host == VENDOR_DOMAIN or "." in label or label in PLATFORM_LABELS:
             raise ScraperError(f"JobtoolzScraper needs a career site, not Jobtoolz's own host {host!r}")
     return host
+
+
+def _port(parts: SplitResult) -> int | None:
+    """The address's port; -1 when it is not a valid one."""
+    try:
+        return parts.port
+    except ValueError:
+        return -1
 
 
 def _items(page: str) -> list[Any] | None:
