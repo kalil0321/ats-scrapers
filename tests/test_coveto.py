@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import socket
 from datetime import UTC, datetime
 
@@ -333,7 +334,8 @@ def test_a_page_without_coordinates_in_range_keeps_none(httpx_mock) -> None:
 
 def test_reads_every_place_of_a_posting(httpx_mock) -> None:
     places = [
-        {"@type": "Place", "address": {"addressLocality": "Ulm", "addressRegion": "Baden-Württemberg", "addressCountry": "DE"},
+        {"@type": "Place", "address": {"addressLocality": "Ulm", "addressRegion": "Baden-Württemberg", "addressCountry": "DE",
+                                        "postalCode": "89073"},
          "geo": {"latitude": "48.4", "longitude": "9.99"}},
         {"@type": "Place", "address": {"addressLocality": "Wien", "addressCountry": {"@type": "Country", "name": "AT"}}},
     ]
@@ -346,6 +348,8 @@ def test_reads_every_place_of_a_posting(httpx_mock) -> None:
         ("Ulm", "Baden-Württemberg", "DE"), ("Wien", None, "AT"),
     ]
     assert (job.location, job.country_iso, job.lat, job.lon) == ("Ulm, Baden-Württemberg, DE; Wien, AT", None, None, None)
+    # One of two places has a postal code: it is not the posting's.
+    assert "postal_code" not in (job.raw or {})
 
 
 def test_reads_a_country_given_as_a_schema_org_country(httpx_mock) -> None:
@@ -359,13 +363,15 @@ def test_reads_a_country_given_as_a_schema_org_country(httpx_mock) -> None:
 
 
 @pytest.mark.parametrize("status", [403, 429, 503])
-def test_a_job_page_refused_or_down_leaves_the_job_as_listed(httpx_mock, status: int) -> None:
+def test_a_job_page_refused_or_down_leaves_the_job_as_listed(httpx_mock, caplog, status: int) -> None:
     httpx_mock.add_response(url=LIST, text=_list([_card("2008", "Anlagenmechaniker (m/w/d)")]))
     httpx_mock.add_response(url=JOB_PAGE, status_code=status, is_reusable=True)
 
-    (job,) = CovetoScraper("k33854", company_name="hebUP").fetch()
+    with caplog.at_level(logging.WARNING, logger="ats_scrapers.scrapers.coveto"):
+        (job,) = CovetoScraper("k33854", company_name="hebUP").fetch()
 
     assert (job.description, job.company) == (None, "hebUP")
+    assert JOB_PAGE in caplog.text
 
 
 def test_get_description_is_none_when_the_page_cannot_be_read(httpx_mock) -> None:

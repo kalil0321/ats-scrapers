@@ -14,6 +14,7 @@ its jobs; the same pages are read from the portal's coveto address.
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -41,6 +42,8 @@ if TYPE_CHECKING:
 
     from ats_scrapers.fetch import Fetcher
     from ats_scrapers.scrapers._htmltree import Node
+
+logger = logging.getLogger(__name__)
 
 LIST_URL = "https://{host}/public/jobs/"
 PAGE_CONCURRENCY = 2
@@ -243,14 +246,17 @@ class CovetoScraper(BaseScraper):
             response = await fetch.request(
                 "GET", str(job.url), handled=_REDIRECTS | frozenset({404, 410}),
             )
-        except ScraperError:
+        except ScraperError as exc:
+            logger.warning("coveto job page %s not read: %s", job.url, exc)
             return
         posting = job_posting(response.text) if response.status_code == 200 else {}
         if not posting:
+            logger.warning("coveto job page %s has no posting (HTTP %s)", job.url, response.status_code)
             return
         try:
             _apply_posting(job, posting)
-        except (AttributeError, TypeError, ValueError):  # ValidationError included
+        except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
+            logger.warning("coveto job page %s has a posting that cannot be read: %s", job.url, exc)
             return
 
 
@@ -320,7 +326,7 @@ def _apply_posting(job: Job, posting: dict[str, Any]) -> None:
             job.country_iso = countries.pop()
         job.location = job.location or "; ".join(place.label for place in located)
     postal = [a["postalCode"].strip() for a in addresses if isinstance(a.get("postalCode"), str) and a["postalCode"].strip()]
-    if len(postal) == 1:
+    if len(addresses) == 1 and len(postal) == 1:
         job.raw = {**(job.raw or {}), "postal_code": postal[0]}
     # Coordinates only for a posting with a single place.
     geo = places[0].get("geo") if len(places) == 1 else None
