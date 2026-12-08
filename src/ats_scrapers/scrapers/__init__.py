@@ -83,6 +83,7 @@ from ats_scrapers.scrapers.reachmee import ReachMeeScraper
 from ats_scrapers.scrapers.recruitee import RecruiteeScraper
 from ats_scrapers.scrapers.recruiterbox import RecruiterboxScraper
 from ats_scrapers.scrapers.remoteok import RemoteOKScraper
+from ats_scrapers.scrapers.rexx import RexxScraper
 from ats_scrapers.scrapers.rippling import RipplingScraper
 from ats_scrapers.scrapers.seek import SeekScraper
 from ats_scrapers.scrapers.smartrecruiters import SmartRecruitersScraper
@@ -189,6 +190,7 @@ __all__ = [
     "RecruiteeScraper",
     "RecruiterboxScraper",
     "RemoteOKScraper",
+    "RexxScraper",
     "RipplingScraper",
     "ScraperRegistry",
     "SeekScraper",

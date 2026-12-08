@@ -181,9 +181,9 @@ Breezy HR, CareerPlug, CATS, Cegid Talentsoft, ClearCompany, Cornerstone, coveto
 Dayforce, Eightfold, Frontline AppliTrack, Gem, Greenhouse, Hireology, HiringThing, iCIMS,
 iCIMS Jibe, isolved Hire, JazzHR, Jobvite, JOIN, Lever, Manatal, Oracle Recruiting,
 PageUp, Paycom, Paylocity, PeopleAdmin, Personio, Phenom, Pinpoint, Radancy TalentBrew,
-ReachMee, Recruitee, Recruiterbox, Rippling, SmartRecruiters, Softgarden, SuccessFactors,
-Taleo Business Edition, Taleo Enterprise, Teamtailor, UKG Pro, Varbi, Workable,
-Workday, Zoho Recruit.
+ReachMee, Recruitee, Recruiterbox, rexx systems, Rippling, SmartRecruiters, Softgarden,
+SuccessFactors, Taleo Business Edition, Taleo Enterprise, Teamtailor, UKG Pro, Varbi,
+Workable, Workday, Zoho Recruit.
 
 **Regional hiring platforms:** Beisen, Beisen (legacy), Darwinbox, Feishu Hire,
 Greeting, Gupy, HERP Hire, HRMOS, Keka, Moka, Ninehire, onapply, onlyfy, Pandapé,

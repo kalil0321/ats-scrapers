@@ -694,6 +694,35 @@ pages (`?embed=js`), which answers whenever the board exists.
 - Slugs are stored lowercased and percent-encoded (`marathon%20fusion`).
   Compare decoded slugs when checking whether a board is already listed.
 
+### rexx systems
+
+A rexx portal runs on the employer's own host (`jobs.example.de`, a CNAME to
+`{tenant}-portal.rexx-systems.com` or a shared `*.cloud.rexx-suite.com`
+backend) or on the rexx host itself. The slug is the portal origin
+(`https://jobs.example.de`).
+
+- Validate with the scraper's list, which every portal answers alike
+  (`/vacancies/ajax/xml_http_vacancy_load_requests.php`). Keep a portal only
+  when it lists at least one job other than an open application, and its job
+  pages answer: some protected portals answer the list but 401 on every page.
+- The `ats_id` includes the host, so a job listed on two hosts would appear
+  twice. Hosts of one installation (the first rexx name in the CNAME chain,
+  such as `habau.rexx-systems.com`) often show the same jobs or a subset
+  (a group portal and one company's portal). The same job number and title on
+  two hosts is the same job. Keep one host whenever two share a job; an own
+  host and its rexx host serve the same portal, keep the own host.
+- Name the employer from the portal: the posting's `hiringOrganization`, the
+  page title, the department field. `hiringOrganization` is free text set by
+  the employer and is often wrong: `Muster` placeholders, a sentence about the
+  company, `... Jobportal`. On a group portal it names one member company: use
+  the group's name from the page title. Never name it from the host name.
+- Leave out staffing companies (some groups post most jobs through their own
+  `Personaldienstleistungen` company), portals titled as staging or test, and
+  portals whose robots.txt has a `*` group disallowing the list or job pages.
+  Most portals only disallow named client libraries.
+- Some portals link their jobs on the employer's site; the portal host serves
+  the same page. A removed job page answers 410.
+
 ## Automation Hints
 
 An automated discovery agent should keep separate stages:

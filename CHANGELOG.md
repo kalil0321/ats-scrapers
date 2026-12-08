@@ -32,6 +32,7 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 - ReachMee career sites, read by the field id of each column a customer
   shows (`reachmee`).
 - coveto career portals (`coveto`).
+- rexx systems job portals, on the employer's own host or a rexx one (`rexx`).
 - onlyfy career pages (`onlyfy`).
 - Pandapé career pages (`pandape`).
 - CareerPlug hiring sites (`careerplug`).

@@ -1,6 +1,6 @@
 # Provider Description Matrix
 
-This table covers the 79 providers listed below.
+This table covers the 82 providers listed below.
 `API/feed` means the data comes from a machine-readable endpoint such as JSON,
 XML, RSS, GraphQL, or a markdown endpoint. `HTML` means the scraper parses a
 page/rendered page rather than a structured job payload.
@@ -66,6 +66,7 @@ page/rendered page rather than a structured job payload.
 | `recruitee` | Yes | No | API/feed | API/feed |
 | `recruiterbox` | Yes | No | API/feed | API/feed |
 | `remoteok` | Yes | No | API/feed | API/feed |
+| `rexx` | Yes | Yes | API/feed | HTML (JSON-LD) |
 | `rippling` | Yes | Yes | API/feed | API/feed |
 | `smartrecruiters` | Yes | Yes | API/feed | API/feed |
 | `softgarden` | Yes | No | API/feed | API/feed |

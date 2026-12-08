@@ -103,6 +103,8 @@ class ATSType(StrEnum):
     PHENOM = "phenom"
     PINPOINT = "pinpoint"
     RECRUITERBOX = "recruiterbox"
+    # rexx systems job portals, on the employer's own host or a rexx one.
+    REXX = "rexx"
     RIPPLING = "rippling"
     SMARTRECRUITERS = "smartrecruiters"
     SOFTGARDEN = "softgarden"

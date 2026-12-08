@@ -270,6 +270,11 @@ RESOLVES = [
         "k33854",
     ),
     (
+        "https://amanngirrbach-portal.rexx-systems.com/Director-Group-Finance-mwd-de-j542.html",
+        ATSType.REXX,
+        "https://amanngirrbach-portal.rexx-systems.com",
+    ),
+    (
         "https://bemobile.careerplug.com/jobs/3692843",
         ATSType.CAREERPLUG,
         "bemobile",
@@ -731,6 +736,12 @@ def test_get_scraper_for_url_builds_catsone_scraper() -> None:
     assert isinstance(scraper, CatsOneScraper)
     assert (scraper.tenant, scraper.portal) == ("emergitel", "7701")
     assert scraper.base_url == "https://emergitel.catsone.com"
+
+
+def test_rexx_hosts_that_are_not_a_portal_are_not_resolved() -> None:
+    assert resolve_careers_url("https://www.rexx-systems.com/recruiting/") is None
+    assert resolve_careers_url("https://rexx-recruitment.com/") is None
+    assert resolve_careers_url("https://a.b.rexx-systems.com/") is None
 
 
 def test_catsone_hosts_that_are_not_a_tenant_are_not_resolved() -> None:
