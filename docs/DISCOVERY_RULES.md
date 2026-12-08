@@ -812,8 +812,8 @@ Validation:
    ("Initiativbewerbung"), and staffing and recruiting firms, volunteer
    placement services and test boards, after reading the organisation's own
    description on a posting.
-6. Read every row one at a time, about a second apart: all hosts share
-   BITE's servers.
+6. Send one request at a time, about a second apart, sitemaps and posting
+   pages alike: all hosts share BITE's servers.
 
 ## Automation Hints
 

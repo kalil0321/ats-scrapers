@@ -14,6 +14,7 @@ from ats_scrapers.exceptions import (
     PostingClosedError,
     ScraperError,
 )
+from ats_scrapers.fetch import RetryExhaustedError
 from ats_scrapers.models import ATSType, JobLocation
 from ats_scrapers.resolve import resolve_careers_url
 from ats_scrapers.scrapers import BiteScraper, bite
@@ -140,12 +141,17 @@ def test_reads_the_pages_without_descriptions_too(httpx_mock) -> None:
 
     # The sitemap names no titles: the page is read in any case.
     assert job.title == "Sachbearbeitung im mittleren Dienst (m/w/d)"
+    assert job.description is None
     assert len(httpx_mock.get_requests()) == 2
 
 
 class _CountingPacer:
     def __init__(self) -> None:
         self.urls: list[str] = []
+        self.held: list[tuple[str, float]] = []
+
+    def hold(self, url: str, seconds: float) -> None:
+        self.held.append((url, seconds))
 
     async def wait(self, url: str, *, timeout: float | None = None) -> None:
         self.urls.append(url)
@@ -167,6 +173,31 @@ def test_a_pacer_spaces_every_request(httpx_mock) -> None:
     scraper.get_details(first)
 
     assert sorted(pacer.urls) == sorted([SITEMAP, PAGE_A, PAGE_B, f"{PAGE_B}/", PAGE_A])
+
+
+def test_a_pacer_spaces_every_try(httpx_mock) -> None:
+    httpx_mock.add_response(url=SITEMAP, text=_sitemap(PAGE_A))
+    httpx_mock.add_response(url=PAGE_A, status_code=503)
+    httpx_mock.add_exception(httpx.ConnectError("refused"), url=PAGE_A)
+    httpx_mock.add_response(url=PAGE_A, text=_posting())
+    pacer = _CountingPacer()
+
+    (job,) = BiteScraper(SITE, pacer=pacer).fetch()  # type: ignore[arg-type]
+
+    assert job.ats_id == HASH_A
+    assert pacer.urls == [SITEMAP, PAGE_A, PAGE_A, PAGE_A]
+
+
+def test_a_paced_site_that_keeps_refusing_fails_and_holds_the_pacer(httpx_mock) -> None:
+    httpx_mock.add_response(url=SITEMAP, text=_sitemap(PAGE_A))
+    for _ in range(3):
+        httpx_mock.add_response(url=PAGE_A, status_code=429, headers={"Retry-After": "30"})
+    pacer = _CountingPacer()
+
+    with pytest.raises(RetryExhaustedError, match="returned 429 after 3 attempts"):
+        BiteScraper(SITE, pacer=pacer).fetch()  # type: ignore[arg-type]
+
+    assert pacer.held == [(PAGE_A, 30.0)] * 3
 
 
 def test_lists_a_posting_once_and_only_on_its_own_host(httpx_mock) -> None:
@@ -273,6 +304,13 @@ def test_a_site_serving_another_sitemap_is_not_found(httpx_mock) -> None:
     httpx_mock.add_response(url=SITEMAP, text=_sitemap(f"{SITE}/", f"{SITE}/kontakt"))
 
     with pytest.raises(CompanyNotFoundError, match="no BITE posting"):
+        BiteScraper(SITE).fetch()
+
+
+def test_a_cut_off_sitemap_fails(httpx_mock) -> None:
+    httpx_mock.add_response(url=SITEMAP, text=_sitemap(PAGE_A, PAGE_B).removesuffix("</urlset>"))
+
+    with pytest.raises(ScraperError, match="has no sitemap"):
         BiteScraper(SITE).fetch()
 
 
@@ -455,6 +493,22 @@ def test_get_details_returns_a_filled_copy(httpx_mock) -> None:
     assert detail.title == "Neuer Titel"
     assert detail.description is not None and detail.description.startswith("Die BG Verkehr")
     assert detail.posted_at == datetime(2026, 11, 19, tzinfo=UTC)
+
+
+def test_get_details_keeps_nothing_of_a_previous_place(httpx_mock) -> None:
+    scraper, job = _listed_job(httpx_mock)
+    places = [
+        {"@type": "Place", "address": {"addressLocality": "Ulm", "addressCountry": "DE"}},
+        {"@type": "Place", "address": {"addressLocality": "Wien", "addressCountry": "AT"}},
+    ]
+    httpx_mock.add_response(url=PAGE_A, text=_posting(jobLocation=places))
+
+    detail = scraper.get_details(job)
+
+    assert (job.country_iso, job.raw) == ("DE", {"postal_code": "81539"})
+    assert (detail.location, detail.country_iso, detail.lat, detail.lon, detail.raw) == (
+        "Ulm, DE; Wien, AT", None, None, None, None,
+    )
 
 
 def test_get_description_fills_the_job_in_place(httpx_mock) -> None:

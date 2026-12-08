@@ -5,15 +5,19 @@ A site lists its open postings in its sitemap, each at
 site's host redirects it to its own. The sitemap names no titles, so every
 posting page is read, with or without ``include_descriptions``: its
 schema.org data gives the title, the employer, the places, the dates and the
-description. Open applications are left out. The apply form is linked, not
+description (left out with ``include_descriptions=False``). A posting page
+that does not answer fails the read; one without readable posting data is
+left out. Open applications are left out. The apply form is linked, not
 read (``robots.txt`` disallows it).
 
 A site is read on its own host only: redirects are followed within it, and a
 site that redirects elsewhere has left BITE.
 
 Every site is served by the same BITE servers. ``pacer`` spaces each request,
-shared with any other scraper given the same pacer: to count all sites
-together, group every host, e.g. ``HostPacer(rate, key=lambda _host: "")``.
+every try included, shared with any other scraper given the same pacer: to
+count all sites together, group every host, e.g.
+``HostPacer(rate, key=lambda _host: "")``. A 429's ``Retry-After`` holds the
+whole pacer.
 """
 
 from __future__ import annotations
@@ -35,6 +39,7 @@ from ats_scrapers.exceptions import (
     PostingClosedError,
     ScraperError,
 )
+from ats_scrapers.fetch import RetryExhaustedError
 from ats_scrapers.models import ATSType, EmploymentType, Job, SalaryPeriod
 from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
 from ats_scrapers.scrapers._job_places import distinct_places, job_location
@@ -56,9 +61,13 @@ DETAIL_CONCURRENCY = 2
 # pass for a complete one.
 MAX_POSTINGS = 3000
 SITE_REDIRECTS = 5
+# Tries at a request when a pacer is given, each one paced.
+PACED_ATTEMPTS = 3
 
 _POSTING_PATH = re.compile(r"^/jobposting/([0-9a-f]{40})/?$")
 _LOC = re.compile(r"<loc>\s*([^<\s]+)\s*</loc>")
+# Answers after which a paced request is sent again.
+_AGAIN = frozenset({408, 429}) | frozenset(range(500, 600))
 # Soft hyphens and zero-width characters that employers leave in titles and names.
 _INVISIBLE = re.compile(r"[\u00ad\u200b-\u200d\u2060\ufeff]")
 # Hosts of BITE itself: ``jobs.b-ite.com`` lists the postings of many employers.
@@ -126,7 +135,9 @@ class BiteScraper(BaseScraper):
 
     async def afetch(self) -> list[Job]:
         self._unreadable = 0
-        async with self.make_fetcher(follow_redirects=False, missing_host_not_found=True) as fetch:
+        # With a pacer, each try is made in ``_send`` so that the pacer counts it.
+        retries = {"retries": 1} if self.pacer is not None else {}
+        async with self.make_fetcher(follow_redirects=False, missing_host_not_found=True, **retries) as fetch:
             hashes = await self._postings(fetch)
             jobs = await self._read_all(fetch, hashes)
         return jobs
@@ -192,7 +203,7 @@ class BiteScraper(BaseScraper):
         except _MovedError as moved:
             raise CompanyNotFoundError(f"BITE site {self.host} redirects to {moved.target}") from None
         text = response.text
-        if response.status_code != 200 or "<urlset" not in text:
+        if response.status_code != 200 or "<urlset" not in text or not text.rstrip().endswith("</urlset>"):
             raise ScraperError(f"BITE site {self.host} has no sitemap ({response.status_code})")
         locations = _LOC.findall(text)
         hashes: list[str] = []
@@ -262,6 +273,8 @@ class BiteScraper(BaseScraper):
             logger.warning("BITE posting %s cannot be read: %s", url, exc)
             self._unreadable += 1
             return None
+        if not self.include_descriptions:
+            job.description = None
         return job
 
     async def _get(
@@ -269,9 +282,7 @@ class BiteScraper(BaseScraper):
     ) -> FetchResponse:
         """``url``, following redirects within the site's host only."""
         for _ in range(SITE_REDIRECTS + 1):
-            if self.pacer is not None:
-                await self.pacer.wait(url)
-            response = await fetch.request("GET", url, handled=REDIRECTS | handled)
+            response = await self._send(fetch, url, REDIRECTS | handled)
             if response.status_code not in REDIRECTS:
                 return response
             location = next((v for k, v in response.headers.items() if k.lower() == "location"), "")
@@ -286,6 +297,35 @@ class BiteScraper(BaseScraper):
                 raise _MovedError(target or "nowhere")
             url = target
         raise ScraperError(f"BITE site {self.host}: {url} redirects more than {SITE_REDIRECTS} times")
+
+    async def _send(self, fetch: Fetcher, url: str, handled: frozenset[int]) -> FetchResponse:
+        if self.pacer is None:
+            return await fetch.request("GET", url, handled=handled)
+        for attempt in range(1, PACED_ATTEMPTS + 1):
+            last = attempt == PACED_ATTEMPTS
+            await self.pacer.wait(url)
+            try:
+                response = await fetch.request("GET", url, handled=handled | _AGAIN)
+            except RetryExhaustedError:
+                # No answer (connection failed): tried again, unless it was the last try.
+                if last:
+                    raise
+                continue
+            if response.status_code not in _AGAIN:
+                return response
+            wait = response.headers.get("Retry-After") or response.headers.get("retry-after")
+            seconds = float(wait) if isinstance(wait, str) and wait.isdigit() else None
+            if response.status_code == 429 and seconds is not None:
+                # Held on the last try too: the other sites behind this pacer wait.
+                self.pacer.hold(url, seconds)
+            if last:
+                break
+            if response.status_code != 429 and seconds is not None:
+                # Only this request was asked to wait.
+                await asyncio.sleep(seconds)
+        raise RetryExhaustedError(
+            f"{fetch.label}: {url} returned {response.status_code} after {PACED_ATTEMPTS} attempts"
+        )
 
 
 def site_host(slug: str) -> str:
@@ -354,14 +394,17 @@ def _apply_places(job: Job, found: object) -> None:
     )
     if not located:
         return
+    # A refreshed posting may have moved: nothing of its previous place is kept.
     job.locations = located
     countries = {place.country_iso for place in located}
-    if len(countries) == 1 and None not in countries:
-        job.country_iso = countries.pop()
+    job.country_iso = countries.pop() if len(countries) == 1 and None not in countries else None
     job.location = "; ".join(place.label for place in located)
+    raw = {key: value for key, value in (job.raw or {}).items() if key != "postal_code"}
     postal = [a["postalCode"].strip() for a in addresses if isinstance(a.get("postalCode"), str) and a["postalCode"].strip()]
     if len(addresses) == 1 and len(postal) == 1:
-        job.raw = {**(job.raw or {}), "postal_code": postal[0]}
+        raw["postal_code"] = postal[0]
+    job.raw = raw or None
+    job.lat = job.lon = None
     # Coordinates only for a posting with a single place.
     geo = places[0].get("geo") if len(places) == 1 else None
     if isinstance(geo, dict):
