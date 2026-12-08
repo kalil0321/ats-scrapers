@@ -331,6 +331,17 @@ def test_an_empty_list_is_an_empty_board(httpx_mock, rows: list[list[str]]) -> N
     assert ReachMeeScraper(LIST).fetch() == []
 
 
+def test_a_list_with_only_the_no_jobs_notice_is_an_empty_board(httpx_mock) -> None:
+    page = (
+        "<html><head><title>Formas</title></head><body><div class='container jobListContainer'>"
+        "<div role='main' class='joblist'><p class='jobs-none'>Det finns inga lediga tjänster att söka</p></div>"
+        "</div></body></html>"
+    )
+    httpx_mock.add_response(url=LIST, text=page)
+
+    assert ReachMeeScraper(LIST).fetch() == []
+
+
 def test_a_list_whose_jobs_cannot_be_read_fails(httpx_mock) -> None:
     page = _list_page([("col-1", "Tjänst")], [[_job_link("1", " ")]])
     httpx_mock.add_response(url=LIST, text=page)

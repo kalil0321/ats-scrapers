@@ -255,6 +255,9 @@ class ReachMeeScraper(BaseScraper):
             None,
         )
         if table is None:
+            # With no job open, a site may print its notice in place of the table.
+            if any("jobs-none" in node.classes for node in tree.walk()):
+                return []
             raise ScraperError(f"ReachMee ({self.board.base}) returned an unrecognized job list")
         head = next((node for node in table.walk() if node.tag == "thead"), None)
         columns = [cell.attrs.get("id", "") for cell in (head.walk() if head else ()) if cell.tag == "th"]
