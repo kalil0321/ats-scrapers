@@ -438,7 +438,8 @@ class SuccessFactorsScraper(BaseScraper):
         open_elements: list[ET.Element] = []
         root_tag: str | None = None
         has_channel = False
-        company: str | None = None if employer_tagged else self.company_name
+        listed = (self.company_name or "").strip() or None
+        company: str | None = None if employer_tagged else listed
         # Jobs read before the channel title, which RSS does not force first.
         untitled: list[Job] = []
         jobs: list[Job] = []

@@ -227,10 +227,13 @@ def test_site_whose_employer_tag_names_its_vendor_keeps_the_listed_name(httpx_mo
     assert [j.company for j in jobs] == ["Government of Alberta"]
 
 
-def test_site_whose_employer_tag_names_its_vendor_falls_back_to_the_channel(httpx_mock) -> None:
+@pytest.mark.parametrize("listed", [None, "", "  "])
+def test_site_whose_employer_tag_names_its_vendor_falls_back_to_the_channel(
+    httpx_mock, listed
+) -> None:
     feed = _rss([_item(link=ALBERTA_JOB, employer="Accenture Inc.")], company="Alberta jobs")
     httpx_mock.add_response(url=ALBERTA_FEED, text=feed)
-    jobs = SuccessFactorsScraper("jobpostings.alberta.ca").fetch()
+    jobs = SuccessFactorsScraper("jobpostings.alberta.ca", company_name=listed).fetch()
     assert [j.company for j in jobs] == ["Alberta jobs"]
 
 
