@@ -72,6 +72,15 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   bundle is loaded once per thread instead of once per client (about 30 ms of
   CPU each). A SmartRecruiters detail read, one client each, drops from 70 to
   22 ms of CPU.
+- `Fetcher` takes `connect_timeout`, a shorter limit for opening a
+  connection than for the answer. A network failure that exhausts the
+  retries names its type: `failed after 3 attempts: ConnectTimeout`.
+- AppliTrack: a connection gets 15 s to open, or `timeout` when that is
+  shorter; the answer keeps `timeout`.
+  The new `max_fetch_seconds` bounds the whole listing read, retries
+  included. It is off by default, so a caller must pass it.
+  On 2026-12-08 www.applitrack.com dropped every connection, and each board
+  took 3 x 120 s to fail. On 2026-12-07 one board's listing took 3,602 s.
 
 ### Fixed
 

@@ -218,6 +218,10 @@ class Fetcher:
         to another service. The fetcher never closes it, and never
         escalates to httpcloak, which cannot use it. Use it from the event
         loop it was made for.
+    connect_timeout:
+        Seconds to open a connection, when shorter than ``timeout``. A host
+        that drops connections then costs this per attempt, not ``timeout``.
+        The httpx engine only.
     missing_host_not_found:
         Raise :class:`CompanyNotFoundError` when the host name does not
         resolve, or when the last attempt failed because the host presents
@@ -243,11 +247,13 @@ class Fetcher:
         max_retry_delay: float | None = None,
         missing_host_not_found: bool = False,
         transport: httpx.AsyncBaseTransport | None = None,
+        connect_timeout: float | None = None,
     ) -> None:
         if transport is not None and engine == "cloak":
             raise ValueError(f"{label}: the cloak engine cannot send through a transport")
         self.label = label
         self.timeout = timeout
+        self.connect_timeout = connect_timeout
         self.engine: Engine = engine
         self.escalate = escalate
         self.headers = headers or {}
@@ -302,7 +308,11 @@ class Fetcher:
         if self._client is None:
             trust_env = self.proxy != ""
             self._client = httpx.AsyncClient(
-                timeout=self.timeout,
+                timeout=(
+                    httpx.Timeout(self.timeout, connect=self.connect_timeout)
+                    if self.connect_timeout is not None
+                    else self.timeout
+                ),
                 follow_redirects=self.follow_redirects,
                 # A given transport makes its own connections: httpx builds no
                 # context for it.
@@ -393,9 +403,12 @@ class Fetcher:
                         f"{self.label}: {urlparse(url).hostname} {reason}"
                     ) from exc
                 if attempt == retries:
+                    # The type tells a connection that never opened from one
+                    # cut mid-answer; a timeout's own message is empty.
                     raise RetryExhaustedError(
                         f"{self.label}: {method} {url} failed after "
-                        f"{retries} attempts: {exc}"
+                        f"{retries} attempts: {type(exc).__name__}"
+                        + (f": {exc}" if str(exc) else "")
                     ) from exc
                 await asyncio.sleep(min(base_delay * 2 ** (attempt - 1), max_delay))
                 continue
