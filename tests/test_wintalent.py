@@ -209,6 +209,33 @@ def test_fetches_modern_jobs_with_structured_fields(httpx_mock) -> None:
     assert job.raw["education"] == "本科及以上"
 
 
+def test_every_request_names_a_full_browser(httpx_mock) -> None:
+    post_id = "67b2a2c11eb80555b7a39fb9"
+    httpx_mock.add_response(url=CONFIG_URL, json=_config("2"))
+    httpx_mock.add_response(
+        method="POST",
+        url=_list_url("2"),
+        json=_page([_item(post_id)]),
+    )
+    httpx_mock.add_response(
+        method="POST",
+        url=f"{DETAIL_URL}?postId={post_id}&recruitType=2&_=123",
+        json=_payload({"workContent": "构建可靠系统"}),
+    )
+
+    WinTalentScraper(PORTAL).fetch()
+
+    agents = {
+        request.headers["User-Agent"]
+        for request in httpx_mock.get_requests()
+    }
+    assert agents == {
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/147.0.0.0 Safari/537.36"
+    }
+
+
 def test_fetches_all_recruit_types_and_deduplicates_ids(httpx_mock) -> None:
     shared = _item("67b2a2c11eb80555b7a39fb9")
     second = _item("6a3cd0971d4c30777af06d79")
