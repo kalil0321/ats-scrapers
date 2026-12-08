@@ -83,6 +83,8 @@ class ATSType(StrEnum):
     ISOLVED_HIRE = "isolved_hire"
     # iCIMS career sites (formerly Jibe) on the employer's own domain.
     JIBE = "jibe"
+    # Jobtoolz career sites (own domains and {tenant}.jobtoolz.com).
+    JOBTOOLZ = "jobtoolz"
     JOBVITE = "jobvite"
     JOIN_COM = "join_com"
     KEKA = "keka"

@@ -48,6 +48,7 @@ Acme Corp,acme,https://acme.greenhouse.io
 | homerun | `https://<slug>.homerun.co` or the employer's own career site (the slug is the Homerun name) |
 | icims | `https://careers-<slug>.icims.com` |
 | jazzhr | `https://<slug>.applytojob.com` |
+| jobtoolz | `https://<site host>` (the slug is the host; for `<tenant>.jobtoolz.com` it is the tenant) |
 | join_com | `https://join.com/companies/<slug>` |
 | lever | `https://jobs.lever.co/<slug>` |
 | mercor | seed file only — Mercor exposes no per-company endpoint |

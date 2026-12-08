@@ -320,6 +320,40 @@ Validation:
 4. Reject hosts that answer the path with HTML, a 404 or a login page:
    they run another career-site product.
 
+### Jobtoolz
+
+Rows use ``https://{host}`` as ``url``, with the career site's host as
+``slug`` when it is the employer's own domain (``jobs.example.be``) and the
+tenant name when the site is ``{tenant}.jobtoolz.com``. A few older tenants
+are served at ``{tenant}.jobtoolz.be``: their rows use that host as ``slug``,
+like an own domain.
+
+Validation:
+
+1. Request ``https://{host}/``. It forwards to the list of the site's main
+   language (``/nl``). A ``{tenant}.jobtoolz.com`` site that has its own
+   domain forwards there: list the own domain, never both. A home page that
+   answers 404 or forwards to another site (the employer's website) is not a
+   board.
+2. Read the list of every language the site links (``/nl``, ``/fr``,
+   ``/en``...). Each lists only the jobs published in it, under the same job
+   number. Add a site only when its lists have a job that is not an open
+   application.
+3. Never request an address with a query string: ``robots.txt`` disallows
+   them.
+4. Take the employer name from a job page's ``hiringOrganization.name``
+   (the logo of the site's header names the same employer), never from the
+   host. Where that name is a slogan or a campaign ("Werken bij X", "de
+   circulairste baan"), use the employer the site's jobs and legal notice
+   name.
+5. Reject staffing, interim and recruitment agencies, sites that list other
+   employers' jobs, volunteer boards, and test or demo tenants. A test
+   tenant shows Jobtoolz's sample jobs ("Account Manager Climate Control",
+   "Driver CE tipper") and ``https://example.org`` as the employer's
+   website. A group can run one site per country (Boplan, Boplan
+   Deutschland): keep each that lists jobs of its own, and leave out a site
+   whose jobs another site lists in full.
+
 ### SuccessFactors
 
 Validation:
