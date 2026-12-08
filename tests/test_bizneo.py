@@ -340,6 +340,7 @@ def test_follows_a_redirect_within_the_host(httpx_mock) -> None:
     [
         "https://www.lactalis.es/empleo", "http://empleo.lactalis.es/jobs",
         "https://empleo.lactalis.es:8443/jobs", "http://169.254.169.254/latest/meta-data", "",
+        "https://empleo.lactalis.es:99999/jobs",
     ],
 )
 def test_a_redirect_off_the_host_is_a_site_that_moved(httpx_mock, location: str) -> None:

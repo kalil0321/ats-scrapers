@@ -24,7 +24,7 @@ import logging
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import SplitResult, urljoin, urlsplit
 
 import httpx
 from pydantic import HttpUrl
@@ -308,13 +308,21 @@ def _site_host(company_slug: str) -> str:
     require_http_url(slug, provider="BizneoScraper")
     parts = urlsplit(slug)
     host = (parts.hostname or "").lower()
-    if parts.scheme != "https" or _is_ip(host) or parts.port not in (None, 443):
+    if parts.scheme != "https" or _is_ip(host) or _port(parts) not in (None, 443):
         raise ScraperError(
             f"BizneoScraper needs an https address with a host name on the default port, got {company_slug!r}"
         )
     if host.endswith(_VENDOR_SUFFIX) and not _is_vendor_site(host):
         raise ScraperError(f"BizneoScraper requires a site's own host, got {company_slug!r}")
     return host
+
+
+def _port(parts: SplitResult) -> int | None:
+    """The address's port; -1 when it is not a valid one."""
+    try:
+        return parts.port
+    except ValueError:
+        return -1
 
 
 def _is_ip(host: str) -> bool:
@@ -341,7 +349,7 @@ def _job_slug(url: str, site_host: str) -> str | None:
     """The slug of a job page on the site's host or on a ``bizneo.cloud`` site."""
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()
-    if parts.scheme != "https" or parts.port not in (None, 443) or parts.username or parts.password:
+    if parts.scheme != "https" or _port(parts) not in (None, 443) or parts.username or parts.password:
         return None
     if host != site_host and not _is_vendor_site(host):
         return None
@@ -360,7 +368,7 @@ async def _get(fetch: Fetcher, url: str, *, handled: frozenset[int]) -> FetchRes
         location = next((v for k, v in response.headers.items() if k.lower() == "location"), "")
         target = urljoin(url, location)
         parts = urlsplit(target)
-        if not location or parts.scheme != "https" or parts.hostname != host or parts.port not in (None, 443):
+        if not location or parts.scheme != "https" or parts.hostname != host or _port(parts) not in (None, 443):
             raise CompanyNotFoundError(f"Bizneo site {url} redirects to {target or 'nowhere'}")
         url = target
     raise ScraperError(f"Bizneo site {url} redirects more than {OWN_HOST_REDIRECTS} times")
