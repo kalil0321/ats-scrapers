@@ -45,7 +45,7 @@ page/rendered page rather than a structured job payload.
 | `jd` | Yes | No | API/feed | API/feed |
 | `jobbankca` | When supplied | Yes, on demand | HTML | Public posting HTML |
 | `jobberman` | Yes | No | HTML with embedded JSON | HTML with embedded JSON |
-| `jobtoolz` | Yes | Yes | HTML with embedded JSON | HTML (JSON-LD for dates and place) |
+| `jobtoolz` | Yes | Yes | HTML with embedded JSON | HTML, else JSON-LD (dates and place from JSON-LD) |
 | `jobsch` | Yes | When the listing lacks a body | API | Vacancy API, then the original posting HTML or its JSON-LD |
 | `join_com` | Yes | Yes | HTML | HTML |
 | `keka` | Yes | No | HTML bootstrap + API | API |

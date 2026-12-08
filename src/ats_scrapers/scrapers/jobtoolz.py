@@ -210,7 +210,7 @@ class JobtoolzScraper(BaseScraper):
             raise response_error("Jobtoolz", url, response)
         detail = job.model_copy(deep=True)
         try:
-            if not _apply_page(detail, response.text):
+            if not _apply_page(detail, response.text, refresh=True):
                 raise response_error("Jobtoolz", url, response, reason="a page without the job")
         except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
             raise response_error("Jobtoolz", url, response, reason="a malformed job page") from exc
@@ -245,7 +245,10 @@ class JobtoolzScraper(BaseScraper):
 
     def _listing(self, url: str, page: str) -> list[Any] | None:
         """The jobs a list page shows; ``None`` for a page of the site without a job list."""
-        items = _items(page)
+        try:
+            items = _items(page)
+        except ValueError as exc:
+            raise ScraperError(f"Jobtoolz site {self.host} answers {url} with a job list that cannot be read") from exc
         if items is None and _SITE_APP not in page:
             raise ScraperError(f"Jobtoolz site {self.host} answers {url} with a page that is not its site")
         return items
@@ -314,11 +317,17 @@ class JobtoolzScraper(BaseScraper):
         if response.status_code != 200:
             logger.warning("Jobtoolz job page %s answered HTTP %s", url, response.status_code)
             return
+        # Read into a copy, so that a page that fails half way leaves the job as listed.
+        read = job.model_copy(deep=True)
         try:
-            if not _apply_page(job, response.text):
+            if not _apply_page(read, response.text):
                 logger.warning("Jobtoolz job page %s has no job", url)
+                return
         except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
             logger.warning("Jobtoolz job page %s cannot be read: %s", url, exc)
+            return
+        for name in type(job).model_fields:
+            setattr(job, name, getattr(read, name))
 
 
 def site_host(slug: str) -> str:
@@ -346,15 +355,15 @@ def site_host(slug: str) -> str:
 
 
 def _items(page: str) -> list[Any] | None:
-    """The jobs of a list page, or ``None`` for a page without the list."""
+    """The jobs of a list page, or ``None`` for a page without the list.
+    Raises ``ValueError`` for a list that cannot be read."""
     match = _COMPONENT.search(page)
     if not match:
         return None
-    try:
-        found, _ = json.JSONDecoder().raw_decode(html.unescape(match.group(1)).strip())
-    except ValueError:
-        return None
-    return found if isinstance(found, list) else None
+    found, _ = json.JSONDecoder().raw_decode(html.unescape(match.group(1)).strip())
+    if not isinstance(found, list):
+        raise ValueError("the job list is not a list")
+    return found
 
 
 def _placeholder(item: object) -> bool:
@@ -410,8 +419,9 @@ def _description(tree: Node) -> str:
     return "\n".join(parts)
 
 
-def _apply_page(job: Job, page: str) -> bool:
-    """Fill ``job`` from its page. ``False`` when the page is not a job's."""
+def _apply_page(job: Job, page: str, *, refresh: bool = False) -> bool:
+    """Fill ``job`` from its page. ``False`` when the page is not a job's.
+    ``refresh``: ``job`` may be an old read, whose place the page may change."""
     tree = parse_html(page)
     posting = job_posting(page)
     heading = next((n for n in tree.walk() if n.attrs.get("id") == "job_title"), None)
@@ -440,14 +450,18 @@ def _apply_page(job: Job, page: str) -> bool:
         types = {_EMPLOYMENT[k.upper()] for k in kinds if k.upper() in _EMPLOYMENT}
         if len(types) == 1:
             job.employment_type = types.pop()
-    _apply_places(job, posting.get("jobLocation"))
+    _apply_places(job, posting.get("jobLocation"), refresh=refresh)
     _apply_pay(job, posting.get("baseSalary"))
     return True
 
 
-def _apply_places(job: Job, found: object) -> None:
+def _apply_places(job: Job, found: object, *, refresh: bool = False) -> None:
     places = [p for p in (found if isinstance(found, list) else [found]) if isinstance(p, dict)]
     addresses = [p["address"] for p in places if isinstance(p.get("address"), dict)]
+    if refresh and addresses and not _names_every_town(job.location, addresses):
+        # The job moved: nothing of its old place is kept.
+        job.location = job.country_iso = job.region = job.lat = job.lon = None
+        job.locations = None
     located = distinct_places(
         job_location(
             job.location if len(addresses) == 1 else None,
@@ -464,6 +478,12 @@ def _apply_places(job: Job, found: object) -> None:
     if len(countries) == 1 and None not in countries:
         job.country_iso = countries.pop()
     job.location = job.location or "; ".join(place.label for place in located)
+
+
+def _names_every_town(label: str | None, addresses: list[dict[str, Any]]) -> bool:
+    towns = [a.get("addressLocality") for a in addresses]
+    named = [" ".join(town.split()).casefold() for town in towns if isinstance(town, str) and town.strip()]
+    return bool(label) and all(town in (label or "").casefold() for town in named)
 
 
 def _apply_pay(job: Job, base: object) -> None:

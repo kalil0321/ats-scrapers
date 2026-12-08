@@ -324,7 +324,9 @@ Validation:
 
 Rows use ``https://{host}`` as ``url``, with the career site's host as
 ``slug`` when it is the employer's own domain (``jobs.example.be``) and the
-tenant name when the site is ``{tenant}.jobtoolz.com``.
+tenant name when the site is ``{tenant}.jobtoolz.com``. A few older tenants
+are served at ``{tenant}.jobtoolz.be``: their rows use that host as ``slug``,
+like an own domain.
 
 Validation:
 

@@ -15,7 +15,7 @@ from ats_scrapers.exceptions import (
 )
 from ats_scrapers.models import ATSType, JobLocation
 from ats_scrapers.resolve import resolve_careers_url
-from ats_scrapers.scrapers import JobtoolzScraper
+from ats_scrapers.scrapers import JobtoolzScraper, jobtoolz
 from ats_scrapers.scrapers.base import ScraperRegistry
 
 HOST = "jobs.dstny.be"
@@ -105,6 +105,8 @@ def test_registry_and_address_resolve_jobtoolz() -> None:
     assert resolved is not None
     assert (resolved.ats, resolved.slug) == (ATSType.JOBTOOLZ, "quick")
     assert resolve_careers_url("https://app.jobtoolz.com/jobs/2088230149/attachments/x.docx") is None
+    for label in jobtoolz.PLATFORM_LABELS:
+        assert resolve_careers_url(f"https://{label}.jobtoolz.com/") is None
     assert JobtoolzScraper(resolved.slug).host == "quick.jobtoolz.com"
 
 
@@ -267,6 +269,16 @@ def test_a_language_page_that_fails_fails_the_site(httpx_mock) -> None:
     assert not isinstance(raised.value, CompanyNotFoundError)
 
 
+def test_a_job_list_that_cannot_be_read_fails_the_site(httpx_mock) -> None:
+    _home(httpx_mock)
+    httpx_mock.add_response(url=f"{SITE}/en", text=_list([_item(1, "Monteur", "monteur")], languages=("nl",)))
+    broken = _list([_item(2, "Lasser", "lasser", lang="nl")], languages=("en",)).replace("[{", "[{,", 1)
+    httpx_mock.add_response(url=f"{SITE}/nl", text=broken)
+
+    with pytest.raises(ScraperError, match="cannot be read"):
+        JobtoolzScraper(HOST).fetch()
+
+
 def test_a_page_that_is_not_the_site_fails(httpx_mock) -> None:
     _home(httpx_mock)
     httpx_mock.add_response(url=f"{SITE}/en", text="<html><body>Maintenance</body></html>")
@@ -327,6 +339,16 @@ def test_a_job_page_that_cannot_be_read_leaves_the_job_as_listed(httpx_mock, cap
     assert "has no job" in caplog.text
 
 
+def test_a_job_page_that_fails_half_way_leaves_the_job_as_listed(httpx_mock) -> None:
+    _home(httpx_mock)
+    httpx_mock.add_response(url=f"{SITE}/en", text=_list([_item(1, "Monteur", "monteur", types=[])]))
+    httpx_mock.add_response(url=f"{SITE}/en/monteur", text=_job_page(title="Monteur (m/v/x)", employmentType=7))
+
+    (job,) = JobtoolzScraper(HOST).fetch()
+
+    assert (job.title, job.description, job.posted_at) == ("Monteur", None, None)
+
+
 def test_a_site_without_a_name_takes_the_employer_of_its_jobs(httpx_mock) -> None:
     _home(httpx_mock)
     httpx_mock.add_response(url=f"{SITE}/en", text=_list(
@@ -361,6 +383,25 @@ def test_get_details_reads_one_job_page(httpx_mock) -> None:
     assert detail.description is not None and detail.description.startswith("About the role")
     assert detail.fetched_at is not None
     assert listed.description is None and listed.title == "Key Account Manager"
+
+
+def test_get_details_keeps_nothing_of_the_place_a_job_left(httpx_mock) -> None:
+    listed = _listed().model_copy(update={"country_iso": "BE", "region": "Vlaams-Brabant"})
+    moved = {"@type": "Place", "address": {"addressLocality": "Paris", "addressCountry": "FR"}}
+    httpx_mock.add_response(url=JOB, text=_job_page(jobLocation=moved))
+
+    detail = JobtoolzScraper(HOST).get_details(listed)
+
+    assert (detail.location, detail.country_iso, detail.region) == ("Paris, FR", "FR", None)
+    assert detail.locations == [JobLocation(label="Paris, FR", city="Paris", country_iso="FR")]
+
+
+def test_get_details_keeps_the_listed_place_when_the_page_names_it(httpx_mock) -> None:
+    httpx_mock.add_response(url=JOB, text=_job_page())
+
+    detail = JobtoolzScraper(HOST).get_details(_listed())
+
+    assert (detail.location, detail.country_iso) == ("Zaventem", "BE")
 
 
 @pytest.mark.parametrize(
