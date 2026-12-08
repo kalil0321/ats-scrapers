@@ -437,6 +437,18 @@ def test_adds_a_section_the_description_does_not_hold(httpx_mock) -> None:
     )
 
 
+def test_keeps_a_section_whose_text_is_only_part_of_a_line(httpx_mock) -> None:
+    httpx_mock.add_response(url=LIST, text=_list([_item("1", "A")]))
+    httpx_mock.add_response(url=f"{SITE}/A-de-j1.html", text=_posting(
+        description="<p>Du arbeitest im Vertrieb mit Kunden.</p>", responsibilities="<p>Vertrieb</p>",
+        qualifications="<p>Du arbeitest im Vertrieb mit Kunden.</p>", jobBenefits=None,
+    ))
+
+    [job] = RexxScraper(SITE).fetch()
+
+    assert job.description == "Du arbeitest im Vertrieb mit Kunden.\nVertrieb"
+
+
 def test_reads_a_country_given_by_its_name(httpx_mock) -> None:
     places = [
         {"@type": "Place", "address": {"addressLocality": "Berlin", "addressCountry": "Germany"}},

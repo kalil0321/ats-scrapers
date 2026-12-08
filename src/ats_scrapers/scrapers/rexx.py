@@ -355,6 +355,10 @@ def portal_host(slug: str) -> str:
     return host
 
 
+def _lines(text: str) -> str:
+    return "\n".join(" ".join(line.split()) for line in text.splitlines() if line.strip())
+
+
 def _port(parts: SplitResult) -> int | None:
     """The address's port; -1 when it is not a valid one."""
     try:
@@ -422,11 +426,11 @@ def _apply_posting(job: Job, posting: dict[str, Any], *, named: bool) -> None:
     """Fill ``job`` from its posting. ``named``: the caller gave the
     employer's name, which only a company's legal name replaces."""
     # The description usually holds the other sections already: each is added
-    # only when it is not there.
+    # only when its lines are not there as whole lines.
     text = ""
     for section in _SECTIONS:
         part = body_text(posting.get(section))
-        if part and " ".join(part.split()) not in " ".join(text.split()):
+        if part and f"\n{_lines(part)}\n" not in f"\n{_lines(text)}\n":
             text = f"{text}\n{part}" if text else part
     job.description = text[:25_000] or job.description
     job.title = _text(posting.get("title")) or job.title
