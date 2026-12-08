@@ -34,6 +34,7 @@ import httpx
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType, Job, JobLocation
+from ats_scrapers.scrapers._company_website import with_company_website
 from ats_scrapers.scrapers._job_places import distinct_places, job_location, workplace_type
 from ats_scrapers.scrapers._slug import require_host_label, require_http_url
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -159,7 +160,7 @@ class EightfoldScraper(BaseScraper):
 
         if self.client_kind == "httpcloak":
             await asyncio.to_thread(self._fetch_via_httpcloak_sync, seen, all_jobs)
-            return all_jobs
+            return self._with_website(all_jobs)
 
         # httpx or auto: try httpx first
         try:
@@ -178,7 +179,14 @@ class EightfoldScraper(BaseScraper):
             seen.clear()
             all_jobs.clear()
             await asyncio.to_thread(self._fetch_via_httpcloak_sync, seen, all_jobs)
-        return all_jobs
+        return self._with_website(all_jobs)
+
+    def _with_website(self, jobs: list[Job]) -> list[Job]:
+        """The company domain the board answered for is the employer's: a
+        board asked with a domain other than its own lists no job."""
+        if jobs:
+            with_company_website(jobs, self.domain)
+        return jobs
 
     # --- httpx path -----------------------------------------------------
 

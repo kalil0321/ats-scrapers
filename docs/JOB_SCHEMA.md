@@ -18,11 +18,11 @@ the Pydantic descriptions are the source of truth; please update both.
 | **Identity** | `global_id`, `uuid`, `url`, `title`, `company`, `ats_type`, `ats_id` |
 | **Location** | `location`, `country_iso`, `region`, `lat`, `lon`, `is_remote`, `locations`, `workplace_type` |
 | **Compensation** | `salary_currency`, `salary_period`, `salary_summary`, `salary_min`, `salary_max`, `compensation_components` |
-| **Classification** | `experience`, `employment_type`, `department`, `team`, `requisition_id`, `apply_url`, `commitment`, `workload_percentages`, `job_category`, `engagement_type`, `education_requirements`, `skill_requirements` |
+| **Classification** | `experience`, `employment_type`, `department`, `team`, `requisition_id`, `apply_url`, `company_website`, `commitment`, `workload_percentages`, `job_category`, `engagement_type`, `education_requirements`, `skill_requirements` |
 | **Content & timing** | `description`, `posted_at`, `source_created_at`, `source_updated_at`, `fetched_at`, `application_deadline`, `language` |
 | **Provider overflow** | `raw` |
 
-The library model has 41 fields. Published files can carry a subset of these
+The library model has 42 fields. Published files can carry a subset of these
 columns; `Client.load()` adds the missing ones as nulls.
 
 > **Heuristic vs LLM split.** The publisher's hardcoded inference is
@@ -272,6 +272,23 @@ Eightfold (same job)     ats_id="62a8c1f4..."    requisition_id="ENG-2026-184"  
 Direct application URL when **distinct from** the posting `url`. Some
 ATSes redirect to a separate apply destination — Workable's widget,
 Bundesagentur's external boards, YC's `workatastartup.com`.
+
+### `company_website` &nbsp;`HttpUrl | None`
+
+The employer's own website as its board links it: the board's logo or
+website link, or a website field in the board's data. Set by JOIN
+(`company.url`), JazzHR (the listing's JSON-LD `Organization.url`),
+Eightfold (the company domain the board answers for), Ashby
+(`organization.publicWebsite`), and, when descriptions are fetched, Breezy
+(the header website button) and iCIMS (`hiringOrganization.sameAs`). JOIN,
+JazzHR, Eightfold and Ashby set it on every job of a board; Breezy and iCIMS
+on each job whose page was read.
+
+Only an http(s) link to a named public host is kept: a link to an ATS, a job
+board, a social profile, a link shortener, an IP address or an internal name
+is dropped. A link without a scheme gets `https://` and the fragment goes;
+the path is kept, so the value can be a careers page of the employer's site
+(`https://mubi.com/jobs`).
 
 ### `commitment` &nbsp;`str | None`
 

@@ -443,6 +443,32 @@ def test_microsoft_via_custom_domain_keeps_eightfold_ats_type(httpx_mock) -> Non
     assert str(jobs[0].url).startswith("https://jobs.careers.microsoft.com")
 
 
+# --- the employer's website ---------------------------------------------------
+
+
+def test_jobs_carry_the_domain_the_board_answered_for(httpx_mock) -> None:
+    """A board asked with a domain other than its own lists no job, so a
+    listing confirms the domain the scraper sent."""
+    httpx_mock.add_response(
+        url=_mock_url(0, base="https://apply.careers.microsoft.com/api/pcsx/search", domain="microsoft.com"),
+        json=_page([_position(job_id="MS-1"), _position(job_id="MS-2")], count=2),
+    )
+
+    jobs = EightfoldScraper(
+        "microsoft", base_url="https://apply.careers.microsoft.com", domain="microsoft.com"
+    ).fetch()
+
+    assert [str(j.company_website) for j in jobs] == ["https://microsoft.com/"] * 2
+
+
+def test_the_default_domain_is_kept_once_the_board_lists_jobs(httpx_mock) -> None:
+    httpx_mock.add_response(url=_mock_url(0), json=_page([_position(job_id="A")], count=1))
+
+    (job,) = EightfoldScraper("dolby").fetch()
+
+    assert str(job.company_website) == "https://dolby.com/"
+
+
 # --- _parse_job: URL resolution ----------------------------------------------
 
 

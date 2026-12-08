@@ -34,7 +34,9 @@ Detail enrichment: each job's iframe URL (``/jobs/{id}/{slug}/job?in_iframe=1``)
 ships a schema.org ``JobPosting`` JSON-LD with the full description,
 ``employmentType``, ``datePosted``, ``occupationalCategory``, and
 structured ``jobLocation``. We pull from JSON-LD when the listing
-truncates the summary or omits employment type / posted date.
+truncates the summary or omits employment type / posted date. Its
+``hiringOrganization.sameAs`` names the employer's site
+(``company_website``).
 """
 
 from __future__ import annotations
@@ -49,6 +51,7 @@ from typing import TYPE_CHECKING, ClassVar
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._company_website import company_website, organization_link
 from ats_scrapers.scrapers._slug import require_host_label, require_http_url
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -312,6 +315,7 @@ def _apply_jsonld_to_job(job: Job, html_text: str, *, replace_company: bool = Fa
     * ``datePosted`` — ISO 8601.
     * ``occupationalCategory`` — the iCIMS "Category" facet.
     * ``jobLocation`` — structured ``Place`` object with addressLocality.
+    * ``hiringOrganization.sameAs`` — the employer's site, per posting.
 
     ``replace_company``: ``job.company`` is the board's host label, so the
     posting's ``hiringOrganization`` name replaces it.
@@ -326,6 +330,10 @@ def _apply_jsonld_to_job(job: Job, html_text: str, *, replace_company: bool = Fa
         employer = _hiring_organization(posting.get("hiringOrganization"))
         if employer:
             job.company = employer
+
+    website = company_website(organization_link(posting.get("hiringOrganization"), "sameAs"))
+    if website is not None:
+        job.company_website = website
 
     desc_html = posting.get("description")
     if isinstance(desc_html, str):

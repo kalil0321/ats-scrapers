@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._company_website import with_company_website
 from ats_scrapers.scrapers._source_timestamp import source_timestamp
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -110,12 +111,16 @@ _SPACE_RE = re.compile(r"\s+")
 @ScraperRegistry.register(ATSType.JOIN_COM)
 class JoinComScraper(BaseScraper):
     ats = ATSType.JOIN_COM
+    # The website the company page names, read with the company id.
+    _website: str | None = None
 
     async def afetch(self) -> list[Job]:
         async with self.make_fetcher() as fetch:
+            self._website = None
             company_id, listed = await self._resolve_company(fetch)
             items = [] if listed == 0 else await self._list_items(fetch, company_id)
             all_jobs = [self._parse_job(item) for item in items]
+            with_company_website(all_jobs, self._website)
 
             if self.include_descriptions and all_jobs:
                 sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
@@ -199,9 +204,11 @@ class JoinComScraper(BaseScraper):
                     f"different tenant (domain={resolved_domain!r}, "
                     f"id={resolved_id}) — likely a placeholder/cached page"
                 )
+            self._website = _company_url(body, with_domain.start())
             return resolved_id, _listed_total(body)
         # Fallbacks for pages that don't include the domain field. These
-        # don't get a domain check, so they're a last resort.
+        # don't get a domain check, so they're a last resort, and give no
+        # website: a placeholder page names another tenant's.
         for pattern in (
             r'"company"\s*:\s*\{\s*"id"\s*:\s*"?(\d+)"?',
             r'"companyId"\s*:\s*"?(\d+)"?',
@@ -341,6 +348,17 @@ class JoinComScraper(BaseScraper):
             fetched_at=datetime.now(UTC),
             raw=raw or None,
         )
+
+
+def _company_url(body: str, start: int) -> str | None:
+    """The website of the company object at ``start`` (its ``"company"`` key)."""
+    brace = body.find("{", start)
+    try:
+        company, _ = json.JSONDecoder().raw_decode(body, brace)
+    except ValueError:
+        return None
+    url = company.get("url") if isinstance(company, dict) else None
+    return url if isinstance(url, str) else None
 
 
 def _apply_jsonld_to_job(job: Job, html_text: str) -> None:

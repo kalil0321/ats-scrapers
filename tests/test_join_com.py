@@ -275,6 +275,51 @@ def test_join_com_resolves_id_without_domain_field(httpx_mock) -> None:
     assert _graphql_inputs(httpx_mock)[0]["companyId"] == 42
 
 
+def _company_page_with_website(httpx_mock, url: object) -> None:
+    company = {"id": 42, "name": "Acme GmbH", "domain": "acme", "desc": "We {build} things.", "url": url}
+    httpx_mock.add_response(
+        url="https://join.com/companies/acme",
+        text=f"<html><script>{{\"company\":{json.dumps(company)}}}</script></html>",
+    )
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("http://acme.de", "http://acme.de/"),
+        # The fragment of a single-page site is not part of the address.
+        ("https://www.acme.de/#/", "https://www.acme.de/"),
+        ("acme.de", "https://acme.de/"),
+        ("https://join.com/companies/acme", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_join_com_jobs_carry_the_website_the_company_page_names(
+    httpx_mock, url, expected
+) -> None:
+    _company_page_with_website(httpx_mock, url)
+    httpx_mock.add_response(
+        method="POST", url=GRAPHQL, json=_listing([_item(100), _item(101)])
+    )
+
+    jobs = _scraper().fetch()
+
+    assert [None if j.company_website is None else str(j.company_website) for j in jobs] == [
+        expected,
+        expected,
+    ]
+
+
+def test_join_com_company_page_without_a_website_names_none(httpx_mock) -> None:
+    _company_page(httpx_mock)
+    httpx_mock.add_response(method="POST", url=GRAPHQL, json=_listing([_item(100)]))
+
+    (job,) = _scraper().fetch()
+
+    assert job.company_website is None
+
+
 def test_join_com_404(httpx_mock) -> None:
     httpx_mock.add_response(url="https://join.com/companies/missing", status_code=404)
     with pytest.raises(CompanyNotFoundError):

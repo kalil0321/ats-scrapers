@@ -18,10 +18,13 @@ the embed view, which carries the same listing in its ``window.__appData``
 object (``jobs.ashbyhq.com/whatnot`` listed 137 openings on 14 Nov 2026 while
 the API answered 404). A board that is gone answers 404 on both.
 
-It also checks, with one HEAD request, that the hosted pages are open. When
-they are not (Cursor, Supercell, PostHog: the jobs show on the employer's own
-site), the ``jobUrl`` the API returns leads to a "not found" page; the jobs
-then link to the embed view of each posting, which opens that posting.
+It also checks, with one request for the board page (5 to 6 kB compressed),
+that the hosted pages are open. When they are not (Cursor, Supercell,
+PostHog: the jobs show on the employer's own site), the ``jobUrl`` the API
+returns leads to a "not found" page; the jobs then link to the embed view of
+each posting, which opens that posting. The board page, or the embed view,
+names the employer's website (``organization.publicWebsite``), kept as
+``company_website``.
 """
 
 from __future__ import annotations
@@ -36,6 +39,7 @@ from urllib.parse import quote
 
 from ats_scrapers.exceptions import CompanyNotFoundError, DetailFetchError, ScraperError
 from ats_scrapers.models import ATSType, CompensationComponent, Job, normalize_compensation_period
+from ats_scrapers.scrapers._company_website import with_company_website
 from ats_scrapers.scrapers._details import response_error, transport_error, with_known
 from ats_scrapers.scrapers._job_places import (
     distinct_places,
@@ -117,13 +121,18 @@ class AshbyScraper(BaseScraper):
                 items = await self._hosted_board_items(fetch, board_url, data.get("jobBoard"))
             else:
                 items = payload.get("jobs", [])
-            if items and not await _hosted_pages_open(fetch, board_url):
-                if organization is None:
-                    organization = await _organization(fetch, board_url)
-                careers_page = (organization or {}).get("customJobsPageUrl")
-                for item in items:
-                    _link_to_embed_view(item, careers_page)
-        return [self._parse_job(item) for item in items]
+            if items:
+                hosted_open, hosted_organization = await _hosted_pages(fetch, board_url)
+                if not hosted_open:
+                    if organization is None:
+                        organization = await _organization(fetch, board_url)
+                    careers_page = (organization or {}).get("customJobsPageUrl")
+                    for item in items:
+                        _link_to_embed_view(item, careers_page)
+                organization = organization or hosted_organization
+        jobs = [self._parse_job(item) for item in items]
+        with_company_website(jobs, (organization or {}).get("publicWebsite"))
+        return jobs
 
     def get_description(self, job: Job) -> str | None:
         """Description of one job, read from its posting page when the job
@@ -432,19 +441,26 @@ def _with_embed_query(url: str) -> str:
     return url if "?" in url else url + EMBED_QUERY
 
 
-async def _hosted_pages_open(fetch: Fetcher, board_url: str) -> bool:
-    """Do the board's hosted pages answer? One HEAD request.
+async def _hosted_pages(fetch: Fetcher, board_url: str) -> tuple[bool, dict[str, Any] | None]:
+    """Do the board's hosted pages answer, and the organisation block of the
+    board page when it does. One request.
 
     Only a 404 says they are closed. Any other failure leaves the question
     open, and the links as the API gave them: a link check must not cost an
     employer its jobs.
     """
     try:
-        response = await fetch.request("HEAD", board_url, handled={404})
+        response = await fetch.request("GET", board_url, handled={404})
     except ScraperError as exc:
         logger.warning("Ashby hosted page %s could not be checked: %s", board_url, exc)
-        return True
-    return response.status_code != 404
+        return True, None
+    if response.status_code == 404:
+        return False, None
+    try:
+        organization = _app_data(response.text, board_url).get("organization")
+    except ScraperError:
+        return True, None
+    return True, organization if isinstance(organization, dict) else None
 
 
 async def _organization(fetch: Fetcher, board_url: str) -> dict[str, Any] | None:

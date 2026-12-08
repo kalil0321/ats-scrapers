@@ -330,7 +330,7 @@ class Job(BaseModel):
 
     4. **Classification** (``experience``, ``employment_type``,
        ``department``, ``team``, ``requisition_id``, ``apply_url``,
-       ``commitment``, ``workload_percentages``, ``job_category``,
+       ``company_website``, ``commitment``, ``workload_percentages``, ``job_category``,
        ``engagement_type``, ``education_requirements``, ``skill_requirements``). Optional — set when the source API exposes
        them, ``None`` otherwise.
 
@@ -627,6 +627,18 @@ class Job(BaseModel):
             "``url``. Some ATSes (Workable widget, Bundesagentur "
             "external boards, YC's workatastartup) redirect to a "
             "separate apply destination."
+        ),
+    )
+    company_website: HttpUrl | None = Field(
+        default=None,
+        description=(
+            "The employer's own website as its board links it: the logo "
+            "or website link of the board, or a website field in the "
+            "board's data (JOIN, JazzHR, Eightfold, Ashby, Breezy, iCIMS). "
+            "Breezy and iCIMS set it on each job whose page was read, the "
+            "others on every job of a board. Never an ATS, job board, "
+            "social profile or link shortener; may be a careers page of "
+            "the employer's site. ``None`` when the board shows none."
         ),
     )
     commitment: str | None = Field(

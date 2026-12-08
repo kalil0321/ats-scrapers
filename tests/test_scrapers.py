@@ -313,7 +313,7 @@ ASHBY_SAMPLE = {
 
 
 def test_ashby_parses_jobs_with_compensation(httpx_mock) -> None:
-    httpx_mock.add_response(method="HEAD", url="https://jobs.ashbyhq.com/ramp")
+    httpx_mock.add_response(method="GET", url="https://jobs.ashbyhq.com/ramp")
     httpx_mock.add_response(
         url="https://api.ashbyhq.com/posting-api/job-board/ramp?includeCompensation=true",
         json=ASHBY_SAMPLE,
@@ -383,7 +383,7 @@ def test_ashby_interval_mapping(httpx_mock, interval: str, expected: str) -> Non
             }
         ]
     }
-    httpx_mock.add_response(method="HEAD", url="https://jobs.ashbyhq.com/co")
+    httpx_mock.add_response(method="GET", url="https://jobs.ashbyhq.com/co")
     httpx_mock.add_response(
         url="https://api.ashbyhq.com/posting-api/job-board/co?includeCompensation=true",
         json=payload,
@@ -406,7 +406,7 @@ def test_ashby_handles_compensation_without_tiers(httpx_mock) -> None:
             }
         ]
     }
-    httpx_mock.add_response(method="HEAD", url="https://jobs.ashbyhq.com/co")
+    httpx_mock.add_response(method="GET", url="https://jobs.ashbyhq.com/co")
     httpx_mock.add_response(
         url="https://api.ashbyhq.com/posting-api/job-board/co?includeCompensation=true",
         json=payload,
