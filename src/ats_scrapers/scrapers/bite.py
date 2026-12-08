@@ -385,8 +385,7 @@ def _apply_posting(job: Job, posting: dict[str, Any]) -> None:
     kind = posting.get("employmentType")
     kinds = [kind] if isinstance(kind, str) else [k for k in kind or [] if isinstance(k, str)]
     types = {_EMPLOYMENT[k.upper()] for k in kinds if k.upper() in _EMPLOYMENT}
-    if len(types) == 1:
-        job.employment_type = types.pop()
+    job.employment_type = types.pop() if len(types) == 1 else None
     _apply_places(job, posting.get("jobLocation"))
     _apply_salary(job, posting.get("baseSalary"))
 
@@ -469,7 +468,8 @@ def _country_code(value: object) -> str | None:
     name = _country(value)
     text = " ".join(name.split()) if isinstance(name, str) else ""
     if len(text) == 2 and text.isascii() and text.isalpha():
-        return text.upper()
+        # "UK" is an alias, not an ISO code.
+        return country_from_name(text) or text.upper()
     return country_from_name(text)
 
 

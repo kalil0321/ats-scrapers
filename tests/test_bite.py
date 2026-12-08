@@ -523,16 +523,26 @@ def test_get_details_keeps_nothing_of_a_previous_place(httpx_mock) -> None:
     )
 
 
-@pytest.mark.parametrize("country", ["Germany", {"@type": "Country", "name": "Germany"}, "de"])
-def test_reads_a_country_by_its_code_or_name(httpx_mock, country) -> None:
+@pytest.mark.parametrize(
+    ("country", "code"),
+    [("Germany", "DE"), ({"@type": "Country", "name": "Germany"}, "DE"), ("de", "DE"), ("UK", "GB")],
+)
+def test_reads_a_country_by_its_code_or_name(httpx_mock, country, code) -> None:
     scraper, job = _listed_job(httpx_mock)
     place = {"@type": "Place", "address": {"addressLocality": "Ulm", "addressCountry": country}}
     httpx_mock.add_response(url=PAGE_A, text=_posting(jobLocation=place))
 
     detail = scraper.get_details(job)
 
-    assert detail.country_iso == "DE"
-    assert detail.locations == [JobLocation(label="Ulm, DE", city="Ulm", country_iso="DE")]
+    assert detail.country_iso == code
+    assert detail.locations == [JobLocation(label=f"Ulm, {code}", city="Ulm", country_iso=code)]
+
+
+def test_get_details_keeps_no_type_the_posting_no_longer_gives_alone(httpx_mock) -> None:
+    scraper, job = _listed_job(httpx_mock)
+    httpx_mock.add_response(url=PAGE_A, text=_posting(employmentType=["FULL_TIME", "PART_TIME"]))
+
+    assert scraper.get_details(job.model_copy(update={"employment_type": "FULL_TIME"})).employment_type is None
 
 
 def test_get_description_fills_the_job_in_place(httpx_mock) -> None:
