@@ -707,11 +707,11 @@ Validation:
    ``{name}.homerun.co`` redirects to the employer's own domain. An own host
    whose certificate does not cover its name is no longer served by Homerun.
 2. Read the feed. An unknown name redirects to ``404.homerun.co``. Require
-   that the feed's ``<id>`` is the row's ``url`` and that the feed lists at
-   least one job that is not an open application.
-3. The row name is the employer's name as its career site gives it (the
-   feed title). Some sites carry a page title there ("Vacatures - Werken bij
-   X"); write the employer's name, as the site states it, instead.
+   that the feed's ``<id>``, without its trailing slash, is the row's ``url``
+   and that the feed lists at least one job that is not an open application.
+3. Name the row from the feed title. When that title is a page title
+   ("Vacatures - Werken bij X", "X | Vacatures"), write the employer's name
+   as the career site states it.
 4. Two hosts can lead to one Homerun name: list the name once.
 
 ## Automation Hints

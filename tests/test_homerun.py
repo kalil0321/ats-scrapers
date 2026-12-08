@@ -178,6 +178,23 @@ def test_the_catalog_name_comes_before_the_feed_title(httpx_mock) -> None:
 
 
 @pytest.mark.parametrize(
+    ("title", "company"),
+    [
+        ("Volkshotel", "Volkshotel"),
+        ("Vacatures - Werken bij Volkshotel", "volkshotel"),
+        ("Volkshotel | Vacatures", "volkshotel"),
+        ("Work at Volkshotel.", "volkshotel"),
+    ],
+)
+def test_a_feed_title_that_is_a_page_title_does_not_name_the_company(httpx_mock, title, company) -> None:
+    httpx_mock.add_response(url=FEED, text=_feed(_entry(), title=title))
+
+    (job,) = HomerunScraper("volkshotel").fetch()
+
+    assert job.company == company
+
+
+@pytest.mark.parametrize(
     ("place", "location", "mode"),
     [("Other", None, None), ("Remote", "Remote", "remote"), ("Hybrid", "Hybrid", "hybrid")],
 )
@@ -319,6 +336,33 @@ def test_get_details_reports_a_closed_job(httpx_mock) -> None:
     with pytest.raises(PostingClosedError):
         scraper.get_details(job)
     assert len(httpx_mock.get_requests()) == 2
+
+
+@pytest.mark.parametrize("country", ["Netherlands", {"@type": "Country", "name": "Netherlands"}, "nl"])
+def test_get_details_reads_a_country_by_its_code_or_name(httpx_mock, country) -> None:
+    httpx_mock.add_response(url=FEED, text=_feed(_entry()))
+    address = {"@type": "PostalAddress", "addressLocality": "Amsterdam", "addressCountry": country}
+    httpx_mock.add_response(url=JOB_PAGE, text=_posting(jobLocation={"@type": "Place", "address": address}))
+    scraper = HomerunScraper("volkshotel")
+    (job,) = scraper.fetch()
+
+    detail = scraper.get_details(job)
+
+    assert detail.country_iso == "NL"
+    assert detail.locations == [JobLocation(label="Amsterdam", city="Amsterdam", country_iso="NL")]
+
+
+def test_get_details_reads_the_job_id_whatever_the_order_of_its_tag(httpx_mock) -> None:
+    httpx_mock.add_response(url=FEED, text=_feed(_entry()))
+    page = _bare_page().replace(
+        '<meta name="homerun:job_id" content="job_swrcC0uX0UwqS5a9k5OQ">',
+        '<meta content="job_swrcC0uX0UwqS5a9k5OQ" data-x="1" name="homerun:job_id">',
+    )
+    httpx_mock.add_response(url=JOB_PAGE, text=page)
+    scraper = HomerunScraper("volkshotel")
+    (job,) = scraper.fetch()
+
+    assert scraper.get_details(job).ats_id == job.ats_id
 
 
 def test_get_details_keeps_the_feed_fields_when_the_page_has_an_empty_posting(httpx_mock) -> None:

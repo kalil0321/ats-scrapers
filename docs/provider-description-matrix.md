@@ -35,7 +35,7 @@ page/rendered page rather than a structured job payload.
 | `herp` | Yes | Yes | HTML | HTML (JSON-LD) |
 | `hireology` | Yes | No | API/feed | API/feed |
 | `hiringthing` | Yes | Yes | HTML | HTML (JSON-LD) |
-| `homerun` | Yes | No | API/feed | API/feed |
+| `homerun` | Yes | When missing from the feed | API/feed | API/feed, else the job page (JSON-LD) |
 | `isolved_hire` | Yes | Yes | API/feed | API/feed |
 | `hrmos` | Yes | No | HTML | HTML |
 | `icims` | Yes | Yes | HTML | HTML |

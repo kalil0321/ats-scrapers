@@ -38,6 +38,7 @@ from ats_scrapers.models import ATSType, EmploymentType, Job
 from ats_scrapers.scrapers._company_website import company_website, organization_link
 from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
 from ats_scrapers.scrapers._job_places import (
+    country_from_name,
     distinct_places,
     job_location,
     label_country,
@@ -55,12 +56,18 @@ GONE_HOST = "404.homerun.co"
 _ATOM = "{http://www.w3.org/2005/Atom}"
 _JOB_ID = re.compile(r"job_[A-Za-z0-9]{1,64}")
 _PAGE_JOB_ID = re.compile(
-    r"""<meta\s+name=["']homerun:job_id["']\s+content=["'](job_[A-Za-z0-9]{1,64})["']""", re.IGNORECASE
+    r"""<meta\b(?=[^>]*\bname=["']homerun:job_id["'])(?=[^>]*\bcontent=["'](job_[A-Za-z0-9]{1,64})["'])[^>]*>""",
+    re.IGNORECASE,
 )
 # Labels of Homerun's own hosts, never a company.
 PLATFORM_LABELS = frozenset({
     "www", "app", "api", "feed", "cdn", "proxy", "404", "help", "status", "assets", "static",
 })
+# A feed title that is a page title ("Werken bij X", "Dopper | Vacatures")
+# rather than the employer's name.
+_PAGE_TITLE = re.compile(
+    r"\b(?:werken|work(?:ing)?|vacatures?|vacancies|jobs?|careers?|karriere)\b|\s[|\u2013-]\s", re.IGNORECASE
+)
 # Homerun's default choice when an employer names no location or department.
 _PLACEHOLDER = "other"
 _OPEN_APPLICATION = re.compile(
@@ -139,7 +146,8 @@ class HomerunScraper(BaseScraper):
             raise ScraperError(f"Homerun feed {self.feed_url} is not XML: {exc}") from exc
         if root.tag != f"{_ATOM}feed":
             raise ScraperError(f"Homerun feed {self.feed_url} is not an Atom feed")
-        company = self.company_name or _text(root.find(f"{_ATOM}title")) or self.company_slug
+        title = _text(root.find(f"{_ATOM}title"))
+        company = self.company_name or (title if title and not _PAGE_TITLE.search(title) else self.company_slug)
         jobs: dict[str, Job] = {}
         entries = root.findall(f"{_ATOM}entry")
         for entry in entries:
@@ -232,13 +240,22 @@ class HomerunScraper(BaseScraper):
                 department=_named(entry, "department"),
                 employment_type=_EMPLOYMENT.get((kind or "").casefold()),
                 commitment=kind,
-                # The date the job page gives as datePosted.
+                # The feed's ``updated`` date: the job page gives the same day as datePosted.
                 posted_at=_day(_text(entry.find(f"{_ATOM}updated"))),
                 description=description,
                 fetched_at=datetime.now(UTC),
             )
         except ValidationError:
             return None
+
+
+def _country_code(value: object) -> str | None:
+    """The ISO code of a country given by its code, its name or a schema.org Country."""
+    name = value.get("name") if isinstance(value, dict) else value
+    text = " ".join(name.split()) if isinstance(name, str) else ""
+    if len(text) == 2 and text.isascii() and text.isalpha():
+        return text.upper()
+    return country_from_name(text)
 
 
 def _page_job_id(page: str) -> str | None:
@@ -344,7 +361,7 @@ def _apply_posting(job: Job, posting: dict[str, Any]) -> None:
             job.location if len(addresses) == 1 else None,
             city=address.get("addressLocality"),
             region=address.get("addressRegion"),
-            country_code=address.get("addressCountry"),
+            country_code=_country_code(address.get("addressCountry")),
         )
         for address in addresses
     )
