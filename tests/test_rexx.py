@@ -464,6 +464,32 @@ def test_reads_a_country_given_by_its_name(httpx_mock) -> None:
     assert job.country_iso is None
 
 
+@pytest.mark.parametrize(("country", "code"), [("UK", "GB"), ("Atlantis", None)])
+def test_a_known_and_another_country_make_no_single_country(httpx_mock, country, code) -> None:
+    places = [
+        {"@type": "Place", "address": {"addressLocality": "Berlin", "addressCountry": "DE"}},
+        {"@type": "Place", "address": {"addressLocality": "London", "addressCountry": country}},
+    ]
+    httpx_mock.add_response(url=LIST, text=_list([_item("1", "A")]))
+    httpx_mock.add_response(url=f"{SITE}/A-de-j1.html", text=_posting(jobLocation=places))
+
+    [job] = RexxScraper(SITE).fetch()
+
+    assert [place.country_iso for place in job.locations or []] == ["DE", code]
+    assert job.country_iso is None
+
+
+def test_get_details_keeps_no_type_the_posting_no_longer_gives_alone(httpx_mock) -> None:
+    httpx_mock.add_response(url=LIST, text=_list([_item("1", "A")]))
+    httpx_mock.add_response(url=f"{SITE}/A-de-j1.html", text=_posting(employmentType=["FULL_TIME", "PART_TIME"]))
+    scraper = RexxScraper(SITE, include_descriptions=False)
+    [job] = scraper.fetch()
+
+    detail = scraper.get_details(job.model_copy(update={"employment_type": "FULL_TIME"}))
+
+    assert detail.employment_type is None
+
+
 def test_a_job_whose_page_answers_410_is_closed(httpx_mock) -> None:
     httpx_mock.add_response(url=LIST, text=_list([_item("1", "A"), _item("2", "B")]))
     httpx_mock.add_response(url=f"{SITE}/A-de-j1.html", text=_posting())
