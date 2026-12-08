@@ -14,7 +14,7 @@ def test_onapply_catalog_names_each_company_by_its_site() -> None:
 
     assert len(rows) >= 350
     assert len({row["slug"] for row in rows}) == len(rows)
-    assert all(row["name"].strip() == row["name"] != "" for row in rows)
+    assert all(row["name"].strip() == row["name"] != "" and "  " not in row["name"] for row in rows)
     names = [row["name"] for row in rows]
     assert names == sorted(names)
     for row in rows:
