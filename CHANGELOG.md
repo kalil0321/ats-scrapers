@@ -33,6 +33,7 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   shows (`reachmee`).
 - coveto career portals (`coveto`).
 - Homerun career sites, read from their public job feed (`homerun`).
+- Bizneo career sites, on `bizneo.cloud` and on employers' own domains (`bizneo`).
 - onlyfy career pages (`onlyfy`).
 - Pandapé career pages (`pandape`).
 - CareerPlug hiring sites (`careerplug`).

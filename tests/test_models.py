@@ -29,6 +29,7 @@ def test_ats_type_includes_every_supported_platform() -> None:
         "successfactors", "talentio", "ukg", "workable", "workable_marketplace", "workday",
         "wintalent", "zoho_recruit", "pandape", "onlyfy", "onapply", "reachmee", "coveto",
         "homerun",
+        "bizneo",
         # Big-tech custom careers systems
         "amazon", "apple", "bytedance", "google", "jd", "meta",
         "tesla", "tiktok", "uber", "usajobs",

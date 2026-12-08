@@ -270,6 +270,16 @@ RESOLVES = [
         "k33854",
     ),
     (
+        "https://sivsa.bizneo.cloud/jobs/envianos-tu-cv",
+        ATSType.BIZNEO,
+        "sivsa",
+    ),
+    (
+        "https://jobs.abeienergy.bizneo.cloud/jobs?page=2",
+        ATSType.BIZNEO,
+        "https://jobs.abeienergy.bizneo.cloud",
+    ),
+    (
         "https://bemobile.careerplug.com/jobs/3692843",
         ATSType.CAREERPLUG,
         "bemobile",

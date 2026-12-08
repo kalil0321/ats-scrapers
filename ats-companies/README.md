@@ -35,6 +35,7 @@ Acme Corp,acme,https://acme.greenhouse.io
 | bamboohr | `https://<slug>.bamboohr.com/careers` |
 | beisen | `https://<slug>.zhiye.com` |
 | beisen_legacy | `https://<slug>.zhiye.com/Social` |
+| bizneo | `<slug>/jobs`, where the slug is the site's address (`https://{host}`, on `bizneo.cloud` or the employer's domain) |
 | breezy | `https://<slug>.breezy.hr` |
 | careerplug | `https://<slug>.careerplug.com/jobs` |
 | cornerstone | `https://<slug>.csod.com` |
