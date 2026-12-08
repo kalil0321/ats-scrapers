@@ -460,6 +460,8 @@ def test_reads_a_country_given_by_its_name(httpx_mock) -> None:
     [job] = RexxScraper(SITE).fetch()
 
     assert [(place.city, place.country_iso) for place in job.locations or []] == [("Berlin", "DE"), ("Wien", "AT")]
+    # The list gave Germany; the page's places are in two countries.
+    assert job.country_iso is None
 
 
 def test_a_job_whose_page_answers_410_is_closed(httpx_mock) -> None:
