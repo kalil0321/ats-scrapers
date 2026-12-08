@@ -339,17 +339,24 @@ def test_a_paced_posting_page_waits_the_retry_after_of_a_5xx(httpx_mock, monkeyp
     httpx_mock.add_response(url=url, status_code=503, headers={"Retry-After": "120"})
     httpx_mock.add_response(url=url, text=_posting_html(7))
     pacer = _Pacer(httpx_mock)
-    slept: list[float] = []
+    # Each pacer start and each sleep, with the requests already sent.
+    events: list[tuple[str, int]] = []
+    paced = pacer.wait
+
+    async def wait(url: str, *, timeout: float | None = None) -> None:
+        events.append(("wait", len(httpx_mock.get_requests(url=url))))
+        await paced(url, timeout=timeout)
 
     async def sleep(seconds: float) -> None:
-        slept.append(seconds)
+        events.append((f"sleep {seconds:g}", len(httpx_mock.get_requests(url=url))))
 
+    pacer.wait = wait  # type: ignore[method-assign]
     monkeypatch.setattr(careerplug.asyncio, "sleep", sleep)
 
     (job,) = CareerPlugScraper("acme", include_descriptions=False, pacer=pacer).fetch()
 
     assert job.ats_id == "7"
-    assert slept == [120.0]
+    assert events == [("wait", 0), ("sleep 120", 1), ("wait", 1)]
     # The other pages of the pacer were not asked to wait.
     assert pacer.held == []
 
