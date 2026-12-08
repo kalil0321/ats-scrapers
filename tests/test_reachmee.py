@@ -182,6 +182,20 @@ def test_reads_every_column_by_its_field_id(httpx_mock) -> None:
     assert (job.employment_type, job.engagement_type) == ("FULL_TIME", "permanent")
 
 
+def test_a_county_without_a_place_is_the_location(httpx_mock) -> None:
+    page = _list_page(
+        [("col-1", "Tjänst"), ("col-7", "Land"), ("col-8", "Län")],
+        [[_job_link("1", "Sjuksköterska"), "Sverige", "Skåne län"], [_job_link("2", "Lärare"), "Sverige", ""]],
+    )
+    httpx_mock.add_response(url=LIST, text=page)
+
+    first, second = ReachMeeScraper(LIST, include_descriptions=False).fetch()
+
+    assert (first.location, first.country_iso) == ("Skåne län, SE", "SE")
+    assert first.locations == [JobLocation(label="Skåne län, SE", city=None, region="Skåne län", country_iso="SE")]
+    assert (second.location, second.region) == ("SE", None)
+
+
 @pytest.mark.parametrize(
     ("label", "employment", "engagement"),
     [

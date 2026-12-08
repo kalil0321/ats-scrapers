@@ -313,7 +313,8 @@ class ReachMeeScraper(BaseScraper):
 
         place, county, country = value(_PLACE), value(_COUNTY), value(_COUNTRY)
         code = _country(country)
-        located = job_location(place, city=place, region=county, country_code=code) if place else None
+        # A site may show the county or the country without the place.
+        located = job_location(place, city=place, region=county, country_code=code)
         kind = value(_EMPLOYMENT)
         employment, engagement = _kind(kind)
         unit, department = value(_UNIT), value(_DEPARTMENT)
@@ -323,7 +324,7 @@ class ReachMeeScraper(BaseScraper):
             company=company,
             ats_type=self.ats,
             ats_id=f"{self.board.instance}/{self.board.customer}/{job_id}",
-            location=place,
+            location=located.label if located else None,
             locations=[located] if located else None,
             country_iso=code,
             department=unit or department,
