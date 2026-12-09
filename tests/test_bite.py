@@ -523,6 +523,25 @@ def test_get_details_keeps_nothing_of_a_previous_place(httpx_mock) -> None:
     )
 
 
+def test_get_details_keeps_nothing_the_page_no_longer_gives(httpx_mock) -> None:
+    httpx_mock.add_response(url=SITEMAP, text=_sitemap(PAGE_A))
+    pay = {"@type": "MonetaryAmount", "currency": "EUR", "minValue": 3000, "maxValue": 4000, "unitText": "MONTH"}
+    httpx_mock.add_response(url=PAGE_A, text=_posting(baseSalary=pay))
+    scraper = BiteScraper(SITE)
+    (job,) = scraper.fetch()
+    assert (job.salary_min, job.raw, job.description is not None) == (3000, {"postal_code": "81539"}, True)
+    httpx_mock.add_response(
+        url=PAGE_A,
+        text=_posting(baseSalary=None, jobLocation=None, description="", datePosted=None, validThrough=None),
+    )
+
+    detail = scraper.get_details(job)
+
+    assert (detail.salary_min, detail.salary_max, detail.salary_currency, detail.salary_period) == (None,) * 4
+    assert (detail.location, detail.locations, detail.country_iso, detail.lat, detail.lon, detail.raw) == (None,) * 6
+    assert (detail.description, detail.posted_at, detail.application_deadline) == (None, None, None)
+
+
 @pytest.mark.parametrize(
     ("country", "code"),
     [("Germany", "DE"), ({"@type": "Country", "name": "Germany"}, "DE"), ("de", "DE"), ("UK", "GB")],

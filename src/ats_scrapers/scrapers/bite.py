@@ -415,9 +415,11 @@ def _apply_posting(job: Job, posting: dict[str, Any]) -> None:
     if not isinstance(title, str) or not _clean(title):
         raise ValueError("a posting without a title")
     job.title = _clean(title)
-    job.description = body_text(posting.get("description"))[:25_000] or job.description
-    job.posted_at = _moment(posting.get("datePosted")) or job.posted_at
-    job.application_deadline = _moment(posting.get("validThrough")) or job.application_deadline
+    # The page gives the whole posting: on a refresh, a field it no longer
+    # gives is cleared.
+    job.description = body_text(posting.get("description"))[:25_000] or None
+    job.posted_at = _moment(posting.get("datePosted"))
+    job.application_deadline = _moment(posting.get("validThrough"))
     organization = posting.get("hiringOrganization")
     name = organization.get("name") if isinstance(organization, dict) else None
     if isinstance(name, str) and _clean(name):
@@ -445,19 +447,21 @@ def _apply_places(job: Job, found: object) -> None:
         )
         for address in addresses
     )
-    if not located:
-        return
     # A refreshed posting may have moved: nothing of its previous place is kept.
-    job.locations = located
+    raw = {key: value for key, value in (job.raw or {}).items() if key != "postal_code"}
+    job.raw = raw or None
+    job.lat = job.lon = None
+    job.locations = located or None
+    if not located:
+        job.location = job.country_iso = None
+        return
     countries = {place.country_iso for place in located}
     job.country_iso = countries.pop() if len(countries) == 1 and None not in countries else None
     job.location = "; ".join(place.label for place in located)
-    raw = {key: value for key, value in (job.raw or {}).items() if key != "postal_code"}
     postal = [a["postalCode"].strip() for a in addresses if isinstance(a.get("postalCode"), str) and a["postalCode"].strip()]
     if len(addresses) == 1 and len(postal) == 1:
         raw["postal_code"] = postal[0]
-    job.raw = raw or None
-    job.lat = job.lon = None
+        job.raw = raw
     # Coordinates only for a posting with a single place.
     geo = places[0].get("geo") if len(places) == 1 else None
     if isinstance(geo, dict):
@@ -469,6 +473,7 @@ def _apply_places(job: Job, found: object) -> None:
 def _apply_salary(job: Job, salary: object) -> None:
     """Pay from ``baseSalary``: amounts on the salary itself or in its
     ``value``; BITE sends the fields with empty amounts when none is given."""
+    job.salary_min = job.salary_max = job.salary_currency = job.salary_period = None
     if not isinstance(salary, dict):
         return
     value = salary.get("value")
