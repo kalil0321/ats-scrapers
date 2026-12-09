@@ -599,9 +599,9 @@ class _InflatedCities(_Board):
         return httpx.Response(200, json=payload)
 
 
-def test_a_city_counted_above_its_search_is_not_read_again(httpx_mock, small_cap) -> None:
-    """Every job has a family group and a time type; the cities' counts run 3
-    above their searches."""
+def test_a_capped_city_keeps_the_wider_count(httpx_mock, small_cap) -> None:
+    """The cities' counts run 3 above their searches, which are capped: their
+    facets cannot show the gap is not missed jobs, so the city is read whole."""
     jobs = {
         f"R{i}": {
             "jobFamilyGroup": [f"g{i % 8}"],
@@ -617,7 +617,7 @@ def test_a_city_counted_above_its_search_is_not_read_again(httpx_mock, small_cap
 
     assert sorted(job.requisition_id for job in scraped) == sorted(jobs)
     assert {"locations": ["city0"]} in board.searches
-    assert not [
+    assert [
         offset for search, offset in board.pages
         if offset and json.loads(search) == {"locations": ["city0"]}
     ]

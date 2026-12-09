@@ -770,20 +770,19 @@ class WorkdayScraper(BaseScraper):
             if narrowed is None:
                 return
             absorb(narrowed.get("jobPostings") or [])
-            # The search's own counts size it. The count of a value in a wider
-            # search can run above them (Accenture's cities, by 2%), and the
-            # difference would pass for jobs no facet reaches. A covered facet
-            # does not count the jobs it misses.
+            # Below the cap, the search's own total sizes it: the count of a
+            # value in a wider search can run above it (Accenture's cities, by
+            # 2%), and the difference would pass for jobs no facet reaches. At
+            # the cap, facets miss the jobs that lack them, so the wider count
+            # stays the floor.
             found = int(narrowed.get("total", 0))
             narrowed_facets = narrowed.get("facets") or []
             own = found
             if found >= QUERY_TOTAL_CAP:
-                own = _job_count(
-                    found, narrowed_facets, {*filters, *(param for param, _ in covered)},
+                own = max(
+                    _job_count(found, narrowed_facets, {*filters, *(param for param, _ in covered)}),
+                    count,
                 )
-                if own <= found:
-                    # No other facet counts past the cap: the wider search's count does.
-                    own = max(own, count)
             left = await self._exhaust_remainder(
                 client, api, sem,
                 applied_facets=filters, covered=covered,
