@@ -118,7 +118,9 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   below the cap is sized by its own search, not by its count in the wider
   one. Accenture's board counts each city about 2% above what a search for it
   returns, and the difference was read as missed jobs: cities and skills were
-  paged whole, and the board took 8,923 requests instead of 5,733.
+  paged whole, and the board took 8,923 requests instead of 5,733. The board
+  now gives 8 fewer of its 36,448 jobs: only those extra reads reached them,
+  through splits the scraper already reports as uncountable.
 
 ## [0.4.0] — 2026-11-19
 
