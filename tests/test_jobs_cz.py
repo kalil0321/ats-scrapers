@@ -326,6 +326,20 @@ def test_a_listing_sent_to_the_redesign_fails_the_read(httpx_mock) -> None:
         JobsCzScraper("any", location_seeds=("praha", "brno")).fetch()
 
 
+def test_a_listing_sent_to_the_redesign_fails_the_read_even_when_missing(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url=re.compile(r"^https://www\.jobs\.cz/prace/praha/$"),
+        status_code=302,
+        headers={"Location": "https://beta.jobs.cz/prace/praha/"},
+    )
+    httpx_mock.add_response(
+        url=re.compile(r"^https://beta\.jobs\.cz/prace/praha/$"), status_code=404,
+    )
+
+    with pytest.raises(ScraperError, match="beta_bucket cookie is out of date"):
+        JobsCzScraper("any", location_seeds=("praha",)).fetch()
+
+
 def test_stops_when_page_is_all_duplicates(httpx_mock) -> None:
     """The pager silently clamps deep page numbers to the last available
     page. When the same ids reappear, we treat it as the end of the

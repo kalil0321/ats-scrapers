@@ -287,15 +287,15 @@ class JobsCzScraper(BaseScraper):
             response = await fetcher.request(
                 "GET", url, params=params, handled={404}
             )
-        if response.status_code == 404:
-            # A seed that no longer exists — treat as empty.
-            return ""
         host = (urlparse(response.url).hostname or "").lower() if response.url else ""
         if host and host not in _LISTING_HOSTS:
             # A cut seed would pass for a complete one.
             raise ListingMovedError(
                 f"jobs.cz sent the listing {url} to {response.url}: the beta_bucket cookie is out of date"
             )
+        if response.status_code == 404:
+            # A seed that no longer exists — treat as empty.
+            return ""
         return response.text
 
 
