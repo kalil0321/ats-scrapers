@@ -302,7 +302,42 @@ def test_asks_for_the_classic_listing(httpx_mock) -> None:
     listing = [r for r in httpx_mock.get_requests() if r.url.path.startswith("/prace/")]
     assert len(listing) == 2
     for request in listing:
-        assert "beta_bucket=5%3AB" in request.headers["Cookie"]
+        assert "beta_bucket=6%3AB" in request.headers["Cookie"]
+
+
+def test_a_listing_sent_to_the_redesign_fails_the_read(httpx_mock) -> None:
+    """A cookie of an old round of the beta test is ignored: a page sent to the
+    redesign has no cards, and reading it as the seed's end would cut the board."""
+    httpx_mock.add_response(
+        url=re.compile(r"^https://www\.jobs\.cz/prace/praha/$"),
+        text=_page([_card(job_id="p1", title="Job")]),
+    )
+    httpx_mock.add_response(
+        url=re.compile(r"^https://www\.jobs\.cz/prace/praha/\?page=2$"),
+        status_code=302,
+        headers={"Location": "https://beta.jobs.cz/prace/praha/?page=2"},
+    )
+    httpx_mock.add_response(
+        url=re.compile(r"^https://beta\.jobs\.cz/prace/praha/\?page=2$"),
+        text="<html><body><div id='app'></div></body></html>",
+    )
+
+    with pytest.raises(ScraperError, match="beta_bucket cookie is out of date"):
+        JobsCzScraper("any", location_seeds=("praha", "brno")).fetch()
+
+
+def test_a_listing_sent_to_the_redesign_fails_the_read_even_when_missing(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url=re.compile(r"^https://www\.jobs\.cz/prace/praha/$"),
+        status_code=302,
+        headers={"Location": "https://beta.jobs.cz/prace/praha/"},
+    )
+    httpx_mock.add_response(
+        url=re.compile(r"^https://beta\.jobs\.cz/prace/praha/$"), status_code=404,
+    )
+
+    with pytest.raises(ScraperError, match="beta_bucket cookie is out of date"):
+        JobsCzScraper("any", location_seeds=("praha",)).fetch()
 
 
 def test_stops_when_page_is_all_duplicates(httpx_mock) -> None:
@@ -513,7 +548,7 @@ def test_reads_text_and_dates_from_the_posting_page(httpx_mock) -> None:
     assert job.application_deadline == datetime(2027, 1, 25, 22, 59, 59, 999000, tzinfo=UTC)
     # The redesign's page carries the JSON-LD.
     detail, = (r for r in httpx_mock.get_requests() if r.url.path.startswith("/rpd/"))
-    assert "beta_bucket=5%3AA" in detail.headers["Cookie"]
+    assert "beta_bucket=6%3AA" in detail.headers["Cookie"]
 
 
 def test_classic_posting_page_gives_the_text(httpx_mock) -> None:
