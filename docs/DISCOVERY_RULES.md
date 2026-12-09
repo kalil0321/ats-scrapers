@@ -785,6 +785,36 @@ Validation:
 6. Reject a tenant whose employer cannot be confirmed: its site title and the
    employer its job pages name disagree, and no public site ties them.
 
+### BITE
+
+Rows use the career site's own host (``https://bewerbung.example.de``) as
+both ``slug`` and ``url``. The host is an alias of BITE's servers
+(``cs-balancers-1.b-ite.com``); BITE's own hosts (``jobs.b-ite.com``) list
+the postings of many employers and are not rows.
+
+Validation:
+
+1. Read ``https://{host}/sitemap.xml.gz``. Require HTTP 200 and at least one
+   ``/jobposting/{hash}`` page on that host. A site whose sitemap is empty,
+   or that redirects to another host, is not a row.
+2. Read the posting pages and take the name from their schema.org
+   ``hiringOrganization.name``, never from the host. A site whose pages
+   carry no schema.org ``JobPosting`` is not a row.
+3. A site can publish for several employers of a group. Name it after one
+   employer only when that employer has most postings (about 70% of those
+   read), or when a posting names the parent that stands for the whole site
+   (a holding, a Kreisverband, a Verbandsgemeinde). Otherwise leave it out.
+4. Two hosts whose postings are mostly of one organisation
+   (``hiringOrganization.identifier``) are one row: keep the host with the
+   most postings. A group site that also lists some postings of a member
+   with a site of its own keeps its row when the two list different postings.
+5. Leave out a site whose postings are all open applications
+   ("Initiativbewerbung"), and staffing and recruiting firms, volunteer
+   placement services and test boards, after reading the organisation's own
+   description on a posting.
+6. Send one request at a time, about a second apart, sitemaps and posting
+   pages alike: all hosts share BITE's servers.
+
 ## Automation Hints
 
 An automated discovery agent should keep separate stages:
