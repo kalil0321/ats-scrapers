@@ -205,7 +205,7 @@ class BiteScraper(BaseScraper):
             raise response_error("BITE", url, response, reason="a page without the posting")
         detail = job.model_copy(deep=True)
         try:
-            _apply_posting(detail, posting)
+            _apply_posting(detail, posting, self.company_name or self.host)
         except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
             raise response_error("BITE", url, response, reason="a malformed posting") from exc
         detail.fetched_at = datetime.now(UTC)
@@ -315,7 +315,7 @@ class BiteScraper(BaseScraper):
             fetched_at=datetime.now(UTC),
         )
         try:
-            _apply_posting(job, posting)
+            _apply_posting(job, posting, self.company_name or self.host)
         except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
             logger.warning("BITE posting %s cannot be read: %s", url, exc)
             self._unreadable += 1
@@ -410,7 +410,7 @@ def _is_ip(host: str) -> bool:
     return True
 
 
-def _apply_posting(job: Job, posting: dict[str, Any]) -> None:
+def _apply_posting(job: Job, posting: dict[str, Any], company: str) -> None:
     title = posting.get("title")
     if not isinstance(title, str) or not _clean(title):
         raise ValueError("a posting without a title")
@@ -422,8 +422,7 @@ def _apply_posting(job: Job, posting: dict[str, Any]) -> None:
     job.application_deadline = _moment(posting.get("validThrough"))
     organization = posting.get("hiringOrganization")
     name = organization.get("name") if isinstance(organization, dict) else None
-    if isinstance(name, str) and _clean(name):
-        job.company = _clean(name)
+    job.company = _clean(name) if isinstance(name, str) and _clean(name) else _clean(company)
     kind = posting.get("employmentType")
     kinds = [kind] if isinstance(kind, str) else [k for k in kind or [] if isinstance(k, str)]
     types = {_EMPLOYMENT[k.upper()] for k in kinds if k.upper() in _EMPLOYMENT}

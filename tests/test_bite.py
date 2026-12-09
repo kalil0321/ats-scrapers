@@ -532,7 +532,10 @@ def test_get_details_keeps_nothing_the_page_no_longer_gives(httpx_mock) -> None:
     assert (job.salary_min, job.raw, job.description is not None) == (3000, {"postal_code": "81539"}, True)
     httpx_mock.add_response(
         url=PAGE_A,
-        text=_posting(baseSalary=None, jobLocation=None, description="", datePosted=None, validThrough=None),
+        text=_posting(
+            baseSalary=None, jobLocation=None, description="", datePosted=None, validThrough=None,
+            hiringOrganization=None,
+        ),
     )
 
     detail = scraper.get_details(job)
@@ -540,6 +543,9 @@ def test_get_details_keeps_nothing_the_page_no_longer_gives(httpx_mock) -> None:
     assert (detail.salary_min, detail.salary_max, detail.salary_currency, detail.salary_period) == (None,) * 4
     assert (detail.location, detail.locations, detail.country_iso, detail.lat, detail.lon, detail.raw) == (None,) * 6
     assert (detail.description, detail.posted_at, detail.application_deadline) == (None, None, None)
+    assert (job.company, detail.company) == (
+        "Berufsgenossenschaft Verkehrswirtschaft Post-Logistik Telekommunikation", "bewerbung.bg-verkehr.de",
+    )
 
 
 @pytest.mark.parametrize(
