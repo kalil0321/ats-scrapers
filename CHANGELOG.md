@@ -112,6 +112,15 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 - WinTalent: requests send a full browser `User-Agent`. The WAF in front of
   `wecruit.hotjob.cn`, which hosts most portals, answers 405 to a bare
   `Mozilla/5.0`.
+- Workday: a search answered with HTTP 500 is sent again, like a 502, 503 or
+  504, instead of ending the board.
+- Workday: when a capped search's split misses jobs, a value narrowed down
+  below the cap is sized by its own search, not by its count in the wider
+  one. Accenture's board counts each city about 2% above what a search for it
+  returns, and the difference was read as missed jobs: cities and skills were
+  paged whole, and the board took 8,923 requests instead of 5,733. The board
+  now gives 8 fewer of its 36,448 jobs: only those extra reads reached them,
+  through splits the scraper already reports as uncountable.
 
 ## [0.4.0] — 2026-11-19
 

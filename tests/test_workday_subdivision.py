@@ -581,3 +581,43 @@ def test_a_large_search_is_not_paged_for_one_missed_job(httpx_mock, small_cap) -
     WorkdayScraper(URL, include_descriptions=False).fetch()
 
     assert (json.dumps({"jobFamilyGroup": ["a"]}), 20) not in board.pages
+
+
+class _InflatedCities(_Board):
+    """The board's own search counts each city a few jobs above what a
+    search for that city returns, as Accenture's does."""
+
+    def reply(self, request: httpx.Request) -> httpx.Response:
+        response = super().reply(request)
+        if json.loads(request.content)["appliedFacets"]:
+            return response
+        payload = response.json()
+        for facet in payload["facets"]:
+            if facet["facetParameter"] == "locations":
+                for value in facet["values"]:
+                    value["count"] += 3
+        return httpx.Response(200, json=payload)
+
+
+def test_a_capped_city_keeps_the_wider_count(httpx_mock, small_cap) -> None:
+    """The cities' counts run 3 above their searches, which are capped: their
+    facets cannot show the gap is not missed jobs, so the city is read whole."""
+    jobs = {
+        f"R{i}": {
+            "jobFamilyGroup": [f"g{i % 8}"],
+            "timeType": ["ft"],
+            "locations": [f"city{i % 2}"],
+        }
+        for i in range(240)
+    }
+    board = _InflatedCities(jobs)
+    httpx_mock.add_callback(board.reply, url=API, is_reusable=True)
+
+    scraped = WorkdayScraper(URL, include_descriptions=False).fetch()
+
+    assert sorted(job.requisition_id for job in scraped) == sorted(jobs)
+    assert {"locations": ["city0"]} in board.searches
+    assert [
+        offset for search, offset in board.pages
+        if offset and json.loads(search) == {"locations": ["city0"]}
+    ]

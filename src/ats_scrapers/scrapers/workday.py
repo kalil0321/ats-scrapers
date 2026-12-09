@@ -125,7 +125,9 @@ RATE_LIMIT_BACKOFF = 5.0
 # A longer Retry-After ends the board: a sooner retry would be refused again.
 MAX_RETRY_DELAY = 30.0
 # Another 401 means a CSRF-protected tenant, which needs a handshake this scraper lacks.
-_RETRYABLE_STATUSES = frozenset({403, 429, 502, 503, 504})
+# Workday answers 500 now and then to a search that answers when sent again:
+# one such answer must not end a board read over an hour.
+_RETRYABLE_STATUSES = frozenset({403, 429, 500, 502, 503, 504})
 LISTING_HEADERS = {"Content-Type": "application/json", "Accept": "application/json"}
 # httpcloak replaces the User-Agent with its browser's own.
 DETAIL_HEADERS = {"Accept": "application/json", "User-Agent": "Mozilla/5.0"}
@@ -768,11 +770,24 @@ class WorkdayScraper(BaseScraper):
             if narrowed is None:
                 return
             absorb(narrowed.get("jobPostings") or [])
+            # Below the cap, the search's own total sizes it: the count of a
+            # value in a wider search can run above it (Accenture's cities, by
+            # 2%), and the difference would pass for jobs no facet reaches. At
+            # the cap, facets miss the jobs that lack them, so the wider count
+            # stays the floor.
+            found = int(narrowed.get("total", 0))
+            narrowed_facets = narrowed.get("facets") or []
+            own = found
+            if found >= QUERY_TOTAL_CAP:
+                own = max(
+                    _job_count(found, narrowed_facets, {*filters, *(param for param, _ in covered)}),
+                    count,
+                )
             left = await self._exhaust_remainder(
                 client, api, sem,
                 applied_facets=filters, covered=covered,
-                facets=narrowed.get("facets") or [], absorb=absorb,
-                depth=depth + 1, size=count,
+                facets=narrowed_facets, absorb=absorb,
+                depth=depth + 1, size=own,
             )
             if left != 0:
                 # Nothing tells the missed jobs apart: read what the search shows.
