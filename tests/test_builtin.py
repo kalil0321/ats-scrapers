@@ -738,7 +738,7 @@ def test_job_pages_take_turns_over_the_routes(monkeypatch) -> None:
     for job_id in range(6):
         scraper._job_page(f"https://builtin.com/job/a/{job_id}")
 
-    assert sorted(used) == [0, 0, 1, 1, 2, 2]
+    assert used == [0, 1, 2, 0, 1, 2]
 
 
 def test_a_refused_route_rests_and_another_one_reads_the_page(monkeypatch) -> None:
@@ -772,6 +772,26 @@ def test_a_refused_route_rests_and_another_one_reads_the_page(monkeypatch) -> No
     assert [index for index, _ in sent] == [first_route, other, other, other]
     assert all(at < 115.0 for _, at in sent)
     assert scraper.detail_failures == {"429": 1}
+
+
+def test_a_route_refusing_a_page_s_last_try_rests_and_a_gone_page_clears_its_refusals(monkeypatch) -> None:
+    import ats_scrapers.scrapers.builtin as bi
+    from ats_scrapers.exceptions import ScraperError
+
+    clock = _Clock(monkeypatch)
+    monkeypatch.setattr(bi, "MAX_RETRIES", 1)
+    monkeypatch.setattr(bi, "ROUTE_REST", 15.0)
+    scraper = BuiltInScraper("any", proxies=["http://route-1:8080"])
+    answers = iter([(429, ""), (404, "")])
+    monkeypatch.setattr(scraper, "_get_sync", lambda url, index: next(answers))
+
+    with pytest.raises(ScraperError):
+        scraper._job_page("https://builtin.com/job/a/1")
+    assert scraper._resting_until[0] == pytest.approx(clock.now + 15.0)
+    assert scraper._refusals_in_a_row == [1]
+
+    assert scraper._job_page("https://builtin.com/job/b/2") is None
+    assert scraper._refusals_in_a_row == [0]
 
 
 def test_while_every_route_rests_the_page_waits_for_the_first_to_wake(monkeypatch) -> None:
@@ -839,10 +859,10 @@ def test_job_pages_of_a_route_share_one_client(httpx_mock) -> None:
     scraper = BuiltInScraper("any")
 
     assert scraper.get_description(_job(11)) is not None
-    client = scraper._detail_client(0)
+    client = scraper._detail_client(0, cloak=False)
     assert scraper.get_description(_job(12)) is not None
 
-    assert scraper._detail_client(0) is client
+    assert scraper._detail_client(0, cloak=False) is client
     scraper.close()
     assert client.is_closed
 

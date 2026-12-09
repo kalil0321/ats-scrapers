@@ -437,18 +437,16 @@ class BuiltInScraper(BaseScraper):
         for attempt in range(1, MAX_RETRIES + 1):
             index = self._start(url)
             status, text = self._get_sync(url, index)
-            if status == 200:
+            if status in (200, 404, 410):
                 with self._detail_lock:
                     self._refusals_in_a_row[index] = 0
-                return text
-            if status in (404, 410):
-                return None
+                return text if status == 200 else None
             with self._detail_lock:
                 self.detail_failures[str(status) if status else "network"] += 1
-            if (status not in (0, 403, 429) and status < 500) or attempt == MAX_RETRIES:
-                break
             if status in (0, 403, 429):
                 self._rest(index)
+            if (status not in (0, 403, 429) and status < 500) or attempt == MAX_RETRIES:
+                break
             delay = min(RETRY_BASE_DELAY * 2 ** (attempt - 1), MAX_RETRY_DELAY)
             if delay > 0:
                 time.sleep(delay)
@@ -490,8 +488,9 @@ class BuiltInScraper(BaseScraper):
                 with self._detail_lock:
                     self._waiting[index] -= 1
             # A route that began to rest while this waited hands the page on.
-            if self._resting_until[index] <= time.monotonic():
-                return index
+            with self._detail_lock:
+                if self._resting_until[index] <= time.monotonic():
+                    return index
 
     def _rest(self, index: int) -> None:
         """Rest a route that refused a job page or did not answer."""
@@ -508,7 +507,7 @@ class BuiltInScraper(BaseScraper):
             return self._get_through_transport(url)
         if not self._use_httpcloak:
             try:
-                response = self._detail_client(index).get(url)
+                response = self._detail_client(index, cloak=False).get(url)
             except httpx.HTTPError:
                 return 0, ""
             if response.status_code != 403 or find_spec("httpcloak") is None:
@@ -516,7 +515,7 @@ class BuiltInScraper(BaseScraper):
             log.info("Built In: 403 on %s, switching to httpcloak fallback", url)
             self._use_httpcloak = True
         try:
-            response = self._detail_client(index).get(url)
+            response = self._detail_client(index, cloak=True).get(url)
         except Exception:  # httpcloak reports every network failure this way
             return 0, ""
         if response.status_code != 200:
@@ -526,21 +525,21 @@ class BuiltInScraper(BaseScraper):
             return 200, content.decode("utf-8", errors="replace")
         return 200, content
 
-    def _detail_client(self, index: int) -> Any:
+    def _detail_client(self, index: int, *, cloak: bool) -> Any:
         """The job pages' client for route ``index``, kept open so its pages
-        share a connection: an ``httpx.Client``, or an ``httpcloak.Session``
-        once the scraper has switched to httpcloak."""
+        share a connection: an ``httpcloak.Session`` with ``cloak``, else an
+        ``httpx.Client``."""
         with self._detail_lock:
-            key = (self._use_httpcloak, index)
+            key = (cloak, index)
             client = self._clients.get(key)
             if client is None:
-                client = self._new_client(self.routes[index])
+                client = self._new_client(self.routes[index], cloak=cloak)
                 self._finalizers.append(weakref.finalize(self, client.close))
                 self._clients[key] = client
             return client
 
-    def _new_client(self, route: str | None) -> Any:
-        if self._use_httpcloak:
+    def _new_client(self, route: str | None, *, cloak: bool) -> Any:
+        if cloak:
             import httpcloak
 
             timeout = max(1, math.ceil(self.timeout))
