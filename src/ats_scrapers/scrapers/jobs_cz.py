@@ -66,10 +66,22 @@ LISTING_TEMPLATE = "https://www.jobs.cz/prace/{seed}/"
 PER_PAGE = 30  # cards rendered per listing page (server-side constant)
 MAX_CONCURRENCY = 4
 DETAIL_CONCURRENCY = 4
+# The site's beta test puts each visitor in bucket A (the redesign on
+# beta.jobs.cz) or B (the classic pages). The cookie's first part is the
+# test's round: a cookie of another round is ignored and the visitor drawn again.
+_BUCKET_ROUND = "6"
+# Keeps the classic listing: the redesign renders no cards server-side.
+_CLASSIC_COOKIE = f"beta_bucket={_BUCKET_ROUND}%3AB"
 # Sends a posting page to the redesign, whose page holds the JobPosting JSON-LD.
-_REDESIGN_COOKIE = "beta_bucket=5%3AA"
+_REDESIGN_COOKIE = f"beta_bucket={_BUCKET_ROUND}%3AA"
 # The board's own hosts; any other ``*.jobs.cz`` host is an employer's career site.
 _BOARD_HOSTS = frozenset({"jobs.cz", "www.jobs.cz", "beta.jobs.cz"})
+# Hosts that serve the classic listing.
+_LISTING_HOSTS = frozenset({"jobs.cz", "www.jobs.cz"})
+
+
+class ListingMovedError(ScraperError):
+    """A listing page answered from the redesign, which lists no cards: the whole read fails."""
 # ``validThrough`` reads like "2027-01-25T23:59:59.999+01:00T23:59".
 _ISO_TIME = re.compile(r"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?")
 # The listing pager silently clamps deep page numbers to the last
@@ -144,11 +156,7 @@ class JobsCzScraper(BaseScraper):
         "User-Agent": "Mozilla/5.0",
         "Accept-Language": "cs-CZ,cs;q=0.9,en;q=0.5",
         "Accept": "text/html,application/xhtml+xml",
-        # About one new visitor in three is put in bucket A and redirected
-        # to beta.jobs.cz, which renders no cards server-side; the bucket
-        # cookie sticks, so the whole run would read as an empty board.
-        # Bucket B keeps the classic listing.
-        "Cookie": "beta_bucket=5%3AB",
+        "Cookie": _CLASSIC_COOKIE,
     }
 
     def __init__(
@@ -189,6 +197,8 @@ class JobsCzScraper(BaseScraper):
             for seed in seeds:
                 try:
                     slice_jobs = await self._run_seed(fetcher, sem, seed)
+                except ListingMovedError:
+                    raise
                 except ScraperError as exc:
                     # Per-seed failures should not blow up the whole run —
                     # the next seed still contributes its rows.
@@ -280,6 +290,12 @@ class JobsCzScraper(BaseScraper):
         if response.status_code == 404:
             # A seed that no longer exists — treat as empty.
             return ""
+        host = (urlparse(response.url).hostname or "").lower() if response.url else ""
+        if host and host not in _LISTING_HOSTS:
+            # A cut seed would pass for a complete one.
+            raise ListingMovedError(
+                f"jobs.cz sent the listing {url} to {response.url}: the beta_bucket cookie is out of date"
+            )
         return response.text
 
 
