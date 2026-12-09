@@ -98,6 +98,36 @@ def test_workday_rate_limit_without_retry_after_backs_off_with_jitter(
     assert 5.0 <= second <= 10.0
 
 
+class _ErrorOnce(_Answers):
+    """Answers 500 to the first search, then a page."""
+
+    async def post(self, *_args, **_kwargs):
+        self.calls += 1
+        if self.calls == 1:
+            return SimpleNamespace(status_code=500, headers={}, json=_no_json)
+        return SimpleNamespace(
+            status_code=200, headers={}, json=lambda: {"total": 0, "jobPostings": []},
+        )
+
+
+def test_workday_server_error_is_sent_again(delays: list[float]) -> None:
+    client = _ErrorOnce(500, {})
+
+    _search(WorkdayScraper(URL), client)
+
+    assert client.calls == 2
+    assert len(delays) == 1
+
+
+def test_workday_persistent_server_error_ends_the_board(delays: list[float]) -> None:
+    client = _Answers(500, {})
+
+    with pytest.raises(ScraperError, match=r"gave up after 3 retries at offset=0: HTTP 500$"):
+        _search(WorkdayScraper(URL), client)
+
+    assert client.calls == 3
+
+
 def test_workday_bot_challenge_is_not_retried(delays: list[float]) -> None:
     client = _Answers(429, {"cf-mitigated": "challenge", "Content-Type": "text/html"})
 
