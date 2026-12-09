@@ -24,6 +24,7 @@ def _fast_retries(monkeypatch: pytest.MonkeyPatch) -> None:
     import ats_scrapers.scrapers.builtin as bi
     monkeypatch.setattr(bi, "MAX_RETRIES", 1)
     monkeypatch.setattr(bi, "RETRY_BASE_DELAY", 0.0)
+    monkeypatch.setattr(bi, "ROUTE_REST", 0.0)
 
 
 def _listing_only(**kwargs: object) -> BuiltInScraper:
@@ -687,55 +688,200 @@ def test_time_budget_leaves_job_pages_unread(httpx_mock, caplog) -> None:
     assert "1 job pages unread" in caplog.text
 
 
-def test_route_pool_lends_each_route_once_per_interval(monkeypatch) -> None:
+class _Clock:
+    """``time.monotonic`` and ``time.sleep`` of the scraper and its pacers."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import ats_scrapers.fetch as fetch
+        import ats_scrapers.scrapers.builtin as bi
+
+        self.now = 100.0
+        self.slept: list[float] = []
+        for module in (bi, fetch):
+            monkeypatch.setattr(module.time, "monotonic", lambda: self.now)
+            monkeypatch.setattr(module.time, "sleep", self.sleep)
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+def test_a_route_starts_job_pages_at_its_rate_without_waiting_for_answers(monkeypatch) -> None:
     import ats_scrapers.scrapers.builtin as bi
 
-    clock = [100.0]
-    slept: list[float] = []
+    clock = _Clock(monkeypatch)
+    scraper = BuiltInScraper("any", proxies=["http://route-1:8080"])
+    starts: list[float] = []
 
-    def sleep(seconds: float) -> None:
-        slept.append(seconds)
-        clock[0] += seconds
+    def answer(url: str, index: int) -> tuple[int, str]:
+        starts.append(clock.now)
+        clock.now += 5.0  # a slow answer
+        return 200, "page"
 
-    monkeypatch.setattr(bi.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(bi.time, "sleep", sleep)
-    pool = bi._RoutePool(["a", "b"], 10.0)
+    monkeypatch.setattr(scraper, "_get_sync", answer)
 
-    with pool.take() as first, pool.take() as second:
-        pass
-    clock[0] += 4
-    with pool.take() as third:
-        pass
+    for job_id in (1, 2, 3):
+        assert scraper._job_page(f"https://builtin.com/job/a/{job_id}") == "page"
 
-    assert (first.route, second.route, third.route) == ("a", "b", "a")
-    assert slept == [6.0]
+    # Each start waits for the pace, never for the previous answer.
+    assert clock.slept == []
+    assert starts == [100.0, 105.0, 110.0]
+    assert 1 / bi.DETAIL_RATE < 5.0
 
 
-def test_route_pool_spaces_the_next_read_from_the_last_retry(monkeypatch) -> None:
+def test_job_pages_take_turns_over_the_routes(monkeypatch) -> None:
+    _Clock(monkeypatch)
+    scraper = BuiltInScraper("any", proxies=[None, "http://route-1:8080", "http://route-2:8080"])
+    used: list[int] = []
+    monkeypatch.setattr(scraper, "_get_sync", lambda url, index: (used.append(index), (200, "page"))[1])
+
+    for job_id in range(6):
+        scraper._job_page(f"https://builtin.com/job/a/{job_id}")
+
+    assert sorted(used) == [0, 0, 1, 1, 2, 2]
+
+
+def test_a_refused_route_rests_and_another_one_reads_the_page(monkeypatch) -> None:
     import ats_scrapers.scrapers.builtin as bi
 
-    clock = [100.0]
-    slept: list[float] = []
+    clock = _Clock(monkeypatch)
+    monkeypatch.setattr(bi, "MAX_RETRIES", 3)
+    monkeypatch.setattr(bi, "ROUTE_REST", 15.0)
+    monkeypatch.setattr(bi, "RETRY_BASE_DELAY", 5.0)
+    scraper = BuiltInScraper("any", proxies=["http://route-1:8080", "http://route-2:8080"])
+    sent: list[tuple[int, float]] = []
+    answers = iter([429, 200, 200, 200])
 
-    def sleep(seconds: float) -> None:
-        slept.append(seconds)
-        clock[0] += seconds
+    def answer(url: str, index: int) -> tuple[int, str]:
+        sent.append((index, clock.now))
+        status = next(answers)
+        return status, "page" if status == 200 else ""
 
-    monkeypatch.setattr(bi.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(bi.time, "sleep", sleep)
+    monkeypatch.setattr(scraper, "_get_sync", answer)
+
+    assert scraper._job_page("https://builtin.com/job/a/1") == "page"
+    assert scraper._job_page("https://builtin.com/job/b/2") == "page"
+    assert scraper._job_page("https://builtin.com/job/c/3") == "page"
+
+    first_route = sent[0][0]
+    other = 1 - first_route
+    # After its backoff, the refused page goes through the other route,
+    # which then carries every page until the first one has rested.
+    pace = pytest.approx(1 / bi.DETAIL_RATE)
+    assert clock.slept == [5.0, pace, pace]
+    assert [index for index, _ in sent] == [first_route, other, other, other]
+    assert all(at < 115.0 for _, at in sent)
+    assert scraper.detail_failures == {"429": 1}
+
+
+def test_while_every_route_rests_the_page_waits_for_the_first_to_wake(monkeypatch) -> None:
+    import ats_scrapers.scrapers.builtin as bi
+
+    clock = _Clock(monkeypatch)
+    monkeypatch.setattr(bi, "MAX_RETRIES", 3)
+    monkeypatch.setattr(bi, "ROUTE_REST", 15.0)
+    scraper = BuiltInScraper("any", proxies=["http://route-1:8080"])
+    answers = iter([(403, ""), (0, ""), (200, "page")])
+    monkeypatch.setattr(scraper, "_get_sync", lambda url, index: next(answers))
+
+    assert scraper._job_page("https://builtin.com/job/a/1") == "page"
+
+    # Its rest doubles while the route keeps refusing.
+    assert clock.slept == [15.0, 30.0]
+    assert scraper.detail_failures == {"403": 1, "network": 1}
+
+
+def test_a_server_error_waits_before_the_page_is_read_again(monkeypatch) -> None:
+    import ats_scrapers.scrapers.builtin as bi
+
+    clock = _Clock(monkeypatch)
     monkeypatch.setattr(bi, "MAX_RETRIES", 2)
     monkeypatch.setattr(bi, "RETRY_BASE_DELAY", 8.0)
-    answers = iter([(429, ""), (200, "page"), (200, "page")])
-    scraper = BuiltInScraper("any", proxies=["http://route-1:8080"])
-    monkeypatch.setattr(scraper, "_get_sync", lambda url, route: next(answers))
+    scraper = BuiltInScraper("any", proxies=["http://route-1:8080", "http://route-2:8080"])
+    answers = iter([(502, ""), (200, "page")])
+    monkeypatch.setattr(scraper, "_get_sync", lambda url, index: next(answers))
 
-    with scraper._detail_routes.take() as lease:
-        assert scraper._job_page("https://builtin.com/job/a/1", lease) == "page"
-    with scraper._detail_routes.take() as lease:
-        assert scraper._job_page("https://builtin.com/job/b/2", lease) == "page"
+    assert scraper._job_page("https://builtin.com/job/a/1") == "page"
+    assert clock.slept == [8.0]
 
-    # The retry started at 108; the next read waits one interval from there.
-    assert slept == [8.0, pytest.approx(1 / bi.DETAIL_RATE)]
+
+def test_job_pages_follow_the_callers_pacers(monkeypatch) -> None:
+    class Pacer:
+        def __init__(self) -> None:
+            self.started: list[str] = []
+
+        def expected_wait(self, url: str) -> float:
+            return float(len(self.started))
+
+        def wait_sync(self, url: str, *, timeout: float | None = None) -> None:
+            self.started.append(url)
+
+    pacers = [Pacer(), Pacer()]
+    scraper = BuiltInScraper("any", proxies=[None, "http://route-1:8080"], pacers=pacers)  # type: ignore[arg-type]
+    monkeypatch.setattr(scraper, "_get_sync", lambda url, index: (200, "page"))
+
+    for job_id in range(4):
+        scraper._job_page(f"https://builtin.com/job/a/{job_id}")
+
+    assert [len(pacer.started) for pacer in pacers] == [2, 2]
+
+
+def test_pacers_need_one_pacer_per_route() -> None:
+    with pytest.raises(ValueError, match="one pacer for each route"):
+        BuiltInScraper("any", proxies=[None, "http://route-1:8080"], pacers=[None])
+
+
+def test_job_pages_of_a_route_share_one_client(httpx_mock) -> None:
+    for job_id in (11, 12):
+        httpx_mock.add_response(
+            url=f"https://builtin.com/job/planner-scheduler/{job_id}", text=_job_page(_POSTING),
+        )
+    scraper = BuiltInScraper("any")
+
+    assert scraper.get_description(_job(11)) is not None
+    client = scraper._detail_client(0)
+    assert scraper.get_description(_job(12)) is not None
+
+    assert scraper._detail_client(0) is client
+    scraper.close()
+    assert client.is_closed
+
+
+def test_fetch_stream_hands_on_each_job_once_and_reads_no_job_page(httpx_mock) -> None:
+    import json as json_
+
+    state = {
+        "remotePreferenceFilterOptions": [{"alias": "remote"}],
+        "categoriesFilterOptions": [{"alias": "data"}],
+        "experiencesFilterOptions": [{"alias": "senior"}],
+        "companySizesFilterOptions": [{"alias": "1000"}],
+    }
+    first = _listing_html([_item(position=1, job_id=1, name="Analyst")]).replace(
+        "<body>", f"<body><script>Builtin.jobBoardInit({json_.dumps(state)});</script>",
+    )
+    httpx_mock.add_response(url="https://builtin.com/jobs?pageSize=25&page=1", text=first)
+    httpx_mock.add_response(url="https://builtin.com/jobs?pageSize=25&page=2", text=_empty_page())
+    httpx_mock.add_response(
+        url="https://builtin.com/jobs/remote/data/senior?allLocations=true&pageSize=25&page=1",
+        text=_listing_html([
+            _item(position=1, job_id=1, name="Analyst"),
+            _item(position=2, job_id=2, name="Scientist"),
+        ]),
+    )
+    httpx_mock.add_response(
+        url="https://builtin.com/jobs/remote/data/senior?allLocations=true&pageSize=25&page=2",
+        text=_empty_page(),
+    )
+
+    async def collect() -> list[Job]:
+        return [job async for job in BuiltInScraper("any").fetch_stream()]
+
+    import asyncio
+
+    jobs = asyncio.run(collect())
+
+    assert sorted(job.ats_id for job in jobs) == ["1", "2"]
+    assert all(job.description is None for job in jobs)
 
 
 def test_never_calls_firecrawl_even_when_env_key_exists(

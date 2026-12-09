@@ -8,7 +8,9 @@ without any JS rendering. The ``ItemList`` description is a summary Built
 In writes, not the posting: the posting is the ``JobPosting`` JSON-LD of
 the job's own page, read by :meth:`BuiltInScraper.get_description` (and
 for every job when ``include_descriptions`` is set), along with its
-posting date, structured places and pay.
+posting date, structured places and pay. :meth:`BuiltInScraper.fetch_stream`
+hands on each job as soon as a listing page names it, so a caller can read
+job pages while the listing goes on.
 
 The listing serves 10 jobs a page unless asked for up to 25, and stops at
 its 10,000th job, newest first, so the unfiltered ``/jobs`` walk only
@@ -33,9 +35,12 @@ import html
 import itertools
 import json
 import logging
-import queue
+import math
 import re
+import threading
 import time
+import weakref
+from collections import Counter
 from datetime import UTC, datetime
 from importlib.util import find_spec
 from typing import TYPE_CHECKING, ClassVar
@@ -43,7 +48,7 @@ from typing import TYPE_CHECKING, ClassVar
 import httpx
 
 from ats_scrapers.exceptions import ScraperError
-from ats_scrapers.fetch import borrowed_transport, proxy_url_from_env
+from ats_scrapers.fetch import HostPacer, borrowed_transport, proxy_url_from_env
 from ats_scrapers.models import ATSType, Job, normalize_compensation_period
 from ats_scrapers.scrapers._job_places import (
     country_from_name,
@@ -59,7 +64,7 @@ from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
+    from collections.abc import AsyncGenerator, Callable, Sequence
     from typing import Any
 
     from ats_scrapers.fetch import Fetcher
@@ -76,13 +81,18 @@ EVERY_COUNTRY = "allLocations=true"
 # One address reads about 0.7 pages a second under Cloudflare's limit: the
 # whole catalogue takes most of a day on a single route.
 DEFAULT_MAX_SECONDS = 6 * 3600
-# Job pages a route starts each second, one at a time.
+# Job pages a route starts each second when the caller gives no pacers. A
+# route carries several at once: a slow answer does not slow the next start.
 DETAIL_RATE = 0.7
+# A route refused (403, 429) or cut off rests this long before it carries
+# another job page, twice as long for each refusal in a row, at most
+# MAX_RETRY_DELAY.
+ROUTE_REST = 15.0
 # Reads of one page, each by whichever route is free, before its view stops.
 PAGE_ATTEMPTS = 3
 # Cloudflare answers a burst of 25 to 50 pages with a 429 challenge that
 # lifts after about 15 seconds. Both request paths wait it out (5, 10, 20,
-# 40, 60 s) instead of ending the walk early.
+# 40, 60 s) instead of giving up; a job page then goes through another route.
 MAX_RETRIES = 6
 RETRY_BASE_DELAY = 5.0
 MAX_RETRY_DELAY = 60.0
@@ -138,8 +148,11 @@ class BuiltInScraper(BaseScraper):
     - ``max_pages``: pagination cap of each view (default 400, the
       last page the listing serves at 25 jobs a page).
     - ``proxies``: routes the views and job pages are spread over, one
-      reader each; ``None`` is a direct connection, even with a proxy in
-      the environment. Defaults to ``[proxy]``.
+      listing reader each; ``None`` is a direct connection, even with a
+      proxy in the environment. Defaults to ``[proxy]``.
+    - ``pacers``: one per route, pacing the job pages it starts;
+      ``get_description`` takes the route that would start first. Defaults
+      to ``DETAIL_RATE`` pages a second on each route.
     - ``max_seconds``: time budget of the listing and job pages. Past it
       the views left unread are dropped, and the jobs left unread keep
       no description, with a warning. ``None`` reads everything.
@@ -164,9 +177,12 @@ class BuiltInScraper(BaseScraper):
         include_descriptions: bool = True,
         proxy: str | None = None,
         proxies: Sequence[str | None] | None = None,
+        pacers: Sequence[HostPacer | None] | None = None,
         max_pages: int = DEFAULT_MAX_PAGES,
         max_seconds: float | None = DEFAULT_MAX_SECONDS,
     ) -> None:
+        if pacers is not None and len(pacers) != len(proxies or [proxy]):
+            raise ValueError("pacers needs one pacer for each route in proxies")
         super().__init__(
             company_slug,
             timeout=timeout,
@@ -180,7 +196,22 @@ class BuiltInScraper(BaseScraper):
         self.routes: list[str | None] = (
             [route or "" for route in proxies] if proxies else [proxy]
         )
-        self._detail_routes = _RoutePool(self.routes, 1 / DETAIL_RATE)
+        self._pacers: list[HostPacer | None] = (
+            list(pacers) if pacers is not None
+            else [HostPacer(DETAIL_RATE, key=_one_group) for _ in self.routes]
+        )
+        self._detail_lock = threading.Lock()
+        self._resting_until = [0.0] * len(self.routes)
+        self._refusals_in_a_row = [0] * len(self.routes)
+        # Job pages chosen for each route and not yet started.
+        self._waiting = [0] * len(self.routes)
+        self._turns = itertools.count()
+        # Job page clients by (httpcloak, route index).
+        self._clients: dict[tuple[bool, int], Any] = {}
+        self._finalizers: list[weakref.finalize[[], BuiltInScraper]] = []
+        # Job page reads that did not answer, by status ("network" when no
+        # answer came), retried or not, since this scraper was made.
+        self.detail_failures: Counter[str] = Counter()
         # Flipped to True the first time the direct ``httpx`` path
         # returns 403; subsequent requests in this scraper instance
         # then go through ``httpcloak``. Reset by re-instantiating.
@@ -188,15 +219,46 @@ class BuiltInScraper(BaseScraper):
 
     async def afetch(self) -> list[Job]:
         jobs: dict[str, Job] = {}
-        deadline = (
-            None if self.max_seconds is None
-            else time.monotonic() + self.max_seconds
-        )
+        deadline = self._deadline()
 
         def absorb(items: list[Job]) -> None:
             for job in items:
                 jobs.setdefault(job.ats_id, job)
 
+        await self._list(absorb, deadline)
+        if self.include_descriptions:
+            await self._read_postings(list(jobs.values()), deadline)
+        return list(jobs.values())
+
+    async def fetch_stream(self) -> AsyncGenerator[Job, None]:
+        """Each job once, as soon as a listing page names it, with its card
+        but no posting: :meth:`get_description` reads that."""
+        found: asyncio.Queue[Job | None] = asyncio.Queue()
+        seen: set[str | None] = set()
+
+        def absorb(items: list[Job]) -> None:
+            for job in items:
+                if job.ats_id not in seen:
+                    seen.add(job.ats_id)
+                    found.put_nowait(job)
+
+        listing = asyncio.create_task(self._list(absorb, self._deadline()))
+        listing.add_done_callback(lambda _: found.put_nowait(None))
+        try:
+            while (job := await found.get()) is not None:
+                yield job
+            await listing
+        finally:
+            if not listing.done():
+                listing.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await listing
+
+    def _deadline(self) -> float | None:
+        return None if self.max_seconds is None else time.monotonic() + self.max_seconds
+
+    async def _list(self, absorb: Callable[[list[Job]], None], deadline: float | None) -> None:
+        """Every listing view, each page's jobs handed to ``absorb``."""
         async with contextlib.AsyncExitStack() as stack:
             fetchers = [
                 await stack.enter_async_context(self.make_fetcher(
@@ -229,9 +291,6 @@ class BuiltInScraper(BaseScraper):
                 }
                 seeds += [(view, 1) for view in sorted(views)]
             await self._walk(fetchers, seeds, views, sizes, absorb, deadline)
-        if self.include_descriptions:
-            await self._read_postings(list(jobs.values()), deadline)
-        return list(jobs.values())
 
     async def _walk(
         self,
@@ -354,8 +413,7 @@ class BuiltInScraper(BaseScraper):
         deadline, employment type, pay and structured places it gives."""
         if job.description:
             return job.description
-        with self._detail_routes.take() as lease:
-            page = self._job_page(str(job.url), lease)
+        page = self._job_page(str(job.url))
         if page is None:
             return None
         # The shared reader expects the type attribute unencoded.
@@ -365,40 +423,92 @@ class BuiltInScraper(BaseScraper):
         _apply_posting(job, posting)
         return job.description
 
-    def _job_page(self, url: str, lease: _Lease) -> str | None:
+    def close(self) -> None:
+        """Release the connections the job pages keep open."""
+        with self._detail_lock:
+            finalizers, self._finalizers = self._finalizers, []
+            self._clients.clear()
+        for finalizer in finalizers:
+            finalizer()
+
+    def _job_page(self, url: str) -> str | None:
         """The job's page, or ``None`` once Built In no longer serves it."""
         status = 0
         for attempt in range(1, MAX_RETRIES + 1):
-            lease.started = time.monotonic()
-            status, text = self._get_sync(url, lease.route)
+            index = self._start(url)
+            status, text = self._get_sync(url, index)
             if status == 200:
+                with self._detail_lock:
+                    self._refusals_in_a_row[index] = 0
                 return text
             if status in (404, 410):
                 return None
-            if status not in (0, 403, 429) and status < 500:
+            with self._detail_lock:
+                self.detail_failures[str(status) if status else "network"] += 1
+            if (status not in (0, 403, 429) and status < 500) or attempt == MAX_RETRIES:
                 break
-            if attempt < MAX_RETRIES:
-                time.sleep(min(RETRY_BASE_DELAY * 2 ** (attempt - 1), MAX_RETRY_DELAY))
+            if status in (0, 403, 429):
+                self._rest(index)
+            delay = min(RETRY_BASE_DELAY * 2 ** (attempt - 1), MAX_RETRY_DELAY)
+            if delay > 0:
+                time.sleep(delay)
         raise ScraperError(
             f"Built In answered {status or 'no response'} for {url} after "
             f"{MAX_RETRIES} attempts"
         )
 
-    def _get_sync(self, url: str, route: str | None) -> tuple[int, str]:
-        """Status and text of one GET; status 0 when no answer came."""
+    def _start(self, url: str) -> int:
+        """The route of ``url``'s next request, once its pacer starts it: of
+        the routes not resting, the one with the fewest job pages waiting to
+        start, then the one whose pacer would start first, ties taking turns.
+        While every route rests, waits for the first one to wake."""
+        while True:
+            with self._detail_lock:
+                now = time.monotonic()
+                first = next(self._turns) % len(self.routes)
+                awake = [
+                    index for index in (*range(first, len(self.routes)), *range(first))
+                    if self._resting_until[index] <= now
+                ]
+
+                def order(index: int) -> tuple[int, float]:
+                    pacer = self._pacers[index]
+                    return self._waiting[index], pacer.expected_wait(url) if pacer else 0.0
+
+                index = min(awake, key=order) if awake else -1
+                if awake:
+                    self._waiting[index] += 1
+                wake = min(self._resting_until) - now
+            if index < 0:
+                time.sleep(wake)
+                continue
+            pacer = self._pacers[index]
+            try:
+                if pacer is not None:
+                    pacer.wait_sync(url)
+            finally:
+                with self._detail_lock:
+                    self._waiting[index] -= 1
+            # A route that began to rest while this waited hands the page on.
+            if self._resting_until[index] <= time.monotonic():
+                return index
+
+    def _rest(self, index: int) -> None:
+        """Rest a route that refused a job page or did not answer."""
+        with self._detail_lock:
+            self._refusals_in_a_row[index] += 1
+            rest = min(ROUTE_REST * 2 ** (self._refusals_in_a_row[index] - 1), MAX_RETRY_DELAY)
+            until = time.monotonic() + rest
+            self._resting_until[index] = max(self._resting_until[index], until)
+
+    def _get_sync(self, url: str, index: int) -> tuple[int, str]:
+        """Status and text of one GET through route ``index``; status 0 when
+        no answer came."""
         if self.transport is not None:
             return self._get_through_transport(url)
         if not self._use_httpcloak:
-            proxy = route if route is not None else proxy_url_from_env()
             try:
-                with httpx.Client(
-                    timeout=self.timeout,
-                    proxy=proxy or None,
-                    trust_env=proxy != "",
-                    headers=self.default_headers,
-                    follow_redirects=True,
-                ) as client:
-                    response = client.get(url)
+                response = self._detail_client(index).get(url)
             except httpx.HTTPError:
                 return 0, ""
             if response.status_code != 403 or find_spec("httpcloak") is None:
@@ -406,10 +516,46 @@ class BuiltInScraper(BaseScraper):
             log.info("Built In: 403 on %s, switching to httpcloak fallback", url)
             self._use_httpcloak = True
         try:
-            result = self._httpcloak_get_sync(url, route)
+            response = self._detail_client(index).get(url)
         except Exception:  # httpcloak reports every network failure this way
             return 0, ""
-        return (200, result) if isinstance(result, str) else (result, "")
+        if response.status_code != 200:
+            return int(response.status_code), ""
+        content = response.content
+        if isinstance(content, bytes):
+            return 200, content.decode("utf-8", errors="replace")
+        return 200, content
+
+    def _detail_client(self, index: int) -> Any:
+        """The job pages' client for route ``index``, kept open so its pages
+        share a connection: an ``httpx.Client``, or an ``httpcloak.Session``
+        once the scraper has switched to httpcloak."""
+        with self._detail_lock:
+            key = (self._use_httpcloak, index)
+            client = self._clients.get(key)
+            if client is None:
+                client = self._new_client(self.routes[index])
+                self._finalizers.append(weakref.finalize(self, client.close))
+                self._clients[key] = client
+            return client
+
+    def _new_client(self, route: str | None) -> Any:
+        if self._use_httpcloak:
+            import httpcloak
+
+            timeout = max(1, math.ceil(self.timeout))
+            return (
+                httpcloak.Session(timeout=timeout, proxy=route) if route
+                else httpcloak.Session(timeout=timeout)
+            )
+        proxy = route if route is not None else proxy_url_from_env()
+        return httpx.Client(
+            timeout=self.timeout,
+            proxy=proxy or None,
+            trust_env=proxy != "",
+            headers=self.default_headers,
+            follow_redirects=True,
+        )
 
     def _get_through_transport(self, url: str) -> tuple[int, str]:
         """The caller's transport carries the job pages as it does the listing."""
@@ -554,38 +700,9 @@ class BuiltInScraper(BaseScraper):
         return content
 
 
-class _Lease:
-    """A route lent for one job page, and when its latest request started."""
-
-    __slots__ = ("route", "started")
-
-    def __init__(self, route: str | None) -> None:
-        self.route = route
-        self.started = time.monotonic()
-
-
-class _RoutePool:
-    """Lends each route to one request at a time, started at least
-    ``interval`` seconds after the route's previous one, retries included."""
-
-    def __init__(self, routes: Sequence[str | None], interval: float) -> None:
-        self._interval = interval
-        # (when the route may start again, tie-break, route)
-        self._free: queue.PriorityQueue[tuple[float, int, str | None]] = queue.PriorityQueue()
-        for index, route in enumerate(routes):
-            self._free.put((0.0, index, route))
-
-    @contextlib.contextmanager
-    def take(self) -> Iterator[_Lease]:
-        ready_at, index, route = self._free.get()
-        delay = ready_at - time.monotonic()
-        if delay > 0:
-            time.sleep(delay)
-        lease = _Lease(route)
-        try:
-            yield lease
-        finally:
-            self._free.put((lease.started + self._interval, index, route))
+def _one_group(_host: str) -> str:
+    """Paces every job page of a route together."""
+    return ""
 
 
 def _listing_url(path: str, page: int) -> str:
