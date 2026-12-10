@@ -7,11 +7,11 @@ Two listing endpoints work in practice:
     GET https://{slug}.jobs.personio.com/api/careers/jobs/list/
 
 The listing returns title/department/office/schedule plus an
-``employment_type`` label, but the ``description`` field is always
-empty on the public board. The site's XML feed (``/xml``) carries every
-position's description sections in one request; a job missing from it
-falls back to its HTML detail page (``<div class="page_jobDescription...">``),
-read with a small concurrent pool.
+``employment_type`` label, but no creation date, and the ``description``
+field is always empty on the public board. The site's XML feed (``/xml``)
+carries every position's creation date and description sections in one
+request; a job missing from it falls back to its HTML detail page
+(``<div class="page_jobDescription...">``), read with a small concurrent pool.
 
 The `slug` argument can be either the bare slug or the full base URL.
 """
@@ -24,7 +24,7 @@ import json
 import re
 import xml.etree.ElementTree as ElementTree
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 from urllib.parse import urlparse
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
@@ -144,10 +144,13 @@ class PersonioScraper(BaseScraper):
                     jobs = [self._parse_job(item, base) for item in items]
                     break
             if jobs:
+                feed = await self._read_feed(fetch, base)
+                for job in jobs:
+                    entry = feed.get(job.ats_id or "")
+                    if entry:
+                        job.posted_at = job.posted_at or entry.created
+                        job.description = job.description or entry.description
                 if self.include_descriptions:
-                    texts = await self._feed_descriptions(fetch, base)
-                    for job in jobs:
-                        job.description = job.description or texts.get(job.ats_id or "")
                     sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
                     await asyncio.gather(*(
                         self._enrich_description(fetch, sem, j) for j in jobs
@@ -173,9 +176,9 @@ class PersonioScraper(BaseScraper):
 
         return self._run_sync(run())
 
-    async def _feed_descriptions(self, fetch: Fetcher, base: str) -> dict[str, str]:
-        """Each position's description from the site's XML feed, by id.
-        Best-effort: a site without the feed reads detail pages."""
+    async def _read_feed(self, fetch: Fetcher, base: str) -> dict[str, _FeedEntry]:
+        """Best-effort: a site without the feed keeps listing rows without a
+        date and reads detail pages for descriptions."""
         try:
             response = await fetch.request(
                 "GET", f"{base}{FEED_PATH}", handled=_HANDLED_STATUSES,
@@ -184,7 +187,7 @@ class PersonioScraper(BaseScraper):
             return {}
         if response.status_code != 200:
             return {}
-        return _feed_descriptions(response.text)
+        return _parse_feed(response.text, descriptions=self.include_descriptions)
 
     async def _fetch_description(self, fetch: Fetcher, job: Job) -> str | None:
         """Pull the description body out of the detail page's
@@ -293,26 +296,35 @@ def _extract_description(html: str) -> str | None:
     return re.sub(r"\n{3,}", "\n\n", text).strip() or None
 
 
-def _feed_descriptions(feed: str) -> dict[str, str]:
-    """``{position id: text}`` from a Personio XML feed: each description
+class _FeedEntry(NamedTuple):
+    created: datetime | None
+    description: str | None
+
+
+def _parse_feed(feed: str, *, descriptions: bool = True) -> dict[str, _FeedEntry]:
+    """Each position of a Personio XML feed by id. The description is each
     section's name, then its text, as the detail page shows them."""
     try:
         # expat refuses entity expansion attacks since 2.4.1 (Python 3.11+).
         root = ElementTree.fromstring(feed)
     except ElementTree.ParseError:
         return {}
-    texts: dict[str, str] = {}
+    entries: dict[str, _FeedEntry] = {}
     for position in root.iter("position"):
         position_id = (position.findtext("id") or "").strip()
+        if not position_id:
+            continue
         parts = []
-        for section in position.iter("jobDescription"):
+        for section in position.iter("jobDescription") if descriptions else ():
             name = (section.findtext("name") or "").strip()
             body = _html_text(section.findtext("value") or "")
             if body:
                 parts.append(f"{name}\n{body}" if name else body)
-        if position_id and parts:
-            texts[position_id] = "\n\n".join(parts)[:25_000]
-    return texts
+        entries[position_id] = _FeedEntry(
+            created=_parse_iso((position.findtext("createdAt") or "").strip()),
+            description="\n\n".join(parts)[:25_000] if parts else None,
+        )
+    return entries
 
 
 def _html_text(fragment: str) -> str:
@@ -356,6 +368,7 @@ def _parse_iso(value: str | None) -> datetime | None:
     if not value:
         return None
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
+    return parsed.astimezone(UTC) if parsed.tzinfo else parsed
