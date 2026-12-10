@@ -298,13 +298,15 @@ def test_fetch_rejects_unparseable_job_row(httpx_mock) -> None:
 
 
 def test_fetch_rejects_short_page_before_reported_count(httpx_mock) -> None:
-    httpx_mock.add_response(
-        url=API_URL,
-        json={
-            "code": 0,
-            "data": {"job_post_list": [_FIXTURE], "count": 2},
-        },
-    )
+    # Read twice: a list that ends short is read again once.
+    for _ in range(2):
+        httpx_mock.add_response(
+            url=API_URL,
+            json={
+                "code": 0,
+                "data": {"job_post_list": [_FIXTURE], "count": 2},
+            },
+        )
 
     with pytest.raises(ScraperError, match="short page before count"):
         BytedanceScraper("any").fetch()

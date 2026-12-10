@@ -60,8 +60,9 @@ HEADERS = {
 }
 
 
-class _CatalogueChangedError(ScraperError):
-    """The upstream catalogue changed while offset pagination was in progress."""
+class _IncompleteCatalogueError(ScraperError):
+    """The catalogue was not read whole: it changed during offset pagination,
+    or a page came back cut or refused before the reported count."""
 
 
 @ScraperRegistry.register(ATSType.BYTEDANCE)
@@ -70,12 +71,14 @@ class BytedanceScraper(BaseScraper):
 
     ats = ATSType.BYTEDANCE
     default_headers: ClassVar[dict[str, str]] = HEADERS
+    api_url: ClassVar[str] = API_URL
+    label: ClassVar[str] = "ByteDance"
 
     async def afetch(self) -> list[Job]:
         for attempt in range(1, MAX_CATALOGUE_ATTEMPTS + 1):
             try:
                 return await self._fetch_catalogue()
-            except _CatalogueChangedError:
+            except _IncompleteCatalogueError:
                 if attempt == MAX_CATALOGUE_ATTEMPTS:
                     raise
         raise AssertionError("unreachable")
@@ -99,46 +102,48 @@ class BytedanceScraper(BaseScraper):
                 body = await self._post_page(fetch, payload)
                 code = body.get("code")
                 if code:
-                    raise ScraperError(
-                        f"ByteDance API error code {code}: {body.get('message')}"
+                    # Refused past the first page: the next attempt reads it again.
+                    error = _IncompleteCatalogueError if all_jobs else ScraperError
+                    raise error(
+                        f"{self.label} API error code {code}: {body.get('message')}"
                     )
                 payload_data = body.get("data")
                 if not isinstance(payload_data, dict):
-                    raise ScraperError("ByteDance response omitted data object")
+                    raise ScraperError(f"{self.label} response omitted data object")
                 if not isinstance(payload_data.get("job_post_list"), list):
                     raise ScraperError(
-                        "ByteDance response omitted job_post_list"
+                        f"{self.label} response omitted job_post_list"
                     )
                 total = payload_data.get("count")
                 if not isinstance(total, int) or total < 0:
-                    raise ScraperError("ByteDance response had invalid count")
+                    raise ScraperError(f"{self.label} response had invalid count")
                 if reported_total is None:
                     reported_total = total
                 elif total != reported_total:
-                    raise _CatalogueChangedError(
-                        "ByteDance response changed count during pagination "
+                    raise _IncompleteCatalogueError(
+                        f"{self.label} response changed count during pagination "
                         f"({reported_total} to {total})"
                     )
                 jobs = payload_data["job_post_list"]
                 if not all(isinstance(job, dict) for job in jobs):
                     raise ScraperError(
-                        "ByteDance job_post_list contained a non-object row"
+                        f"{self.label} job_post_list contained a non-object row"
                     )
                 if not jobs:
                     if not all_jobs:
                         raise ScraperError(
-                            "ByteDance full-catalogue scrape returned no jobs"
+                            f"{self.label} full-catalogue scrape returned no jobs"
                         )
                     if offset < total:
-                        raise ScraperError(
-                            "ByteDance returned an empty page before count "
+                        raise _IncompleteCatalogueError(
+                            f"{self.label} returned an empty page before count "
                             f"was reached ({offset}/{total})"
                         )
                     break
                 parsed = [self._parse_job(job) for job in jobs]
                 if any(job is None for job in parsed):
                     raise ScraperError(
-                        "ByteDance could not parse every returned job row"
+                        f"{self.label} could not parse every returned job row"
                     )
                 for job in parsed:
                     if (
@@ -153,13 +158,13 @@ class BytedanceScraper(BaseScraper):
                 if offset >= total:
                     break
                 if len(jobs) < PAGE_SIZE:
-                    raise ScraperError(
-                        "ByteDance returned a short page before count "
+                    raise _IncompleteCatalogueError(
+                        f"{self.label} returned a short page before count "
                         f"was reached ({offset}/{total})"
                     )
         if reported_total is None or len(seen_ids) != reported_total:
-            raise _CatalogueChangedError(
-                "ByteDance catalogue ended before the reported count "
+            raise _IncompleteCatalogueError(
+                f"{self.label} catalogue ended before the reported count "
                 f"({len(seen_ids)}/{reported_total} unique jobs)"
             )
         return all_jobs
@@ -172,10 +177,10 @@ class BytedanceScraper(BaseScraper):
         fetch: Fetcher,
         payload: dict[str, Any],
     ) -> dict[str, Any]:
-        body = await fetch.post_json(API_URL, json=payload)
+        body = await fetch.post_json(self.api_url, json=payload)
         if not isinstance(body, dict):
             raise ScraperError(
-                "ByteDance returned a non-object JSON response"
+                f"{self.label} returned a non-object JSON response"
             )
         return body
 
