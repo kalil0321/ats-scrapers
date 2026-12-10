@@ -5,6 +5,9 @@
 Requires `website-path: tiktok` and origin/referer headers; otherwise the
 endpoint refuses with 400.
 
+The same backend as ByteDance's, read by ``BytedanceScraper``'s loop: a
+list that ends short of its count is read again once, then fails the run.
+
 The API returns rich per-post data (description, requirement,
 recruit_type, job_category, job_subject, city_info, salary range).
 We concatenate ``description`` + ``requirement`` for the canonical
@@ -33,13 +36,13 @@ from ats_scrapers.scrapers._throne import (
 from ats_scrapers.scrapers._throne import (
     to_float as _to_float,
 )
-from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
+from ats_scrapers.scrapers.base import ScraperRegistry
+from ats_scrapers.scrapers.bytedance import BytedanceScraper
 
 if TYPE_CHECKING:
     from typing import Any, ClassVar
 
 API_URL = "https://api.lifeattiktok.com/api/v1/public/supplier/search/job/posts"
-PAGE_SIZE = 100
 
 HEADERS = {
     "accept": "*/*",
@@ -53,39 +56,13 @@ HEADERS = {
 
 
 @ScraperRegistry.register(ATSType.TIKTOK)
-class TikTokScraper(BaseScraper):
+class TikTokScraper(BytedanceScraper):
     """TikTok scraper — `company_slug` is informational; jobs are global."""
 
     ats = ATSType.TIKTOK
-
     default_headers: ClassVar[dict[str, str]] = HEADERS
-
-    async def afetch(self) -> list[Job]:
-        all_jobs: list[Job] = []
-        offset = 0
-        async with self.make_fetcher() as fetch:
-            while True:
-                payload = {
-                    "limit": PAGE_SIZE,
-                    "offset": offset,
-                    "keyword": "",
-                    "category_id_list": [],
-                    "subject_id_list": [],
-                    "location_code_list": [],
-                    "job_function_id_list": [],
-                }
-                payload_data = (
-                    await fetch.post_json(API_URL, json=payload)
-                ).get("data") or {}
-                jobs = payload_data.get("job_post_list") or []
-                if not jobs:
-                    break
-                all_jobs.extend(self._parse_job(j) for j in jobs)
-                total = payload_data.get("count", 0)
-                offset += len(jobs)
-                if offset >= total or len(jobs) < PAGE_SIZE:
-                    break
-        return all_jobs
+    api_url: ClassVar[str] = API_URL
+    label: ClassVar[str] = "TikTok"
 
     def _parse_job(self, item: dict[str, Any]) -> Job:
         ats_id = str(item.get("id") or "")
