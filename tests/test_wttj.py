@@ -167,7 +167,7 @@ def test_wttj_remote_value_mapping(httpx_mock) -> None:
         json={
             "hits": [
                 {**SAMPLE_HIT, "objectID": f"o{i}", "remote": v}
-                for i, v in enumerate(["fulltime", "partial", "punctual", "no", "unknown"])
+                for i, v in enumerate(["fulltime", "partial", "punctual", "no", "unknown", ""])
             ]
         },
     )
@@ -177,6 +177,7 @@ def test_wttj_remote_value_mapping(httpx_mock) -> None:
         (None, "hybrid"),
         (None, None),
         (False, "onsite"),
+        (None, None),
         (None, None),
     ]
 
