@@ -19,7 +19,15 @@ def _page(start: int, size: int, total: int) -> dict:
 
 
 def test_registered_with_its_own_endpoint_and_headers(httpx_mock) -> None:
-    httpx_mock.add_response(url=API_URL, match_headers={"website-path": "tiktok"}, json=_page(0, 2, 2))
+    httpx_mock.add_response(
+        url=API_URL,
+        match_headers={
+            "website-path": "tiktok",
+            "origin": "https://lifeattiktok.com",
+            "referer": "https://lifeattiktok.com/",
+        },
+        json=_page(0, 2, 2),
+    )
 
     jobs = TikTokScraper("tiktok").fetch()
 
@@ -49,6 +57,15 @@ def test_a_list_cut_after_a_page_is_read_again(httpx_mock, cut) -> None:
     assert len({j.ats_id for j in jobs}) == total
     offsets = [json.loads(r.content)["offset"] for r in httpx_mock.get_requests()]
     assert offsets == [0, PAGE_SIZE, 0, PAGE_SIZE, PAGE_SIZE * 2]
+
+
+def test_an_empty_first_page_with_a_count_is_read_again(httpx_mock) -> None:
+    httpx_mock.add_response(url=API_URL, json={"code": 0, "data": {"job_post_list": [], "count": 2}})
+    httpx_mock.add_response(url=API_URL, json=_page(0, 2, 2))
+
+    jobs = TikTokScraper("tiktok").fetch()
+
+    assert [j.ats_id for j in jobs] == ["0", "1"]
 
 
 def test_a_list_cut_twice_fails_the_run(httpx_mock) -> None:

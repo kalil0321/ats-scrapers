@@ -94,9 +94,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Fixed
 
-- TikTok: a list that ends before its count (an empty, short or refused page)
-  is read again once, then fails the run instead of returning part of the
-  list. ByteDance reads its list again on such a page too.
+- TikTok: a list that ends before its count (an empty or short page, or a
+  refused page after the first) is read again once, then fails the run instead
+  of returning part of the list. A refused first page fails at once. ByteDance
+  reads its list again on such a page too.
 - iCIMS: a board the catalog names only by its host label (`retail-shaneco`)
   takes the employer name from the posting page.
 - TalentBrew: job links are read on sites whose paths are not in English.

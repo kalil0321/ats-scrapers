@@ -130,14 +130,14 @@ class BytedanceScraper(BaseScraper):
                         f"{self.label} job_post_list contained a non-object row"
                     )
                 if not jobs:
-                    if not all_jobs:
-                        raise ScraperError(
-                            f"{self.label} full-catalogue scrape returned no jobs"
-                        )
                     if offset < total:
                         raise _IncompleteCatalogueError(
                             f"{self.label} returned an empty page before count "
                             f"was reached ({offset}/{total})"
+                        )
+                    if not all_jobs:
+                        raise ScraperError(
+                            f"{self.label} full-catalogue scrape returned no jobs"
                         )
                     break
                 parsed = [self._parse_job(job) for job in jobs]
