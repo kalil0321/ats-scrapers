@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -405,6 +406,7 @@ _PERSONIO_FEED = """<?xml version="1.0" encoding="UTF-8"?>
 <position>
   <id>1</id>
   <name>Designer</name>
+  <createdAt>2026-09-22T07:54:27+00:00</createdAt>
   <jobDescriptions>
     <jobDescription>
       <name>Your mission</name>
@@ -433,9 +435,23 @@ def test_personio_reads_descriptions_from_the_feed(httpx_mock) -> None:
     jobs = {job.ats_id: job for job in PersonioScraper("acme").fetch()}
 
     assert jobs["1"].description == "Your mission\nDesign things.\n\nYour profile\nTaste\nCraft"
+    assert jobs["1"].posted_at == datetime(2026, 9, 22, 7, 54, 27, tzinfo=UTC)
     # Missing from the feed: read from its page.
     assert jobs["2"].description == "Plan the roadmap."
+    assert jobs["2"].posted_at is None
     assert [r.url.path for r in httpx_mock.get_requests() if r.url.path.startswith("/job/")] == ["/job/2"]
+
+
+def test_personio_reads_dates_from_the_feed_without_descriptions(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url="https://acme.jobs.personio.com/search.json", json=[{"id": 1, "name": "Designer"}]
+    )
+    httpx_mock.add_response(url="https://acme.jobs.personio.com/xml", text=_PERSONIO_FEED)
+
+    [job] = PersonioScraper("acme", include_descriptions=False).fetch()
+
+    assert job.posted_at == datetime(2026, 9, 22, 7, 54, 27, tzinfo=UTC)
+    assert job.description is None
 
 
 @pytest.mark.parametrize(
