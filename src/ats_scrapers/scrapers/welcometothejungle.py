@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from typing import Any
 
     from ats_scrapers.fetch import Fetcher
+    from ats_scrapers.models import WorkplaceType
 
 logger = logging.getLogger(__name__)
 
@@ -229,6 +230,7 @@ class WTTJScraper(BaseScraper):
             if v:
                 raw[k] = v
 
+        is_remote, workplace = _remote(hit.get("remote"))
         return Job(
             url=url,
             title=hit.get("name") or "Untitled",
@@ -238,7 +240,8 @@ class WTTJScraper(BaseScraper):
             location=location,
             lat=lat,
             lon=lon,
-            is_remote=_remote_to_bool(hit.get("remote")),
+            is_remote=is_remote,
+            workplace_type=workplace,
             salary_currency=hit.get("salary_currency"),
             salary_period=SALARY_PERIOD_MAP.get(hit.get("salary_period") or "yearly", "YEAR"),
             salary_min=salary_min,
@@ -257,17 +260,23 @@ class WTTJScraper(BaseScraper):
         )
 
 
-def _remote_to_bool(value: object) -> bool | None:
+# WTTJ's ``remote`` label: "partial" is frequent remote days, "punctual" only
+# occasional ones, which says too little about attendance to name a workplace.
+_REMOTE_LABELS: dict[str, tuple[bool | None, WorkplaceType | None]] = {
+    "full": (True, "remote"),
+    "fulltime": (True, "remote"),
+    "full_remote": (True, "remote"),
+    "partial": (None, "hybrid"),
+    "no": (False, "onsite"),
+    "none": (False, "onsite"),
+}
+
+
+def _remote(value: object) -> tuple[bool | None, WorkplaceType | None]:
+    """``(is_remote, workplace_type)`` for a WTTJ ``remote`` label."""
     if not isinstance(value, str):
-        return None
-    v = value.strip().lower()
-    if v in ("full", "fulltime", "full_remote"):
-        return True
-    if v in ("partial", "punctual", "occasional", "punctually"):
-        return True
-    if v in ("no", "none", ""):
-        return False
-    return None
+        return None, None
+    return _REMOTE_LABELS.get(value.strip().lower(), (None, None))
 
 
 def _to_int(value: object) -> int | None:
