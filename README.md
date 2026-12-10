@@ -15,7 +15,7 @@
   <a href="https://data.stapply.ai">Browse the data</a> ·
   <a href="https://map.stapply.ai">Live map</a> ·
   <a href="https://github.com/kalil0321/ats-scrapers/blob/main/docs/JOB_SCHEMA.md">Job schema</a> ·
-  <a href="https://www.stapply.ai/api?utm_source=readme">Hosted API waitlist</a>
+  <a href="https://www.stapply.ai/api?utm_source=readme">Jobs API</a>
 </p>
 
 <p align="center">
@@ -214,19 +214,26 @@ from ats_scrapers.scrapers import ScraperRegistry
 scrapeable = [a for a in list_ats() if ScraperRegistry.has_scraper(a)]
 ```
 
-## Hosted API (coming soon)
+## Stapply Jobs API
 
-A paid API on top of the free dataset, for when downloading snapshots isn't
-enough:
+A paid API on top of the free dataset, for when downloading the full snapshot
+every day is more than you need:
 
-- **Search:** query live jobs with filters, without downloading anything.
-- **Job history:** when each posting was first seen, last seen and closed.
-- **Change feeds:** new and closed jobs since your last call.
-- **Faster refreshes** than the free snapshot.
+- **Changes:** the jobs opened, updated, closed or reopened since your last
+  call (`GET /v1/changes`), each with the job as it is now.
+- **Search:** jobs by keyword or with filters (country, company, source,
+  workplace, salary, technologies), without a download.
+- **Companies:** each employer's website, careers page and career sites, with
+  the ATS behind each, and its open jobs.
 
-The library, the snapshot and the company lists stay free.
-[Join the waitlist](https://www.stapply.ai/api?utm_source=readme) to hear when
-it opens. Plans, and what you'd want from the API, are discussed in
+A job's `id` is the `uuid` column of the free files. You pay per result:
+1 credit per job, company or change returned, $2 per 1,000 (packs from $20).
+The first 1,000 are free.
+
+[Docs](https://docs.stapply.ai) · [Get a key](https://dashboard.stapply.ai)
+
+The library, the snapshot and the company lists stay free. What you'd want
+from the API is discussed in
 [#314](https://github.com/kalil0321/ats-scrapers/issues/314).
 
 ## Contributing
