@@ -149,8 +149,7 @@ class PersonioScraper(BaseScraper):
                     entry = feed.get(job.ats_id or "")
                     if entry:
                         job.posted_at = job.posted_at or entry.created
-                        if self.include_descriptions:
-                            job.description = job.description or entry.description
+                        job.description = job.description or entry.description
                 if self.include_descriptions:
                     sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
                     await asyncio.gather(*(
@@ -188,7 +187,7 @@ class PersonioScraper(BaseScraper):
             return {}
         if response.status_code != 200:
             return {}
-        return _parse_feed(response.text)
+        return _parse_feed(response.text, descriptions=self.include_descriptions)
 
     async def _fetch_description(self, fetch: Fetcher, job: Job) -> str | None:
         """Pull the description body out of the detail page's
@@ -302,7 +301,7 @@ class _FeedEntry(NamedTuple):
     description: str | None
 
 
-def _parse_feed(feed: str) -> dict[str, _FeedEntry]:
+def _parse_feed(feed: str, *, descriptions: bool = True) -> dict[str, _FeedEntry]:
     """Each position of a Personio XML feed by id. The description is each
     section's name, then its text, as the detail page shows them."""
     try:
@@ -316,7 +315,7 @@ def _parse_feed(feed: str) -> dict[str, _FeedEntry]:
         if not position_id:
             continue
         parts = []
-        for section in position.iter("jobDescription"):
+        for section in position.iter("jobDescription") if descriptions else ():
             name = (section.findtext("name") or "").strip()
             body = _html_text(section.findtext("value") or "")
             if body:
@@ -369,6 +368,7 @@ def _parse_iso(value: str | None) -> datetime | None:
     if not value:
         return None
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
+    return parsed.astimezone(UTC) if parsed.tzinfo else parsed
