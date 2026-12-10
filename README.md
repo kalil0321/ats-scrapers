@@ -219,8 +219,9 @@ scrapeable = [a for a in list_ats() if ScraperRegistry.has_scraper(a)]
 A paid API on top of the free dataset, for when downloading the full snapshot
 every day is more than you need:
 
-- **Changes:** the jobs opened, updated, closed or reopened since your last
-  call (`GET /v1/changes`), each with the job as it is now.
+- **Changes:** the jobs opened, updated, closing (no longer listed, being
+  checked), closed or reopened since your last call (`GET /v1/changes`), each
+  with the job as it is now, or `null` once Stapply no longer keeps it.
 - **Search:** jobs by keyword or with filters (country, company, source,
   workplace, salary, technologies), without a download.
 - **Companies:** each employer's website, careers page and career sites, with
