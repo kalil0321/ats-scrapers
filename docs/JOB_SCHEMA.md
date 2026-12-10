@@ -16,14 +16,15 @@ the Pydantic descriptions are the source of truth; please update both.
 | Group | Fields |
 |---|---|
 | **Identity** | `global_id`, `uuid`, `url`, `title`, `company`, `ats_type`, `ats_id` |
-| **Location** | `location`, `country_iso`, `region`, `lat`, `lon`, `is_remote`, `locations`, `workplace_type` |
+| **Location** | `location`, `country_iso`, `region`, `lat`, `lon`, `is_remote`, `locations`, `workplace_type`, `nuts_code`¹ |
 | **Compensation** | `salary_currency`, `salary_period`, `salary_summary`, `salary_min`, `salary_max`, `compensation_components` |
 | **Classification** | `experience`, `employment_type`, `department`, `team`, `requisition_id`, `apply_url`, `company_website`, `commitment`, `workload_percentages`, `job_category`, `engagement_type`, `education_requirements`, `skill_requirements` |
-| **Content & timing** | `description`, `posted_at`, `source_created_at`, `source_updated_at`, `fetched_at`, `application_deadline`, `language` |
+| **Content & timing** | `description`, `posted_at`, `source_created_at`, `source_updated_at`, `fetched_at`, `application_deadline`, `language`, `is_stale`¹ |
 | **Provider overflow** | `raw` |
 
 The library model has 42 fields. Published files can carry a subset of these
-columns; `Client.load()` adds the missing ones as nulls.
+columns; `Client.load()` adds the missing ones as nulls. ¹ Published files
+only: the publisher adds `is_stale` and `nuts_code`.
 
 > **Heuristic vs LLM split.** The publisher's hardcoded inference is
 > intentionally narrow: title-only `is_remote` (returns `True` or
@@ -130,6 +131,20 @@ multi-location posting keeps every place, joined with `; ` by most sources.
 A few use ` | ` (Workday, Workable, Bundesagentur) or `, ` (Ninehire). A
 single place often holds commas itself (`Toronto, ON, Canada`), so do not
 split on commas.
+
+In the published files:
+
+- Parts that only say the place is unknown (`N/A`, `UN SPECIFIED`,
+  `(not specified)`) are dropped; a location left empty is null.
+- EURES gives only a NUTS region, never a city. Its jobs carry the region,
+  the region above it and the country (`Loire-Atlantique, Pays de la Loire,
+  France`), with the code in `nuts_code`.
+
+### `nuts_code` &nbsp;`str | None` &nbsp;*(published files only)*
+
+EURES only. The NUTS region codes the source gave, joined with `, `
+(`FRG01`, `DE134, DE133`), or the country code when it gave no region
+(`HR`). Eurostat writes Greece `EL` and the United Kingdom `UK`.
 
 ### `country_iso` &nbsp;`str | None`
 
@@ -332,6 +347,13 @@ source time zone is known. The SDK returns null for a missing or ambiguous sourc
 ### `fetched_at` &nbsp;`datetime | None`
 
 When ats-scrapers last saw this posting. UTC.
+
+### `is_stale` &nbsp;`bool | None` &nbsp;*(published files only)*
+
+`True` when `posted_at` is more than 365 days before the snapshot. Null
+when `posted_at` is null, since the posting's age is unknown. To drop old
+postings, keep rows where `is_stale` is not `True`
+(`is_stale IS NOT TRUE` in SQL).
 
 ### `application_deadline` &nbsp;`datetime | None`
 
