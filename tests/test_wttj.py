@@ -73,7 +73,8 @@ def test_wttj_per_org_parses_full_payload(httpx_mock) -> None:
     assert job.salary_currency == "EUR"
     assert job.salary_period == "YEAR"
     assert job.employment_type == "FULL_TIME"
-    assert job.is_remote is True  # `partial` counts as remote-friendly
+    assert job.is_remote is None
+    assert job.workplace_type == "hybrid"
     assert job.experience == 3
     assert job.department == "Software"
     assert job.description and "Build models" in job.description
@@ -166,13 +167,19 @@ def test_wttj_remote_value_mapping(httpx_mock) -> None:
         json={
             "hits": [
                 {**SAMPLE_HIT, "objectID": f"o{i}", "remote": v}
-                for i, v in enumerate(["full", "partial", "no", "none"])
+                for i, v in enumerate(["fulltime", "partial", "punctual", "no", "unknown", ""])
             ]
         },
     )
     jobs = WTTJScraper("openai").fetch()
-    flags = [j.is_remote for j in jobs]
-    assert flags == [True, True, False, False]
+    assert [(j.is_remote, j.workplace_type) for j in jobs] == [
+        (True, "remote"),
+        (None, "hybrid"),
+        (None, None),
+        (False, "onsite"),
+        (None, None),
+        (None, None),
+    ]
 
 
 def test_wttj_in_registry() -> None:
