@@ -17,6 +17,7 @@ catalogue) is byte-identical.
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -264,3 +265,41 @@ def test_eures_multiple_keywords_map_to_entries(httpx_mock) -> None:
             {"keyword": "Praktikum", "specificSearchCode": "EVERYWHERE"},
             {"keyword": "internship", "specificSearchCode": "EVERYWHERE"},
         ]
+
+
+# --- Bundesagentur: the postings published since a time ----------------------
+
+
+def test_ba_changed_since_sends_the_days_back_on_every_request(httpx_mock, monkeypatch) -> None:
+    import ats_scrapers.scrapers.bundesagentur as ba
+
+    monkeypatch.setattr(ba, "PAGE_SIZE", 1)
+    monkeypatch.setattr(ba, "_days_back", lambda since: 1)
+    seen_params: list[dict[str, list[str]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        params = parse_qs(urlparse(str(request.url)).query)
+        seen_params.append(params)
+        page = params["page"][0]
+        return httpx.Response(
+            200, json={"ergebnisliste": [_ba_job(page, f"Job {page}")], "maxErgebnisse": 2},
+        )
+
+    httpx_mock.add_callback(method="GET", url=_BA_API, callback=handler, is_reusable=True)
+    since = datetime(2026, 12, 10, 18, tzinfo=UTC)
+    jobs = BundesagenturScraper("any", changed_since=since).fetch()
+
+    assert len(jobs) == 2
+    assert [p.get("veroeffentlichtseit") for p in seen_params] == [["1"], ["1"]]
+
+
+@pytest.mark.parametrize(("since", "now", "days"), [
+    # 23:30 UTC on 10 December is already 11 December in Germany.
+    (datetime(2026, 12, 10, 23, 30, tzinfo=UTC), datetime(2026, 12, 11, 9, tzinfo=UTC), 0),
+    (datetime(2026, 12, 10, 18, tzinfo=UTC), datetime(2026, 12, 11, 9, tzinfo=UTC), 1),
+    (datetime(2026, 12, 11, 8, tzinfo=UTC), datetime(2026, 12, 11, 9, tzinfo=UTC), 0),
+])
+def test_ba_days_back_count_german_days(since, now, days) -> None:
+    import ats_scrapers.scrapers.bundesagentur as ba
+
+    assert ba._days_back(since, now) == days

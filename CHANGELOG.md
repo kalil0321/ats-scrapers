@@ -13,6 +13,9 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   holds more changes than it reads quickly. Five hours of changes took 261
   to 560 requests (9,405 to 21,114 vacancies, December 2026).
   `changes_complete` is False after a read that could not reach every change.
+- `BundesagenturScraper(changed_since=...)` lists only the postings published
+  since that time's day in Germany, through the API's `veroeffentlichtseit`
+  filter (0 for today). The day's postings took 17 requests (December 2026).
 - `BaseScraper.get_details(job)` returns an enriched copy of a job, read from
   the source's page or API for that one posting, to tell whether a posting
   that left its listing is closed. Native implementations send as few
