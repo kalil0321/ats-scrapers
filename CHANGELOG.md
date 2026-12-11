@@ -7,6 +7,12 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- `EuresScraper(changed_since=...)` lists only the vacancies modified at or
+  after that time: the portal sorts by modification time, so each slice is
+  read page after page until an older vacancy, and split by place when it
+  holds more changes than it reads quickly. Five hours of changes, 9,405
+  vacancies, took 261 requests (December 2026).
+  `changes_complete` is False after a read that could not reach every change.
 - `BaseScraper.get_details(job)` returns an enriched copy of a job, read from
   the source's page or API for that one posting, to tell whether a posting
   that left its listing is closed. Native implementations send as few
