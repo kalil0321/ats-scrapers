@@ -1007,22 +1007,47 @@ def test_changes_are_read_until_a_page_reaches_an_older_vacancy(httpx_mock, smal
     portal = _FakePortal(vacancies, max_results=4)
     _serve(httpx_mock, portal)
 
-    jobs = EuresScraper("eures", changed_since=_at(5000)).fetch()
+    scraper = EuresScraper("eures", changed_since=_at(5000))
+    jobs = scraper.fetch()
 
     assert _ids(jobs) == {"v6", "v5"}
     assert max(b["page"] for b in portal.bodies) == 2
-    assert EuresScraper("eures").changes_complete
+    assert scraper.changes_complete
+
+
+def test_tied_changes_skipped_between_pages_are_read_in_one_window(
+    httpx_mock, six_per_page,
+) -> None:
+    portal = _FakePortal(_tied_slice(), max_results=18, shuffle_ties=True)
+    _serve(httpx_mock, portal)
+    scraper = EuresScraper("eures", changed_since=_at(5))
+
+    jobs = scraper.fetch()
+
+    assert {"x", "y"} <= _ids(jobs)
+    assert not _ids(jobs) & {"f", "g", "h"}
+    assert any(b["resultsPerPage"] == 5 and b["page"] == 3 for b in portal.bodies)
+    assert scraper.changes_complete
+
+
+def test_changed_since_needs_a_time_zone() -> None:
+    with pytest.raises(ValueError, match="time zone"):
+        EuresScraper("eures", changed_since=datetime(2026, 12, 11, 12))
 
 
 def test_a_slice_with_changes_past_its_deep_page_is_split_first(
-    httpx_mock, small_pages, caplog,
+    httpx_mock, monkeypatch, caplog,
 ) -> None:
+    monkeypatch.setattr(eures, "PAGE_SIZE", 2)
+    monkeypatch.setattr(eures, "PAGE_LIMIT", 4)
+    monkeypatch.setattr(eures, "PAGINATION_CAP", 8)
+    monkeypatch.setattr(eures, "_CHANGED_PAGES_IN_A_ROW", 2)
     vacancies = [
         _Vacancy(f"{country}{i}", country, f"{country}1", modified=1000 * (10 * n + i))
         for n, country in enumerate(("de", "fr", "nl"), start=1)
         for i in range(3)
     ]
-    portal = _FakePortal(vacancies, max_results=4)
+    portal = _FakePortal(vacancies, max_results=8)
     _serve(httpx_mock, portal)
 
     with caplog.at_level(logging.WARNING):
@@ -1030,7 +1055,7 @@ def test_a_slice_with_changes_past_its_deep_page_is_split_first(
 
     assert _ids(jobs) == {v.id for v in vacancies}
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
-    # The whole portal was not paged: its deepest page asked for the split.
+    # Pages 3 and 4 were not read: page 2 asked for the split.
     assert [b["page"] for b in portal.bodies if not b["locationCodes"]] == [1, 2]
 
 

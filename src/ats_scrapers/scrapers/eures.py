@@ -308,8 +308,11 @@ class EuresScraper(BaseScraper):
         # shape and the AND semantics of multiple entries).
         self.keywords = list(keywords) if keywords else None
         # Only the vacancies modified at or after this time (see
-        # ``_read_changed``); the others are not listed. ``changes_complete``
-        # tells whether the last such read reached every change.
+        # ``_read_changed``); the others are not listed. With ``keywords``,
+        # the changed vacancies that match them. ``changes_complete`` tells
+        # whether the last such read reached every change.
+        if changed_since is not None and changed_since.utcoffset() is None:
+            raise ValueError("changed_since needs a time zone")
         self.changed_since = changed_since
         self.changes_complete = True
 
@@ -702,8 +705,10 @@ class EuresScraper(BaseScraper):
         changes, or than the cap, is split by place (``_changes_split``).
 
         A vacancy modified after its slice's page 1 was read is left to the
-        next read, which starts from before this one. A slice that fails
-        fails the read, so that the next one starts from the same time.
+        next read, which starts from before this one. One that leaves the
+        portal meanwhile moves the others up a place, which can skip one at
+        a page boundary. A slice that fails fails the read, so that the next
+        one starts from the same time.
         """
         payload = await self._search(fetcher, sem, base=base, page=1)
         total = int(payload.get("numberRecords") or 0)
@@ -716,12 +721,19 @@ class EuresScraper(BaseScraper):
                 split = _changes_split(facets, base, total)
             del probe
         if split is None:
+            rows: list[dict[str, Any]] = []
+            settled: set[tuple[Any, int]] = set()
             page = 1
             while True:
                 items = payload.get("jvs") or []
-                changed = [item for item in items if _modified(item) >= since]
-                await absorb(changed)
-                if len(changed) < len(items) or page * PAGE_SIZE >= total:
+                rows += _slim(items)
+                await absorb([item for item in items if _modified(item) >= since])
+                done = not _all_changed(items, since) or page * PAGE_SIZE >= total
+                await self._settle_ties(
+                    fetcher, sem, base=base, rows=rows, since=since, settled=settled,
+                    known=len(rows) if done else len(rows) - 1, absorb=absorb,
+                )
+                if done:
                     return
                 if page == PAGE_LIMIT:
                     break
@@ -753,6 +765,54 @@ class EuresScraper(BaseScraper):
                 f"EURES read the changes of {_describe(base)} without {len(failed)} of its "
                 f"{len(results)} slices: {failed[0]}"
             ) from failed[0]
+
+    async def _settle_ties(
+        self,
+        fetcher: Fetcher,
+        sem: asyncio.Semaphore,
+        *,
+        base: dict[str, Any],
+        rows: list[dict[str, Any]],
+        since: int,
+        settled: set[tuple[Any, int]],
+        known: int,
+        absorb: Callable[[list[dict[str, Any]]], Awaitable[None]],
+    ) -> None:
+        """Read again, each in one window, the runs of changes sharing a
+        ``lastModificationDate`` across a page boundary of ``rows``, once
+        their end is known (before position ``known``): the order inside a
+        run changes between requests, so the pages on either side can
+        repeat one of its vacancies and skip another. Read at once, before
+        later changes shift it. A run no window holds whole leaves the read
+        incomplete."""
+        stamps = [row.get("lastModificationDate") for row in rows]
+        for boundary in range(PAGE_SIZE, len(rows), PAGE_SIZE):
+            stamp = stamps[boundary]
+            if stamp is None or _modified(rows[boundary]) < since or stamps[boundary - 1] != stamp:
+                continue
+            first, last = boundary - 1, boundary
+            while first and stamps[first - 1] == stamp:
+                first -= 1
+            while last + 1 < len(rows) and stamps[last + 1] == stamp:
+                last += 1
+            if last >= known or (stamp, first) in settled:
+                continue
+            settled.add((stamp, first))
+            window = _window(first, last)
+            held = False
+            if window is not None:
+                page, size = window
+                vacancies = len({str(row.get("id")) for row in rows[first:last + 1]})
+                payload = await self._search(fetcher, sem, base=base, page=page, size=size)
+                items = payload.get("jvs") or []
+                await absorb([item for item in items if _modified(item) >= since])
+                held = _Reread(page, size, stamp, vacancies, first, last).holds_run(items)
+            if not held:
+                self.changes_complete = False
+                log.warning(
+                    "EURES slice %s: %d tied changes at positions %d-%d not read in one window",
+                    _describe(base), last - first + 1, first, last,
+                )
 
     async def _read_capped(
         self,
@@ -1214,11 +1274,18 @@ async def _gather_tolerant(
 
 
 def _changes_split(facets: dict[str, Any], base: dict[str, Any], total: int) -> _Split | None:
-    """``_plan_split`` by place only. Every vacancy has a place, unknown
-    included; the other filters and the occupation tree may leave some out,
-    which a whole crawl checks and a read of the changes does not."""
-    split = _plan_split(facets, base, total)
-    return split if split is not None and split.dimension is _LOCATION else None
+    """The split of a slice by place: countries, then a country's regions.
+    Every vacancy has a place, unknown included; the other filters and the
+    occupation tree may leave some out, which a whole crawl checks and a
+    read of the changes does not."""
+    counted = _location_children(facets, base.get("locationCodes"))
+    counts = [count for _, count in counted]
+    if len(counts) < 2 or max(counts) >= total:
+        return None
+    return _Split(
+        _LOCATION,
+        tuple(_Child(_filter_values(_LOCATION, code), count) for code, count in counted),
+    )
 
 
 def _modified(item: dict[str, Any]) -> int:
