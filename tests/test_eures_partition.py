@@ -7,6 +7,7 @@ import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -992,3 +993,94 @@ def test_a_slice_whose_window_keeps_failing_is_read_again_after_the_crawl(
     assert _ids(jobs) == {v.id for v in _tied_slice()}
     assert any("reads 1 slices again" in r.getMessage() for r in caplog.records)
     assert not _not_read_whole(caplog)
+
+
+# --- changes since a time -------------------------------------------------------
+
+
+def _at(ms: int) -> datetime:
+    return datetime.fromtimestamp(ms / 1000, UTC)
+
+
+def test_changes_are_read_until_a_page_reaches_an_older_vacancy(httpx_mock, small_pages) -> None:
+    vacancies = [_Vacancy(f"v{i}", "fr", "fr10", modified=i * 1000) for i in range(1, 7)]
+    portal = _FakePortal(vacancies, max_results=4)
+    _serve(httpx_mock, portal)
+
+    scraper = EuresScraper("eures", changed_since=_at(5000))
+    jobs = scraper.fetch()
+
+    assert _ids(jobs) == {"v6", "v5"}
+    assert max(b["page"] for b in portal.bodies) == 2
+    assert scraper.changes_complete
+
+
+def test_tied_changes_skipped_between_pages_are_read_in_one_window(
+    httpx_mock, six_per_page,
+) -> None:
+    portal = _FakePortal(_tied_slice(), max_results=18, shuffle_ties=True)
+    _serve(httpx_mock, portal)
+    scraper = EuresScraper("eures", changed_since=_at(5))
+
+    jobs = scraper.fetch()
+
+    assert {"x", "y"} <= _ids(jobs)
+    assert not _ids(jobs) & {"f", "g", "h"}
+    assert any(b["resultsPerPage"] == 5 and b["page"] == 3 for b in portal.bodies)
+    assert scraper.changes_complete
+
+
+def test_changed_since_needs_a_time_zone() -> None:
+    with pytest.raises(ValueError, match="time zone"):
+        EuresScraper("eures", changed_since=datetime(2026, 12, 11, 12))
+
+
+def test_a_slice_with_changes_past_its_deep_page_is_split_first(
+    httpx_mock, monkeypatch, caplog,
+) -> None:
+    monkeypatch.setattr(eures, "PAGE_SIZE", 2)
+    monkeypatch.setattr(eures, "PAGE_LIMIT", 4)
+    monkeypatch.setattr(eures, "PAGINATION_CAP", 8)
+    monkeypatch.setattr(eures, "_CHANGED_PAGES_IN_A_ROW", 2)
+    vacancies = [
+        _Vacancy(f"{country}{i}", country, f"{country}1", modified=1000 * (10 * n + i))
+        for n, country in enumerate(("de", "fr", "nl"), start=1)
+        for i in range(3)
+    ]
+    portal = _FakePortal(vacancies, max_results=8)
+    _serve(httpx_mock, portal)
+
+    with caplog.at_level(logging.WARNING):
+        jobs = EuresScraper("eures", changed_since=_at(0)).fetch()
+
+    assert _ids(jobs) == {v.id for v in vacancies}
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    # Pages 3 and 4 were not read: page 2 asked for the split.
+    assert [b["page"] for b in portal.bodies if not b["locationCodes"]] == [1, 2]
+
+
+def test_a_slice_whose_changes_fail_fails_the_read(httpx_mock, small_pages, one_attempt) -> None:
+    vacancies = [
+        _Vacancy(f"{country}{i}", country, f"{country}1", modified=1000 * (10 * n + i))
+        for n, country in enumerate(("de", "fr"), start=1)
+        for i in range(3)
+    ]
+    _serve(httpx_mock, _FakePortal(vacancies, max_results=4, unavailable={"de"}))
+
+    with pytest.raises(ScraperError, match="without 1 of its 2 slices"):
+        EuresScraper("eures", changed_since=_at(0)).fetch()
+
+
+def test_changes_past_the_cap_of_a_slice_that_cannot_split_are_reported(
+    httpx_mock, small_pages, caplog,
+) -> None:
+    vacancies = [_Vacancy(f"v{i}", "fr", "fr10", modified=1000 * (i + 1)) for i in range(6)]
+    _serve(httpx_mock, _FakePortal(vacancies, max_results=4))
+    scraper = EuresScraper("eures", changed_since=_at(0))
+
+    with caplog.at_level(logging.WARNING):
+        jobs = scraper.fetch()
+
+    assert _ids(jobs) == {"v5", "v4", "v3", "v2"}
+    assert scraper.changes_complete is False
+    assert any("the others are not read" in r.getMessage() for r in caplog.records)

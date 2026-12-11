@@ -34,7 +34,10 @@ slice that cannot be split below the cap, is logged as a warning with the
 number of vacancies left out.
 
 Sorting does not help past the cap: ``BEST_MATCH`` and ``MOST_RECENT``
-return the same order when no keyword is set.
+return the same order when no keyword is set, the most recently modified
+vacancy first (``lastModificationDate``). That order lets ``changed_since``
+read only the vacancies modified since a given time (``_read_changed``):
+2,000 to 3,000 an hour across the portal (December 2026).
 
 Single-source scraper: ``company_slug`` is informational and ignored.
 The output rows carry the publishing employer's name as ``company`` so
@@ -97,6 +100,11 @@ MAX_CONCURRENCY = 18
 # every request busy, few enough to bound that memory.
 MAX_ACTIVE_SLICES = 2 * MAX_CONCURRENCY
 _REREAD_ROUNDS = 4  # See ``_rereads``.
+# A slice reads its changes page after page, newest first (``_read_changed``):
+# a vacancy modified meanwhile moves to page 1 and pushes the others onto the
+# pages not read yet, so none is missed. A slice whose page this deep still
+# holds only changes is split, and its parts read at once.
+_CHANGED_PAGES_IN_A_ROW = 20
 # Slices that lost a read are read again when the crawl is done.
 _LOST_ROUNDS = 2
 # A crawl that read fewer of the vacancies the API announces fails, so a
@@ -285,6 +293,7 @@ class EuresScraper(BaseScraper):
         include_descriptions: bool = True,
         proxy: str | None = None,
         keywords: list[str] | None = None,
+        changed_since: datetime | None = None,
     ) -> None:
         super().__init__(
             company_slug,
@@ -298,6 +307,14 @@ class EuresScraper(BaseScraper):
         # "EVERYWHERE"}`` entry (see ``_keyword_entries`` for the measured
         # shape and the AND semantics of multiple entries).
         self.keywords = list(keywords) if keywords else None
+        # Only the vacancies modified at or after this time (see
+        # ``_read_changed``); the others are not listed. With ``keywords``,
+        # the changed vacancies that match them. ``changes_complete`` tells
+        # whether the last such read reached every change.
+        if changed_since is not None and changed_since.utcoffset() is None:
+            raise ValueError("changed_since needs a time zone")
+        self.changed_since = changed_since
+        self.changes_complete = True
 
     def get_description(self, job: Job) -> str | None:
         if job.description:
@@ -496,6 +513,12 @@ class EuresScraper(BaseScraper):
                 else:
                     all_jobs.extend(new_jobs)
 
+            if self.changed_since is not None:
+                self.changes_complete = True
+                since = int(self.changed_since.timestamp() * 1000)
+                await self._read_changed(fetcher, sem, base={}, since=since, absorb=absorb)
+                return all_jobs
+
             slices = asyncio.Semaphore(MAX_ACTIVE_SLICES)
             lost: list[_Lost] = []
             await self._exhaust_query(
@@ -666,6 +689,130 @@ class EuresScraper(BaseScraper):
         if read_slice:
             tasks.append(read_capped())
         await _gather_tolerant(tasks, label=dimension.name)
+
+    async def _read_changed(
+        self,
+        fetcher: Fetcher,
+        sem: asyncio.Semaphore,
+        *,
+        base: dict[str, Any],
+        since: int,
+        absorb: Callable[[list[dict[str, Any]]], Awaitable[None]],
+    ) -> None:
+        """Pull the vacancies of ``base`` modified at or after ``since``
+        (epoch ms), reading its pages in order until one reaches an older
+        vacancy. A slice with more than ``_CHANGED_PAGES_IN_A_ROW`` pages of
+        changes, or than the cap, is split by place (``_changes_split``).
+
+        A vacancy modified after its slice's page 1 was read is left to the
+        next read, which starts from before this one. One that leaves the
+        portal meanwhile moves the others up a place, which can skip one at
+        a page boundary. A slice that fails fails the read, so that the next
+        one starts from the same time.
+        """
+        payload = await self._search(fetcher, sem, base=base, page=1)
+        total = int(payload.get("numberRecords") or 0)
+        facets = payload.get("facets") or {}
+        split: _Split | None = None
+        deep = min(_CHANGED_PAGES_IN_A_ROW, PAGE_LIMIT)
+        if total > deep * PAGE_SIZE and _all_changed(payload.get("jvs") or [], since):
+            probe = await self._search(fetcher, sem, base=base, page=deep)
+            if _all_changed(probe.get("jvs") or [], since):
+                split = _changes_split(facets, base, total)
+            del probe
+        if split is None:
+            rows: list[dict[str, Any]] = []
+            settled: set[tuple[Any, int]] = set()
+            page = 1
+            while True:
+                items = payload.get("jvs") or []
+                rows += _slim(items)
+                await absorb([item for item in items if _modified(item) >= since])
+                done = not _all_changed(items, since) or page * PAGE_SIZE >= total
+                await self._settle_ties(
+                    fetcher, sem, base=base, rows=rows, since=since, settled=settled,
+                    known=len(rows) if done else len(rows) - 1, absorb=absorb,
+                )
+                if done:
+                    return
+                if page == PAGE_LIMIT:
+                    break
+                page += 1
+                payload = await self._search(fetcher, sem, base=base, page=page)
+            split = _changes_split(facets, base, total)
+        del payload, facets
+        if split is None:
+            log.warning(
+                "EURES slice %s holds more than %d vacancies modified since %s; "
+                "the others are not read",
+                _describe(base), PAGINATION_CAP, _epoch_ms_to_dt(since),
+            )
+            self.changes_complete = False
+            return
+        results = await asyncio.gather(
+            *(
+                self._read_changed(
+                    fetcher, sem, base={**base, split.dimension.field: list(child.values)},
+                    since=since, absorb=absorb,
+                )
+                for child in split.children
+            ),
+            return_exceptions=True,
+        )
+        failed = [result for result in results if isinstance(result, BaseException)]
+        if failed:
+            raise ScraperError(
+                f"EURES read the changes of {_describe(base)} without {len(failed)} of its "
+                f"{len(results)} slices: {failed[0]}"
+            ) from failed[0]
+
+    async def _settle_ties(
+        self,
+        fetcher: Fetcher,
+        sem: asyncio.Semaphore,
+        *,
+        base: dict[str, Any],
+        rows: list[dict[str, Any]],
+        since: int,
+        settled: set[tuple[Any, int]],
+        known: int,
+        absorb: Callable[[list[dict[str, Any]]], Awaitable[None]],
+    ) -> None:
+        """Read again, each in one window, the runs of changes sharing a
+        ``lastModificationDate`` across a page boundary of ``rows``, once
+        their end is known (before position ``known``): the order inside a
+        run changes between requests, so the pages on either side can
+        repeat one of its vacancies and skip another. Read at once, before
+        later changes shift it. A run no window holds whole leaves the read
+        incomplete."""
+        stamps = [row.get("lastModificationDate") for row in rows]
+        for boundary in range(PAGE_SIZE, len(rows), PAGE_SIZE):
+            stamp = stamps[boundary]
+            if stamp is None or _modified(rows[boundary]) < since or stamps[boundary - 1] != stamp:
+                continue
+            first, last = boundary - 1, boundary
+            while first and stamps[first - 1] == stamp:
+                first -= 1
+            while last + 1 < len(rows) and stamps[last + 1] == stamp:
+                last += 1
+            if last >= known or (stamp, first) in settled:
+                continue
+            settled.add((stamp, first))
+            window = _window(first, last)
+            held = False
+            if window is not None:
+                page, size = window
+                vacancies = len({str(row.get("id")) for row in rows[first:last + 1]})
+                payload = await self._search(fetcher, sem, base=base, page=page, size=size)
+                items = payload.get("jvs") or []
+                await absorb([item for item in items if _modified(item) >= since])
+                held = _Reread(page, size, stamp, vacancies, first, last).holds_run(items)
+            if not held:
+                self.changes_complete = False
+                log.warning(
+                    "EURES slice %s: %d tied changes at positions %d-%d not read in one window",
+                    _describe(base), last - first + 1, first, last,
+                )
 
     async def _read_capped(
         self,
@@ -1124,6 +1271,30 @@ async def _gather_tolerant(
     for r in results:
         if isinstance(r, BaseException):
             log.warning("EURES %s subtask failed: %s", label, r)
+
+
+def _changes_split(facets: dict[str, Any], base: dict[str, Any], total: int) -> _Split | None:
+    """The split of a slice by place: countries, then a country's regions.
+    Every vacancy has a place, unknown included; the other filters and the
+    occupation tree may leave some out, which a whole crawl checks and a
+    read of the changes does not."""
+    counted = _location_children(facets, base.get("locationCodes"))
+    counts = [count for _, count in counted]
+    if len(counts) < 2 or max(counts) >= total:
+        return None
+    return _Split(
+        _LOCATION,
+        tuple(_Child(_filter_values(_LOCATION, code), count) for code, count in counted),
+    )
+
+
+def _modified(item: dict[str, Any]) -> int:
+    return int(item.get("lastModificationDate") or 0)
+
+
+def _all_changed(items: list[dict[str, Any]], since: int) -> bool:
+    """Whether a full page holds only vacancies modified since ``since``."""
+    return len(items) >= PAGE_SIZE and all(_modified(item) >= since for item in items)
 
 
 def _slim(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
