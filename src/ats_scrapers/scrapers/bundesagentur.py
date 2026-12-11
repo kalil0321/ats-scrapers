@@ -59,6 +59,7 @@ from collections.abc import (
 )
 from datetime import UTC, datetime
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 from pydantic import HttpUrl
@@ -430,6 +431,7 @@ class BundesagenturScraper(BaseScraper):
         proxies: Sequence[str | None] | None = None,
         pacers: Sequence[HostPacer | None] | None = None,
         angebotsart: str | None = None,
+        changed_since: datetime | None = None,
     ) -> None:
         if pacers is not None and len(pacers) != len(proxies or [proxy]):
             raise ValueError("pacers needs one pacer for each route in proxies")
@@ -453,6 +455,11 @@ class BundesagenturScraper(BaseScraper):
         # name. ``None`` (default) sends no filter — full catalogue, zero
         # behaviour change.
         self.angebotsart = angebotsart
+        # Only the postings published since this day (German time), through
+        # the API's ``veroeffentlichtseit``: days back from today, 0 for today.
+        if changed_since is not None and changed_since.utcoffset() is None:
+            raise ValueError("changed_since needs a time zone")
+        self.changed_since = changed_since
         # Routes in order of preference. ``None`` is a direct connection.
         self.proxies: list[str | None] = list(proxies) if proxies else [proxy]
         # When each route may carry requests again, for listing and details.
@@ -1098,6 +1105,9 @@ class BundesagenturScraper(BaseScraper):
         invalid_payloads = 0
         transient_attempts = 0
         while True:
+            if self.changed_since is not None:
+                # Counted at each request, so a crawl past German midnight keeps its first day.
+                params = {**params, "veroeffentlichtseit": _days_back(self.changed_since)}
             r: httpx.Response | None = None
             network_error: httpx.HTTPError | None = None
             async with sem:
@@ -1346,6 +1356,18 @@ def _checked_payload(
             f"Bundesagentur returned no jobs from position {start} of {total}"
         )
     return payload
+
+
+def _days_back(since: datetime, now: datetime | None = None) -> int:
+    """``veroeffentlichtseit`` reaching back to ``since``'s day, in the
+    agency's time zone. Without time zone data, UTC days and one more:
+    a German day starts an hour or two before the UTC one."""
+    now = now or datetime.now(UTC)
+    try:
+        zone = ZoneInfo("Europe/Berlin")
+    except ZoneInfoNotFoundError:
+        return max(0, (now.astimezone(UTC).date() - since.astimezone(UTC).date()).days + 1)
+    return max(0, (now.astimezone(zone).date() - since.astimezone(zone).date()).days)
 
 
 def _page_count(total: int) -> int:
