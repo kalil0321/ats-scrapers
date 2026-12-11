@@ -64,7 +64,7 @@ from ats_scrapers.scrapers._posting_detail import body_text
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Iterable
+    from collections.abc import Awaitable, Callable, Iterable
     from typing import Any, Self, TypeVar
 
     T = TypeVar("T")
@@ -207,10 +207,15 @@ class WorkdayScraper(BaseScraper):
         proxy: str | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
         pacer: HostPacer | None = None,
+        changed_since: datetime | None = None,
     ) -> None:
         """``transport`` sends every request in place of httpcloak, a direct
         connection or ``proxy``. :meth:`get_description` needs it to be an
         ``httpx.BaseTransport`` as well. The scraper never closes it.
+
+        With ``changed_since``, only the first pages of the board are read,
+        those listing a posting from the day before that time or later
+        (``_read_recent``): the postings it lists, not every posting.
 
         ``pacer`` spaces the requests to each host, shared with any other
         scraper given the same pacer.
@@ -225,6 +230,9 @@ class WorkdayScraper(BaseScraper):
             proxy=proxy,
             transport=transport,
         )
+        if changed_since is not None and changed_since.utcoffset() is None:
+            raise ValueError("changed_since needs a time zone")
+        self.changed_since = changed_since
         self.max_fetch_seconds = max_fetch_seconds
         self.seconds_per_job = max(0.0, seconds_per_job)
         self.pacer = pacer
@@ -534,10 +542,13 @@ class WorkdayScraper(BaseScraper):
                     seen.add(key)
                     all_jobs.append(job)
 
-            await self._exhaust_query(
-                client, api, sem,
-                applied_facets={}, absorb=absorb, depth=0,
-            )
+            if self.changed_since is not None:
+                await self._read_recent(client, api, sem, absorb=absorb)
+            else:
+                await self._exhaust_query(
+                    client, api, sem,
+                    applied_facets={}, absorb=absorb, depth=0,
+                )
 
             if self.include_descriptions:
                 await self._enrich_details(
@@ -610,6 +621,41 @@ class WorkdayScraper(BaseScraper):
                 "descriptions still missing were not requested",
                 self.company_slug, refused[0],
             )
+
+    async def _read_recent(
+        self,
+        client: httpx.AsyncClient | _AsyncCloakClient,
+        api: str,
+        sem: asyncio.Semaphore,
+        *,
+        absorb: Callable[[list[dict[str, Any]]], None],
+    ) -> None:
+        """Read the board's pages in order while each lists a posting from
+        the day before ``changed_since`` or later. Boards list their newest
+        postings first, a few in groups that each start again from the
+        newest, so the first page without one ends the read. ``postedOn``
+        counts days in the board's time zone, hence the day of margin."""
+        assert self.changed_since is not None
+        cutoff = (self.changed_since - timedelta(days=1)).astimezone(UTC).date()
+        offset, total = 0, 0
+        while True:
+            self._check_deadline()
+            page = await self._request(client, api, sem, applied_facets={}, offset=offset)
+            if page is None:
+                return
+            postings = page.get("jobPostings") or []
+            absorb(postings)
+            # Only the first page tells the total.
+            total = total or int(page.get("total") or 0)
+            now = datetime.now(UTC)
+            days = (_listing_posted_day(posting.get("postedOn"), now) for posting in postings)
+            offset += PAGE_LIMIT
+            if (
+                not any(day is not None and day.date() >= cutoff for day in days)
+                or len(postings) < PAGE_LIMIT
+                or offset >= min(total, QUERY_TOTAL_CAP)
+            ):
+                return
 
     async def _exhaust_query(
         self,
