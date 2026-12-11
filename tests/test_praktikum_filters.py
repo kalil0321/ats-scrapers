@@ -162,6 +162,41 @@ def test_ba_angebotsart_kept_through_the_facet_partition(httpx_mock, monkeypatch
     assert seen_params
     for p in seen_params:
         assert p.get("angebotsart") == ["34"]
+        assert "veroeffentlichtseit" not in p
+
+
+def test_ba_changed_since_kept_through_the_facet_partition(httpx_mock, monkeypatch) -> None:
+    import ats_scrapers.scrapers.bundesagentur as ba
+
+    _shrink_pagination(monkeypatch)
+    monkeypatch.setattr(ba, "_days_back", lambda since: 1)
+    seen_params: list[dict[str, list[str]]] = []
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        params = parse_qs(urlparse(str(request.url)).query)
+        seen_params.append(params)
+        size = int(params.get("size", ["1"])[0])
+        half = params.get("befristung", [None])[0]
+        if half == "1":
+            items, total, facets = [_ba_job("A", "A"), _ba_job("B", "B")], 2, {}
+        elif half == "2":
+            items, total, facets = [_ba_job("C", "C")], 1, {}
+        else:
+            items, total = [_ba_job("A", "A"), _ba_job("B", "B")], 3
+            facets = {"befristung": {"counts": {"1": 2, "2": 1}}}
+        return httpx.Response(
+            200,
+            json={"ergebnisliste": items[:size], "maxErgebnisse": total, "facetten": facets},
+        )
+
+    httpx_mock.add_callback(serve, url=_BA_API, is_reusable=True)
+    since = datetime(2026, 12, 10, 18, tzinfo=UTC)
+
+    jobs = BundesagenturScraper("any", changed_since=since).fetch()
+
+    assert {job.ats_id for job in jobs} == {"A", "B", "C"}
+    assert {p.get("befristung", [None])[0] for p in seen_params} == {None, "1", "2"}
+    assert all(p.get("veroeffentlichtseit") == ["1"] for p in seen_params)
 
 
 def test_ba_angebotsart_kept_through_the_verified_cover(httpx_mock, monkeypatch) -> None:
@@ -270,11 +305,13 @@ def test_eures_multiple_keywords_map_to_entries(httpx_mock) -> None:
 # --- Bundesagentur: the postings published since a time ----------------------
 
 
-def test_ba_changed_since_sends_the_days_back_on_every_request(httpx_mock, monkeypatch) -> None:
+def test_ba_changed_since_counts_the_days_back_at_each_request(httpx_mock, monkeypatch) -> None:
     import ats_scrapers.scrapers.bundesagentur as ba
 
     monkeypatch.setattr(ba, "PAGE_SIZE", 1)
-    monkeypatch.setattr(ba, "_days_back", lambda since: 1)
+    # German midnight passes between the two pages.
+    days = iter([0, 1])
+    monkeypatch.setattr(ba, "_days_back", lambda since: next(days))
     seen_params: list[dict[str, list[str]]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -290,7 +327,24 @@ def test_ba_changed_since_sends_the_days_back_on_every_request(httpx_mock, monke
     jobs = BundesagenturScraper("any", changed_since=since).fetch()
 
     assert len(jobs) == 2
-    assert [p.get("veroeffentlichtseit") for p in seen_params] == [["1"], ["1"]]
+    assert [p.get("veroeffentlichtseit") for p in seen_params] == [["0"], ["1"]]
+
+
+def test_ba_changed_since_needs_a_time_zone() -> None:
+    with pytest.raises(ValueError, match="time zone"):
+        BundesagenturScraper("any", changed_since=datetime(2026, 12, 11, 12))
+
+
+def test_ba_days_back_without_time_zone_data_read_one_day_more(monkeypatch) -> None:
+    import ats_scrapers.scrapers.bundesagentur as ba
+
+    def missing(key: str) -> None:
+        raise ba.ZoneInfoNotFoundError(key)
+
+    monkeypatch.setattr(ba, "ZoneInfo", missing)
+    since = datetime(2026, 12, 10, 23, 30, tzinfo=UTC)
+
+    assert ba._days_back(since, datetime(2026, 12, 11, 9, tzinfo=UTC)) == 2
 
 
 @pytest.mark.parametrize(("since", "now", "days"), [
