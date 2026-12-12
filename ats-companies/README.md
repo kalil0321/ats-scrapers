@@ -30,7 +30,7 @@ Acme Corp,acme,https://acme.greenhouse.io
 
 | ATS | Example |
 |---|---|
-| adp_myjobs | `https://myjobs.adp.com/<slug>/cx/job-listing` (the slug is the site's domain) |
+| adp_myjobs | `https://myjobs.adp.com/<slug>/cx/job-listing` (the slug is the site's tenant name in the path) |
 | ashby | `https://jobs.ashbyhq.com/<slug>` |
 | avature | `https://<slug>.avature.net` |
 | bamboohr | `https://<slug>.bamboohr.com/careers` |

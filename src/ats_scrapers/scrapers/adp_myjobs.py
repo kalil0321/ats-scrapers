@@ -11,8 +11,8 @@ read a site::
 
 ``company_slug`` is the site's domain (``wendys``) or an address on it. Pages
 hold at most 100 postings (more answers 502), and the API wants a real time
-zone (``UTC`` answers 500). The listing carries the description, so
-``include_descriptions`` changes nothing.
+zone (``UTC`` answers 500). The listing carries the description;
+``include_descriptions=False`` drops it.
 
 A posting's ``reqId`` is ADP's item id, unique across employers: the same
 requisition listed on two sites of one employer is one posting.
@@ -159,9 +159,11 @@ class ADPMyJobsScraper(BaseScraper):
         located = [place for item in row.get("requisitionLocations") or [] if (place := _place(item))]
         main = next((place for place in located if place[0].is_primary), located[0] if located else None)
         places = distinct_places(place for place, _ in located)
-        country = main[0].country_iso if main else None
+        # One country only when every place agrees on it.
+        countries = {place.country_iso for place, _ in located}
+        country = countries.pop() if len(countries) == 1 else None
         lat, lon = (main[1] if main else None) or (None, None)
-        text = "\n\n".join(
+        text = "" if not self.include_descriptions else "\n\n".join(
             part for part in (body_text(row.get("jobDescription")), body_text(row.get("jobQualifications")))
             if part
         )

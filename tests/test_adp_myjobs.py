@@ -115,7 +115,7 @@ def test_places_come_from_the_requisition_addresses(httpx_mock) -> None:
 
     multi, wendys = ADPMyJobsScraper("esacareers").fetch()
 
-    # Five offices in source order; the primary one sets country and coordinates.
+    # Five offices in source order; the primary one sets the coordinates.
     assert [place.city for place in multi.locations or []] == [
         "Phoenix", "Alexandria", "Irving", "Orlando", "Charlotte",
     ]
@@ -151,6 +151,25 @@ def test_country_comes_from_the_alpha3_code(httpx_mock) -> None:
     assert unknown.country_iso is None and unknown.region is None
     assert unknown.location == "Mount Vernon, MO"
     assert (unknown.lat, unknown.lon) == (None, None)
+
+
+def test_places_in_several_countries_leave_the_country_unset(httpx_mock) -> None:
+    row = copy.deepcopy(_rows()[MULTI])
+    row["requisitionLocations"][0]["address"]["country"] = {"codeValue": "CAN", "longName": "Canada"}
+    _serve(httpx_mock, [[row]], count=1)
+
+    (job,) = ADPMyJobsScraper("esacareers").fetch()
+
+    assert job.country_iso is None and job.region is None
+    assert {place.country_iso for place in job.locations or []} == {"CA", "US"}
+
+
+def test_descriptions_can_be_left_out(httpx_mock) -> None:
+    _serve(httpx_mock, [[_rows()[NO_LEVEL]]], count=1)
+
+    (job,) = ADPMyJobsScraper("esacareers", include_descriptions=False).fetch()
+
+    assert job.description is None and job.title == "Account Services Coordinator"
 
 
 def test_description_is_text_from_both_sections(httpx_mock) -> None:
