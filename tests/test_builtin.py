@@ -13,7 +13,7 @@ import re
 import pytest
 
 from ats_scrapers.exceptions import ScraperError
-from ats_scrapers.models import ATSType, Job
+from ats_scrapers.models import ATSType, Job, JobLocation
 from ats_scrapers.scrapers import BuiltInScraper, ScraperRegistry
 
 _LISTING_RE = re.compile(r"^https://builtin\.com/jobs\?pageSize=25&page=\d+$")
@@ -627,6 +627,25 @@ def test_job_page_of_a_remote_job_drops_fully_valais(httpx_mock) -> None:
     assert (job.location, job.locations, job.country_iso) == (None, None, None)
     assert (job.lat, job.lon) == (None, None)
     assert job.is_remote is True
+
+
+@pytest.mark.parametrize("remote_on", ["card", "page"])
+def test_a_card_s_fully_valais_leaves_a_job_that_can_be_remote(httpx_mock, remote_on) -> None:
+    zurich = {"@type": "Place", "address": {"addressCountry": "CHE", "addressLocality": "Zurich",
+                                            "addressRegion": "Zurich"}}
+    posting = {**_POSTING, "jobLocation": [zurich]}
+    if remote_on == "page":
+        posting["jobLocationType"] = "TELECOMMUTE"
+    httpx_mock.add_response(url="https://builtin.com/job/planner-scheduler/11", text=_job_page(posting))
+    job = _job()
+    job.location, job.country_iso = "Fully, Valais, CHE", "CH"
+    job.locations = [JobLocation(label="Fully, Valais, CHE", city="Fully", region="Valais", country_iso="CH")]
+    job.is_remote = True if remote_on == "card" else None
+
+    BuiltInScraper("any").get_description(job)
+
+    assert [place.city for place in job.locations] == ["Zurich"]
+    assert (job.location, job.country_iso, job.is_remote) == ("Zurich, Zurich, CHE", "CH", True)
 
 
 def test_a_day_that_does_not_exist_leaves_the_date_empty(httpx_mock) -> None:

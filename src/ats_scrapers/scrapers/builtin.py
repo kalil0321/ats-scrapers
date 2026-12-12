@@ -808,6 +808,17 @@ def _fully_remote(place: JobLocation | None) -> bool:
     return city.strip().casefold() == "fully"
 
 
+def _drop_fully(job: Job) -> None:
+    """Takes a Fully, Valais place the card gave off a job that can be remote."""
+    kept = [place for place in job.locations or [] if not _fully_remote(place)]
+    if len(kept) == len(job.locations or []):
+        return
+    job.locations = kept or None
+    countries = {place.country_iso for place in kept}
+    job.country_iso = countries.pop() if len(countries) == 1 and None not in countries else None
+    job.location = "; ".join(place.label for place in kept) or None
+
+
 def _set_places(job: Job, places: list[JobLocation | None]) -> None:
     kept = distinct_places(places)
     if not kept:
@@ -841,6 +852,7 @@ def _apply_posting(job: Job, posting: dict[str, Any]) -> None:
     places = [p for p in (places if isinstance(places, list) else [places]) if isinstance(p, dict)]
     if job.is_remote or posting.get("jobLocationType") == "TELECOMMUTE":
         places = [p for p in places if not _fully_remote(_posting_place(p))]
+        _drop_fully(job)
     _set_places(job, [_posting_place(place) for place in places])
     if job.location is None and job.locations:
         job.location = "; ".join(place.label for place in job.locations)
