@@ -489,8 +489,9 @@ def test_a_list_that_stays_short_is_read_twice_and_then_an_error(httpx_mock, mon
     [(429, "returned 429 after"), (503, "returned 503 after"), (403, "returned 403")],
 )
 def test_a_refused_company_page_is_an_error_not_an_empty_company(
-    httpx_mock, status: int, words: str,
+    httpx_mock, monkeypatch, status: int, words: str,
 ) -> None:
+    _paused(monkeypatch)
     httpx_mock.add_response(url=LIST_URL, status_code=status, is_reusable=True)
 
     with pytest.raises(ScraperError, match=words) as caught:
@@ -503,7 +504,10 @@ def test_a_refused_company_page_is_an_error_not_an_empty_company(
     ("status", "words"),
     [(429, "returned 429 after"), (500, "returned 500 after"), (403, "returned 403")],
 )
-def test_a_page_refused_midway_fails_the_whole_list(httpx_mock, status: int, words: str) -> None:
+def test_a_page_refused_midway_fails_the_whole_list(
+    httpx_mock, monkeypatch, status: int, words: str,
+) -> None:
+    _paused(monkeypatch)
     httpx_mock.add_response(url=LIST_URL, text=_list([_card(1, "A")], last=False))
     httpx_mock.add_response(
         method="POST", url=_page(2), json=_more([_card(2, "B")], last=False, total=80),
@@ -588,6 +592,50 @@ def test_a_vacancy_page_still_refused_after_every_pause_fails_the_read(
 
     assert pauses == list(pandape.REFUSAL_PAUSES)
     assert len(httpx_mock.get_requests(url=detail)) == len(pandape.REFUSAL_PAUSES) + 1
+
+
+def test_a_company_page_refused_for_a_while_is_read_after_a_pause(
+    httpx_mock, monkeypatch,
+) -> None:
+    pauses = _paused(monkeypatch)
+    httpx_mock.add_response(url=LIST_URL, status_code=403)
+    httpx_mock.add_response(url=LIST_URL, text=_list([_card(7, "Vendedor")]))
+
+    jobs = PandapeScraper("acme", include_descriptions=False).fetch()
+
+    assert [job.ats_id for job in jobs] == ["7"]
+    assert pauses == list(pandape.LIST_REFUSAL_PAUSES[:1])
+
+
+def test_a_list_page_refused_for_a_while_is_read_after_a_pause(
+    httpx_mock, monkeypatch,
+) -> None:
+    pauses = _paused(monkeypatch)
+    httpx_mock.add_response(url=LIST_URL, text=_list([_card(1, "A")], last=False))
+    httpx_mock.add_response(method="POST", url=_page(2), status_code=403)
+    httpx_mock.add_response(method="POST", url=_page(2), status_code=403)
+    httpx_mock.add_response(
+        method="POST", url=_page(2), json=_more([_card(2, "B")], last=True, total=2),
+    )
+
+    jobs = PandapeScraper("acme", include_descriptions=False).fetch()
+
+    assert sorted(job.ats_id for job in jobs) == ["1", "2"]
+    assert pauses == list(pandape.LIST_REFUSAL_PAUSES)
+
+
+def test_a_company_page_still_refused_after_every_pause_fails_the_read(
+    httpx_mock, monkeypatch,
+) -> None:
+    pauses = _paused(monkeypatch)
+    httpx_mock.add_response(url=LIST_URL, status_code=403, is_reusable=True)
+
+    with pytest.raises(ScraperError, match="returned 403 after pausing 90s") as caught:
+        PandapeScraper("acme", include_descriptions=False).fetch()
+
+    assert not isinstance(caught.value, CompanyNotFoundError)
+    assert pauses == list(pandape.LIST_REFUSAL_PAUSES)
+    assert len(httpx_mock.get_requests(url=LIST_URL)) == len(pandape.LIST_REFUSAL_PAUSES) + 1
 
 
 def test_a_refused_vacancy_page_is_read_again_when_its_description_is_asked_for(

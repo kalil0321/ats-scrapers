@@ -119,6 +119,9 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 - Mercor: a listing refused to httpx (403 or 406) is read again through httpcloak.
   The API's load balancer refuses httpx since December 2026.
+- Pandapé: a list page refused (403) is asked for again after 30 s, then
+  60 s, as vacancy pages already were. The site refuses an address that
+  reads fast for a minute or two; a company read through it failed at once.
 - Built In: a job that can be remote no longer lists Fully, Valais (CH), where
   Built In places an office written "Fully remote" (17 jobs, December 2026).
 - TikTok: a list that ends before its count (an empty or short page, or a

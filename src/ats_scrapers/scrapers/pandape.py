@@ -15,10 +15,11 @@ the count the site announces, is read once more. A long list rarely stands
 still that long: the second reading may be a few vacancies short, one in five
 hundred, and fails beyond that.
 
-The site refuses vacancy pages (403) for a minute or two to an address that
-reads them fast, then serves them again: a refused vacancy page is asked for
-again after a pause. A vacancy described on its own (``get_description``) is
-read through a client the scraper keeps open between such reads.
+The site refuses its pages (403) for a minute or two to an address that
+reads them fast, then serves them again: a refused page is asked for again
+after a pause, a list page after shorter ones. A vacancy described on its own
+(``get_description``) is read through a client the scraper keeps open between
+such reads.
 """
 
 from __future__ import annotations
@@ -54,7 +55,7 @@ from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 if TYPE_CHECKING:
     from collections.abc import Coroutine, Iterable
 
-    from ats_scrapers.fetch import Fetcher
+    from ats_scrapers.fetch import Fetcher, FetchResponse
     from ats_scrapers.scrapers._htmltree import Node
 
 LIST_URL = "https://{slug}.pandape.infojobs.com.br/Vacancies"
@@ -67,6 +68,9 @@ MAX_PAGES = 2_000
 MAX_LIST_ATTEMPTS = 2
 # Seconds a vacancy read waits after each 403 in a row before it asks again.
 REFUSAL_PAUSES = (30.0, 60.0, 120.0, 300.0)
+# A refused list page fails its company sooner: the caller can read it from
+# another address.
+LIST_REFUSAL_PAUSES = (30.0, 60.0)
 # A vacancy read on its own: tries for a moment's failure, and the first pause.
 DETAIL_ATTEMPTS = 3
 DETAIL_RETRY_DELAY = 1.5
@@ -166,7 +170,9 @@ class PandapeScraper(BaseScraper):
         # The days printed on the cards belong to one reading of the list.
         self._listed = {}
         async with self.make_fetcher() as fetch:
-            response = await fetch.request("GET", LIST_URL.format(slug=self.company_slug))
+            response = await self._list_request(
+                fetch, "GET", LIST_URL.format(slug=self.company_slug),
+            )
             first = self._parse_list(response.text)
             pages = [first]
             if not first.is_last:
@@ -232,7 +238,7 @@ class PandapeScraper(BaseScraper):
             if response.status_code != _REFUSED:
                 break
             if pause is None:
-                raise self._still_refused(url)
+                raise self._still_refused(url, REFUSAL_PAUSES)
             logger.warning(
                 "Pandapé (%s): %s returned 403; reading it again in %.0fs",
                 self.company_slug, url, pause,
@@ -309,10 +315,10 @@ class PandapeScraper(BaseScraper):
         url = PAGE_URL.format(slug=self.company_slug)
         params = {"PageNumber": number, "PageSize": PAGE_SIZE}
         if semaphore is None:
-            response = await fetch.request("POST", url, params=params, handled=_MISSING)
+            response = await self._list_request(fetch, "POST", url, params, _MISSING)
         else:
             async with semaphore:
-                response = await fetch.request("POST", url, params=params, handled=_MISSING)
+                response = await self._list_request(fetch, "POST", url, params, _MISSING)
         if response.status_code == 404:
             # The company answered a moment ago: its list is broken, not closed.
             raise ScraperError(
@@ -406,7 +412,7 @@ class PandapeScraper(BaseScraper):
             if response.status_code != _REFUSED:
                 break
             if pause is None:
-                raise self._still_refused(str(job.url))
+                raise self._still_refused(str(job.url), REFUSAL_PAUSES)
             logger.warning(
                 "Pandapé (%s): %s returned 403; reading it again in %.0fs",
                 self.company_slug, job.url, pause,
@@ -415,11 +421,34 @@ class PandapeScraper(BaseScraper):
         if response.status_code == 200:
             self._read_vacancy(job, response.text)
 
-    def _still_refused(self, url: str) -> ScraperError:
+    def _still_refused(self, url: str, pauses: tuple[float, ...]) -> ScraperError:
         return ScraperError(
             f"Pandapé ({self.company_slug}): {url} returned 403 "
-            f"after pausing {sum(REFUSAL_PAUSES):.0f}s for the refusal to lift"
+            f"after pausing {sum(pauses):.0f}s for the refusal to lift"
         )
+
+    async def _list_request(
+        self,
+        fetch: Fetcher,
+        method: str,
+        url: str,
+        params: dict[str, Any] | None = None,
+        handled: frozenset[int] = frozenset(),
+    ) -> FetchResponse:
+        handled = handled | {_REFUSED}
+        for pause in LIST_REFUSAL_PAUSES:
+            response = await fetch.request(method, url, params=params, handled=handled)
+            if response.status_code != _REFUSED:
+                return response
+            logger.warning(
+                "Pandapé (%s): %s returned 403; reading it again in %.0fs",
+                self.company_slug, url, pause,
+            )
+            await asyncio.sleep(pause)
+        response = await fetch.request(method, url, params=params, handled=handled)
+        if response.status_code == _REFUSED:
+            raise self._still_refused(url, LIST_REFUSAL_PAUSES)
+        return response
 
     def _read_vacancy(self, job: Job, page: str) -> None:
         posting = job_posting(page)
