@@ -49,7 +49,7 @@ import threading
 import time
 import urllib.request
 import weakref
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import urlsplit
 
@@ -142,6 +142,7 @@ _POSTED_DAYS_AGO_RE = re.compile(
     r"^\s*posted\s+(?:(today)|(yesterday)|(\d{1,2})\s+days?\s+ago)\s*$",
     re.IGNORECASE,
 )
+_POSTED_OVER_30_DAYS_RE = re.compile(r"^\s*posted\s+30\+\s+days\s+ago\s*$", re.IGNORECASE)
 
 # When a Workday job spans multiple offices, the search endpoint returns a
 # rollup string in ``locationsText`` like "2 Locations" / "5 Locations"
@@ -542,9 +543,9 @@ class WorkdayScraper(BaseScraper):
                     seen.add(key)
                     all_jobs.append(job)
 
-            if self.changed_since is not None:
-                await self._read_recent(client, api, sem, absorb=absorb)
-            else:
+            if self.changed_since is None or not await self._read_recent(
+                client, api, sem, absorb=absorb,
+            ):
                 await self._exhaust_query(
                     client, api, sem,
                     applied_facets={}, absorb=absorb, depth=0,
@@ -629,12 +630,15 @@ class WorkdayScraper(BaseScraper):
         sem: asyncio.Semaphore,
         *,
         absorb: Callable[[list[dict[str, Any]]], None],
-    ) -> None:
+    ) -> bool:
         """Read the board's pages in order while each lists a posting from
         the day before ``changed_since`` or later. Boards list their newest
         postings first, a few in groups that each start again from the
         newest, so the first page without one ends the read. ``postedOn``
-        counts days in the board's time zone, hence the day of margin."""
+        counts days in the board's time zone, hence the day of margin.
+
+        False when recent postings may lie past the 2,000 a capped search
+        reaches: only a full read finds them."""
         assert self.changed_since is not None
         cutoff = (self.changed_since - timedelta(days=1)).astimezone(UTC).date()
         offset, total = 0, 0
@@ -642,20 +646,21 @@ class WorkdayScraper(BaseScraper):
             self._check_deadline()
             page = await self._request(client, api, sem, applied_facets={}, offset=offset)
             if page is None:
-                return
+                return True
             postings = page.get("jobPostings") or []
             absorb(postings)
+            self._extend_deadline(len(postings))
             # Only the first page tells the total.
             total = total or int(page.get("total") or 0)
             now = datetime.now(UTC)
-            days = (_listing_posted_day(posting.get("postedOn"), now) for posting in postings)
             offset += PAGE_LIMIT
             if (
-                not any(day is not None and day.date() >= cutoff for day in days)
+                not any(_may_be_recent(posting.get("postedOn"), cutoff, now) for posting in postings)
                 or len(postings) < PAGE_LIMIT
-                or offset >= min(total, QUERY_TOTAL_CAP)
             ):
-                return
+                return True
+            if offset >= total:
+                return total != QUERY_TOTAL_CAP
 
     async def _exhaust_query(
         self,
@@ -1291,6 +1296,18 @@ def _listing_posted_day(label: object, now: datetime) -> datetime | None:
     back = 0 if today else 1 if yesterday else int(days)
     day = now.astimezone(UTC).date() - timedelta(days=back)
     return datetime(day.year, day.month, day.day, tzinfo=UTC)
+
+
+def _may_be_recent(label: object, cutoff: date, now: datetime) -> bool:
+    """Whether a listing's ``postedOn`` label leaves the posting's day on or
+    after ``cutoff``. "Posted 30+ Days Ago" is at least 30 days back; a label
+    of any other form says nothing."""
+    day = _listing_posted_day(label, now)
+    if day is not None:
+        return day.date() >= cutoff
+    if isinstance(label, str) and _POSTED_OVER_30_DAYS_RE.match(label):
+        return now.astimezone(UTC).date() - timedelta(days=30) >= cutoff
+    return True
 
 
 def _detail_prefix(match: re.Match[str]) -> str:
