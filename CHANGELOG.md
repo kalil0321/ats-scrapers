@@ -117,6 +117,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Fixed
 
+- Mercor: a listing refused to httpx (403 or 406) is read again through httpcloak.
+  The API's load balancer refuses httpx since December 2026.
 - Built In: a job that can be remote no longer lists Fully, Valais (CH), where
   Built In places an office written "Fully remote" (17 jobs, December 2026).
 - TikTok: a list that ends before its count (an empty or short page, or a

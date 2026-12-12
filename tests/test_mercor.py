@@ -21,6 +21,10 @@ These tests pin:
 from __future__ import annotations
 
 import asyncio
+import json
+import sys
+import types
+from typing import Any
 
 import httpx
 import pytest
@@ -308,3 +312,27 @@ def test_malformed_json_raises_clean_error(httpx_mock) -> None:
     httpx_mock.add_response(url=URL, text="<html>maintenance</html>")
     with pytest.raises(ScraperError, match="malformed JSON"):
         MercorScraper("any").fetch()
+
+
+class _CloakResponse:
+    def __init__(self, text: str) -> None:
+        self.status_code = 200
+        self.text = text
+        self.headers: dict[str, str] = {}
+
+
+def test_a_refused_plain_client_reads_through_httpcloak(httpx_mock, monkeypatch) -> None:
+    calls: list[dict[str, Any]] = []
+    module = types.ModuleType("httpcloak")
+
+    def get(url: str, **kwargs: Any) -> _CloakResponse:
+        calls.append({"url": url, **kwargs})
+        return _CloakResponse(json.dumps({"listings": [_listing()]}))
+
+    module.get = get  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "httpcloak", module)
+    httpx_mock.add_response(url=URL, status_code=403)
+    jobs = MercorScraper("any").fetch()
+    assert [job.title for job in jobs] == ["Senior Engineer"]
+    assert [call["url"] for call in calls] == [URL]
+    assert calls[0]["headers"]["Authorization"] == "Bearer"
