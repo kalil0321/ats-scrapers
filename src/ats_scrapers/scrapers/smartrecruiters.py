@@ -45,6 +45,8 @@ from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 if TYPE_CHECKING:
     from typing import Any
 
+    import httpx
+
     from ats_scrapers.fetch import Fetcher
     from ats_scrapers.models import JobLocation, WorkplaceType
 
@@ -89,6 +91,32 @@ _EMPLOYMENT_TYPE_MAP = {
 @ScraperRegistry.register(ATSType.SMARTRECRUITERS)
 class SmartRecruitersScraper(BaseScraper):
     ats = ATSType.SMARTRECRUITERS
+
+    def __init__(
+        self,
+        company_slug: str,
+        *,
+        timeout: float = 30.0,
+        include_descriptions: bool = True,
+        proxy: str | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+        changed_since: datetime | None = None,
+    ) -> None:
+        """With ``changed_since``, only the first pages of the listing are
+        read, while each lists a posting released at that time or later, and
+        only those postings and undated ones are returned. The listing comes newest first by
+        ``releasedDate``: a posting listed out of that order after the last
+        page read is missed."""
+        super().__init__(
+            company_slug,
+            timeout=timeout,
+            include_descriptions=include_descriptions,
+            proxy=proxy,
+            transport=transport,
+        )
+        if changed_since is not None and changed_since.utcoffset() is None:
+            raise ValueError("changed_since needs a time zone")
+        self.changed_since = changed_since
 
     def get_description(self, job: Job) -> str | None:
         if job.description:
@@ -146,8 +174,9 @@ class SmartRecruitersScraper(BaseScraper):
                     url, params={"limit": PAGE_LIMIT, "offset": offset},
                 )
                 content = payload.get("content", [])
-                all_jobs.extend(self._parse_job(item) for item in content)
-                if len(content) < PAGE_LIMIT:
+                recent = [item for item in content if self._is_recent(item)]
+                all_jobs.extend(self._parse_job(item) for item in recent)
+                if len(content) < PAGE_LIMIT or not recent:
                     break
                 offset += PAGE_LIMIT
 
@@ -157,6 +186,18 @@ class SmartRecruitersScraper(BaseScraper):
                     self._enrich_detail(fetch, sem, j) for j in all_jobs
                 ))
         return all_jobs
+
+    def _is_recent(self, item: dict[str, Any]) -> bool:
+        """Whether a posting was released since ``changed_since``, or may have
+        been: an undated one counts. Always without ``changed_since``."""
+        if self.changed_since is None:
+            return True
+        released = _parse_iso(item.get("releasedDate"))
+        if released is None:
+            return True
+        if released.tzinfo is None:
+            released = released.replace(tzinfo=UTC)
+        return released >= self.changed_since
 
     async def _enrich_detail(
         self,
