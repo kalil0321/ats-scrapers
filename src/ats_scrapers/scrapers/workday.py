@@ -637,8 +637,9 @@ class WorkdayScraper(BaseScraper):
         newest, so the first page without one ends the read. ``postedOn``
         counts days in the board's time zone, hence the day of margin.
 
-        False when recent postings may lie past the 2,000 a capped search
-        reaches: only a full read finds them."""
+        False when recent postings may lie past the 2,000 results a capped
+        search returns: the full read splits the search by facets to reach
+        them."""
         assert self.changed_since is not None
         cutoff = (self.changed_since - timedelta(days=1)).astimezone(UTC).date()
         offset, total = 0, 0

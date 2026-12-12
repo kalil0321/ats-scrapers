@@ -106,7 +106,7 @@ def test_a_capped_board_recent_to_its_last_page_is_read_whole(httpx_mock) -> Non
     WorkdayScraper(URL, include_descriptions=False, changed_since=datetime.now(UTC)).fetch()
 
     assert offsets[:100] == list(range(0, 2000, 20))
-    assert offsets[100] == 0
+    assert sorted(offsets[100:]) == list(range(0, 2000, 20))
 
 
 def test_each_page_read_adds_its_postings_time(httpx_mock) -> None:
