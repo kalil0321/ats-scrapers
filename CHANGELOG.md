@@ -7,6 +7,14 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- `WorkdayScraper(changed_since=...)` reads a board's pages in order while
+  each lists a posting from the day before that time or later, and returns
+  the postings they list. Boards list their newest postings first, a few in
+  groups that each start again from the newest; 20 of 24 sampled boards
+  were strictly in order (December 2026). A board whose recent postings
+  reach the 2,000-result cap of a search is read as without `changed_since`.
+  A posting closed since that time is not reported: only a whole read shows
+  it gone.
 - `EuresScraper(changed_since=...)` lists only the vacancies modified at or
   after that time: the portal sorts by modification time, so each slice is
   read page after page until an older vacancy, and split by place when it
