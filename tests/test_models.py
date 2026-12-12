@@ -31,6 +31,7 @@ def test_ats_type_includes_every_supported_platform() -> None:
         "homerun",
         "bizneo",
         "jobtoolz",
+        "adp_myjobs",
         # Big-tech custom careers systems
         "amazon", "apple", "bytedance", "google", "jd", "meta",
         "tesla", "tiktok", "uber", "usajobs",

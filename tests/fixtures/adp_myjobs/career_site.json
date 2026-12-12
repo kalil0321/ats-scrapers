@@ -1,0 +1,15 @@
+{
+ "id": "0fbf6fc9-122e-4831-9779-1940440f60ec",
+ "name": "ESA Careers External",
+ "domain": "esacareers",
+ "isMyJobsEnabled": true,
+ "clientName": "ESA Management, LLC",
+ "active": true,
+ "hideDaysPosted": false,
+ "settings": {
+  "externalId": "100301",
+  "externalDomain": "ESA-Careers",
+  "careerSiteType": "External"
+ },
+ "myJobsToken": "scrubbed-token"
+}

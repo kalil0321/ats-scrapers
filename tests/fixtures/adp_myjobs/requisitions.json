@@ -1,0 +1,302 @@
+[
+ {
+  "organizationalUnits": [],
+  "workLocations": [],
+  "postingLocations": [],
+  "requisitionLocations": [
+   {
+    "itemID": "5000016833006",
+    "address": {
+     "country": {
+      "codeValue": "USA",
+      "longName": "United States"
+     },
+     "cityName": "Charlotte",
+     "postalCode": "28277",
+     "lineOne": "13024 Ballantyne Corporate Place, Suite 1000",
+     "countrySubdivisionLevel1": {
+      "codeValue": "NC",
+      "longName": "North Carolina"
+     },
+     "geoCoordinate": {
+      "latitude": 35.0535496,
+      "longitude": -80.8211695999999
+     }
+    },
+    "nameCode": {
+     "codeValue": "HDQT",
+     "longName": "Corporate Headquarters"
+    },
+    "postingIndicator": true,
+    "primaryIndicator": true
+   }
+  ],
+  "careerSiteDomains": [
+   "esacareers"
+  ],
+  "jobDescription": "<p><strong>POSITION PURPOSE AND SUMMARY</strong></p><p>Responsible for inside sales, lead qualification and scoring, and personalized account management services to large strategic accounts as assigned by Senior Director, Account Services Group.</p><p><strong>MAJOR / KEY JOB DUTIES</strong></p><p>• Account Services Coordinator is responsible for driving top line revenue of the entire ESA hotel portfolio using inside sales methods to identify and win new business opportunities, as directed by Senior Director, Account Services Group.<br />• Serves as the centralized focal point for lead qualification, scoring, prioritization and distribution for the sales force.<br />• Provides a high level of personalized service to significant regional and multi-regional accounts assigned by Senior Director, Account Services Group.<br />• Possess fundamental understanding of accounting, revenue management, guest relations practices and policies in order to effectively provide service in these areas.<br />• Other Duties as required</p><p><strong>OTHER DUTIES</strong></p>",
+  "jobQualifications": "<p><strong>MINIMUM QUALIFICATIONS</strong></p><p>• 4-year college degree from an accredited institution, preferred.<br />• Must be able to work a flexible schedule to include infrequent evening and/or weekend meetings.  <br />• Must have a valid driver’s license and reliable transportation.  <br />• Excellent verbal and written communication, effective listening and presentation skills.<br />• Must be proactive and knowledgeable of creative sales maximization skills to fulfill a hotel's need dates, seasonality, patterns, or strategic objectives. <br />• Must be self-motivated with strong time management skills and keen abilities to set and achieve priorities. </p><p><strong>PREFERRED QUALIFICATIONS</strong></p><p>• Hotel administration or sales experience a plus but not required (preferably in the extended stay niche). <br />• Strong problem solving skills, ability to effectively manage multiple tasks simultaneously, function well under pressure, delegate effectively, and ability to remain positive and constructive under stress.</p><p><strong> KNOWLEDGE, SKILLS, ABILITIES &amp; COMPETENCIES</strong></p><p><strong><br />LANGUAGE SKILLS:</strong></p>",
+  "postingDate": "2026-12-08T20:29:53Z",
+  "clientRequisitionID": "19-175569",
+  "jobTitle": "Account Services Coordinator",
+  "reqId": "5001242264806",
+  "easyApplyEnabled": false,
+  "type": "Normal",
+  "publishedJobTitle": "Account Services Coordinator",
+  "canApply": true
+ },
+ {
+  "organizationalUnits": [],
+  "workLocations": [],
+  "postingLocations": [],
+  "requisitionLocations": [
+   {
+    "itemID": "5000016780506",
+    "address": {
+     "country": {
+      "codeValue": "USA",
+      "longName": "United States"
+     },
+     "cityName": "Phoenix",
+     "postalCode": "85040",
+     "lineOne": "3421 E. Elwood St.",
+     "countrySubdivisionLevel1": {
+      "codeValue": "AZ",
+      "longName": "Arizona"
+     },
+     "geoCoordinate": {
+      "latitude": 33.4040693,
+      "longitude": -112.029752
+     }
+    },
+    "nameCode": {
+     "codeValue": "316",
+     "longName": "Phoenix - Airport -316"
+    },
+    "postingIndicator": true,
+    "primaryIndicator": false
+   },
+   {
+    "itemID": "5000016788806",
+    "address": {
+     "country": {
+      "codeValue": "USA",
+      "longName": "United States"
+     },
+     "cityName": "Alexandria",
+     "postalCode": "22312",
+     "lineOne": "205 North Breckinridge Place",
+     "countrySubdivisionLevel1": {
+      "codeValue": "VA",
+      "longName": "Virginia"
+     },
+     "geoCoordinate": {
+      "latitude": 38.8218452,
+      "longitude": -77.1542683999999
+     }
+    },
+    "nameCode": {
+     "codeValue": "768",
+     "longName": "Washington, D.C. - Alexandria - Landmark -768"
+    },
+    "postingIndicator": true,
+    "primaryIndicator": false
+   },
+   {
+    "itemID": "5000016824206",
+    "address": {
+     "country": {
+      "codeValue": "USA",
+      "longName": "United States"
+     },
+     "cityName": "Irving",
+     "postalCode": "75063",
+     "lineOne": "7825 Heathrow Dr.",
+     "countrySubdivisionLevel1": {
+      "codeValue": "TX",
+      "longName": "Texas"
+     },
+     "geoCoordinate": {
+      "latitude": 32.9117167,
+      "longitude": -96.9907197
+     }
+    },
+    "nameCode": {
+     "codeValue": "9706",
+     "longName": "Dallas - DFW Airport N. -9706"
+    },
+    "postingIndicator": true,
+    "primaryIndicator": false
+   },
+   {
+    "itemID": "5000016830506",
+    "address": {
+     "country": {
+      "codeValue": "USA",
+      "longName": "United States"
+     },
+     "cityName": "Orlando",
+     "postalCode": "32819",
+     "lineOne": "8750 Universal Blvd.",
+     "countrySubdivisionLevel1": {
+      "codeValue": "FL",
+      "longName": "Florida"
+     },
+     "geoCoordinate": {
+      "latitude": 28.4630493,
+      "longitude": -81.4608559999999
+     }
+    },
+    "nameCode": {
+     "codeValue": "9841",
+     "longName": "Orlando - Convention Center - Universal Blvd. -9841"
+    },
+    "postingIndicator": true,
+    "primaryIndicator": false
+   },
+   {
+    "itemID": "5000016833006",
+    "address": {
+     "country": {
+      "codeValue": "USA",
+      "longName": "United States"
+     },
+     "cityName": "Charlotte",
+     "postalCode": "28277",
+     "lineOne": "13024 Ballantyne Corporate Place, Suite 1000",
+     "countrySubdivisionLevel1": {
+      "codeValue": "NC",
+      "longName": "North Carolina"
+     },
+     "geoCoordinate": {
+      "latitude": 35.0535496,
+      "longitude": -80.8211695999999
+     }
+    },
+    "nameCode": {
+     "codeValue": "HDQT",
+     "longName": "Corporate Headquarters"
+    },
+    "postingIndicator": true,
+    "primaryIndicator": true
+   }
+  ],
+  "careerSiteDomains": [
+   "esacareers"
+  ],
+  "jobDescription": "<p><strong><span>POSITION SUMMARY</span></strong></p>\n<p><span>Directly accountable for maximizing the revenues of the hotels within their region. The position is integral to the success of each hotel's revenue management system.  The position will play a lead role in the development and implementation of each hotel's yield strategies.</span></p>\n<p> </p>\n<p><strong><span>REPORTING LINE</span></strong></p>\n<p><span>Directly to Senior Director of Revenue Management.  Position will interact with Regional Director of Operations, Regional Director of Sales,  VP of Sales, EVP of Operations, and other members of ESA's management team as required.</span></p>\n<p> </p>\n<p><strong><span>PRIMARY RESPONSIBILITIES</span></strong></p>\n<p><span>The Regional Revenue Manager is responsible for:</span></p>",
+  "jobQualifications": "<p><span><strong>Education</strong>: B.S./B.A. Business, Hotel Management, or Statistics preferred</span></p>\n<p><span><strong>Experience</strong>: Minimum three years of experience as a multi-unit Director of Revenue Management or equivalent.</span></p>\n<p><span><strong>Other</strong>: Must possess superior analytical and interpersonal skills; sound knowledge of the discipline of Revenue Management; in-depth knowledge of reservations and sales and marketing, including the Global Distribution Network; working knowledge of hotel financial statements; and excellent writing/presentation skills. Incumbent must also be proficient in the use of a hotel specific Property Management Systems. Must be highly proficient with Excel.</span></p>",
+  "postingDate": "2026-11-24T00:49:16Z",
+  "clientRequisitionID": "19-175246",
+  "jobTitle": "Regional Revenue Mgr (Remote)",
+  "reqId": "5001240037906",
+  "easyApplyEnabled": false,
+  "workLevelCode": "Full-time",
+  "type": "Normal",
+  "publishedJobTitle": "Regional Revenue Mgr (Remote)",
+  "canApply": true
+ },
+ {
+  "organizationalUnits": [],
+  "workLocations": [],
+  "postingLocations": [],
+  "requisitionLocations": [
+   {
+    "itemID": "5000410860006",
+    "address": {
+     "country": {
+      "codeValue": "USA",
+      "longName": "United States"
+     },
+     "cityName": "Houston",
+     "postalCode": "77004",
+     "lineOne": "3710 Scott St",
+     "countrySubdivisionLevel1": {
+      "codeValue": "TX",
+      "longName": "Texas"
+     },
+     "geoCoordinate": {
+      "latitude": 29.7209034,
+      "longitude": -95.3677843999999
+     }
+    },
+    "nameCode": {
+     "codeValue": "60033",
+     "longName": "9039-3710 Scott St-60033"
+    },
+    "aliasNames": [
+     {
+      "nameValue": "",
+      "typeCode": {
+       "codeValue": "HTX007"
+      }
+     }
+    ],
+    "postingIndicator": false,
+    "primaryIndicator": true
+   }
+  ],
+  "careerSiteDomains": [
+   "wendys"
+  ],
+  "jobDescription": "<ul> <p><strong>Location:</strong> 3710 Scott St, Houston, Texas 77004</p></ul>",
+  "postingDate": "2025-09-17T14:47:46Z",
+  "clientRequisitionID": "WEN-1304",
+  "jobTitle": "Team Member-SCOTT ST-W033",
+  "reqId": "5001151050106",
+  "easyApplyEnabled": false,
+  "workLevelCode": "Part-time",
+  "type": "Normal",
+  "publishedJobTitle": "Team Member-SCOTT ST-W033",
+  "gridControl": "NA",
+  "canApply": true,
+  "jobQualifications": null
+ },
+ {
+  "organizationalUnits": [],
+  "workLocations": [],
+  "postingLocations": [],
+  "requisitionLocations": [
+   {
+    "itemID": "5000035881206",
+    "address": {
+     "country": {
+      "codeValue": "USA",
+      "longName": "United States"
+     },
+     "cityName": "Mount Vernon",
+     "postalCode": "65712",
+     "lineOne": "1205 Industrial Park Drive, Mount Vernon",
+     "countrySubdivisionLevel1": {
+      "codeValue": "MO",
+      "longName": "Missouri"
+     },
+     "geoCoordinate": {
+      "latitude": 37.09837,
+      "longitude": -93.770372
+     }
+    },
+    "nameCode": {
+     "codeValue": "10032",
+     "longName": "Mt Vernon MO"
+    },
+    "postingIndicator": true,
+    "primaryIndicator": true
+   }
+  ],
+  "careerSiteDomains": [
+   "hendrickson"
+  ],
+  "jobDescription": "Accounting -  Finance Management - HUS-190<br />Accounting -  Finance Management - HUS-190",
+  "clientRequisitionID": "26-1384",
+  "jobTitle": "Controller",
+  "reqId": "5001232599506",
+  "easyApplyEnabled": false,
+  "workLevelCode": "Full-time",
+  "type": "Normal",
+  "publishedJobTitle": "Controller",
+  "gridControl": "001",
+  "canApply": true,
+  "jobQualifications": null
+ }
+]

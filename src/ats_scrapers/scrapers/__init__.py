@@ -9,6 +9,7 @@ kept outside the public scraper API so each scraper stays usable on its own.
 """
 
 from ats_scrapers.scrapers.adp import ADPWorkforceNowScraper
+from ats_scrapers.scrapers.adp_myjobs import ADPMyJobsScraper
 from ats_scrapers.scrapers.amazon import AmazonScraper
 from ats_scrapers.scrapers.apple import AppleScraper
 from ats_scrapers.scrapers.applicantpro import ApplicantProScraper
@@ -119,6 +120,7 @@ from ats_scrapers.scrapers.ycombinator import YCombinatorScraper
 from ats_scrapers.scrapers.zoho_recruit import ZohoRecruitScraper
 
 __all__ = [
+    "ADPMyJobsScraper",
     "ADPWorkforceNowScraper",
     "AmazonScraper",
     "AppleScraper",

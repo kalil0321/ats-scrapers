@@ -280,6 +280,11 @@ RESOLVES = [
         "https://jobs.abeienergy.bizneo.cloud",
     ),
     (
+        "https://myjobs.adp.com/wendys/cx/job-details?reqId=5001151050106",
+        ATSType.ADP_MYJOBS,
+        "wendys",
+    ),
+    (
         "https://quick.jobtoolz.com/nl/crew-member",
         ATSType.JOBTOOLZ,
         "quick",

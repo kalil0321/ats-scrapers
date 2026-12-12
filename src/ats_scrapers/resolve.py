@@ -103,6 +103,7 @@ _PATH_HOSTS: dict[str, ATSType] = {
     "jobs.gem.com": ATSType.GEM,
     "ats.rippling.com": ATSType.RIPPLING,
     "apply.clearcompany.com": ATSType.CLEARCOMPANY,
+    "myjobs.adp.com": ATSType.ADP_MYJOBS,
 }
 
 # Subdomain tenants: https://{slug}.{suffix}/...
