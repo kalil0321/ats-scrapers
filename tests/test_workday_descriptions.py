@@ -199,8 +199,9 @@ def test_detail_reports_each_location_and_attendance(monkeypatch: pytest.MonkeyP
     assert job.posted_at.date().isoformat() == "2026-01-01"
     assert job.application_deadline.date().isoformat() == "2026-03-01"
     assert [(p.label, p.country_iso, p.is_primary) for p in job.locations] == [
-        ("Basel, CH", "CH", True), ("Nice, France", None, False),
+        ("Basel, CH", "CH", True), ("Nice, France", "FR", False),
     ]
+    assert job.country_iso == "CH"
     assert len(site.requests) == 1
 
 

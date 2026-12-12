@@ -1,0 +1,39 @@
+{
+ "jobPostingInfo": {
+  "id": "7d39606739961000f6557ea776ca0000",
+  "title": "Salesforce  Technical Architect (FINS Domain)",
+  "jobDescription": "<p><i>To get the best candidate experience, please consider applying for a maximum of 3 roles within 12 months to ensure you are not duplicating efforts.</i></p>",
+  "location": "India - Mumbai",
+  "additionalLocations": [
+   "India - Gurgaon"
+  ],
+  "postedOn": "Posted Today",
+  "startDate": "2026-12-12",
+  "timeType": "Full time",
+  "jobReqId": "JR369891",
+  "jobPostingId": "Salesforce-Technical-Architect_JR369891",
+  "jobPostingSiteId": "External_Career_Site",
+  "country": {
+   "descriptor": "India",
+   "id": "c4f78be1a8f14da0ab49ce1162348a5e"
+  },
+  "canApply": true,
+  "posted": true,
+  "includeResumeParsing": true,
+  "jobRequisitionLocation": {
+   "descriptor": "India - Mumbai",
+   "country": {
+    "descriptor": "India",
+    "id": "c4f78be1a8f14da0ab49ce1162348a5e",
+    "alpha2Code": "IN"
+   }
+  },
+  "remoteType": "Office - Flexible",
+  "externalUrl": "https://salesforce.wd12.myworkdayjobs.com/External_Career_Site/job/India---Mumbai/Salesforce-Technical-Architect_JR369891",
+  "questionnaireId": "ef39582c47e61001a217bf87a7a20000"
+ },
+ "hiringOrganization": {
+  "name": "611 salesforce.com India Private Limited",
+  "url": ""
+ }
+}
