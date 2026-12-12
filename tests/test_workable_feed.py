@@ -91,8 +91,8 @@ def test_groups_a_posting_listed_once_per_location(feed_file: Path) -> None:
         (None, None, "CA", None),
     ]
     assert job.workplace_type is None
-    # Two countries: left to the location text.
-    assert job.country_iso is None
+    # Two countries: the job takes its primary place's.
+    assert job.country_iso == "US"
     # One remote entry makes the posting remote.
     assert job.is_remote is True
     assert job.posted_at == datetime(2026, 11, 13, 16, 20, 57, tzinfo=UTC)

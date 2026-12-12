@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from ats_scrapers.scrapers._job_places import country_from_name, job_location, label_country
+from ats_scrapers.models import JobLocation
+from ats_scrapers.scrapers._job_places import (
+    country_from_name,
+    job_location,
+    label_country,
+    places_text,
+)
 
 
 @pytest.mark.parametrize(
@@ -72,3 +78,26 @@ def test_alpha3_label_endings_are_read_when_asked() -> None:
 def test_a_structured_country_field_reads_aliases() -> None:
     place = job_location("London office", city="London", country="UK")
     assert place is not None and place.country_iso == "GB"
+
+
+@pytest.mark.parametrize(
+    ("text", "labels", "expected"),
+    [
+        # The source's text first, then each place it does not name yet.
+        ("Montréal, QC", ["Paris, France", "Montréal, QC"], "Montréal, QC; Paris, France"),
+        ("Remote", ["New York, NY", "London"], "Remote; New York, NY; London"),
+        # One place: the source's text stays, even when the label differs.
+        ("Remote", ["US"], "Remote"),
+        # A rollup gives way to the places; without places it stays.
+        ("3 Locations", ["Berlin", "Munich"], "Berlin; Munich"),
+        ("Mehrere Standorte", ["Hamburg", "Zürich"], "Hamburg; Zürich"),
+        ("3 Locations", [], "3 Locations"),
+        # Text joined with " | " keeps that separator; case does not make a new place.
+        ("Berlin | Munich", ["berlin", "Hamburg"], "Berlin | Munich | Hamburg"),
+        (None, ["Berlin", "Berlin", "Munich"], "Berlin; Munich"),
+        (None, [], None),
+    ],
+)
+def test_places_text_names_every_place(text, labels, expected) -> None:
+    places = [JobLocation(label=label) for label in labels]
+    assert places_text(text, places) == expected

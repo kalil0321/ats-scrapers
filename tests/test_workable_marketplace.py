@@ -182,7 +182,7 @@ def test_unknown_country_left_unset(httpx_mock) -> None:
     httpx_mock.add_response(url=API_RE, json=_page([job], None, 1))
     j = _scraper().fetch()[0]
     assert j.country_iso is None
-    assert j.location == "Nowhere, Atlantis"
+    assert j.location == "Nowhere, Atlantis | Boise, Idaho, United States"
 
 
 @pytest.mark.parametrize(

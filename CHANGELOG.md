@@ -96,6 +96,17 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Changed
 
+- Places follow one rule across scrapers. `location` names every place a
+  posting lists: Lever, Ashby, Breezy, OnApply and the Workable marketplace
+  gave only the primary place, and now add the others after it (Wellfound
+  joins with `; ` instead of `, `). A rollup such as "Mehrere Standorte"
+  gives way to the places. With one place the text is unchanged.
+- A job's `country_iso` is its primary place's country whenever the scraper
+  lists places with countries, so a posting in several countries no longer
+  leaves it empty. Country codes are upper-cased, `UK` becomes `GB`, `EL`
+  becomes `GR`, and any other value that is not two letters is dropped.
+- docs/JOB_SCHEMA.md says how `location`, `locations` and `country_iso`
+  relate.
 - `global_id` carries the board for the providers whose job ids repeat
   across employers (Avature, BambooHR, Beisen, Cornerstone, Eightfold, iCIMS,
   Jobvite, Personio, Phenom, SuccessFactors, Taleo):

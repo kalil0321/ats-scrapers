@@ -45,7 +45,12 @@ from ats_scrapers.scrapers._details import (
     with_known,
 )
 from ats_scrapers.scrapers._engagement import engagement_from_label
-from ats_scrapers.scrapers._job_places import distinct_places, job_location, workplace_type
+from ats_scrapers.scrapers._job_places import (
+    distinct_places,
+    job_location,
+    places_text,
+    workplace_type,
+)
 from ats_scrapers.scrapers._public_page import PAGE_CHECK_ATTEMPTS, page_is_gone
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -325,14 +330,15 @@ class LeverScraper(BaseScraper):
         # ``hybrid`` stays None — neither purely remote nor onsite.
 
         created_at = _parse_ms(item.get("createdAt"))
+        places = _lever_places(categories, item.get("country"))
         return Job(
             url=item["hostedUrl"],
             title=item["text"],
             company=self.tenant,
             ats_type=ATSType.LEVER,
             ats_id=item["id"],
-            location=categories.get("location"),
-            locations=_lever_places(categories, item.get("country")),
+            location=places_text(categories.get("location"), places),
+            locations=places,
             workplace_type=workplace_type(source_mode),
             country_iso=_country_iso(item.get("country")),
             department=categories.get("department"),

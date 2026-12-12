@@ -27,7 +27,12 @@ from ats_scrapers.exceptions import (
 )
 from ats_scrapers.models import ATSType, EmploymentType, EngagementType, Job, JobLocation
 from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
-from ats_scrapers.scrapers._job_places import country_from_name, distinct_places, job_location
+from ats_scrapers.scrapers._job_places import (
+    country_from_name,
+    distinct_places,
+    job_location,
+    places_text,
+)
 from ats_scrapers.scrapers._posting_detail import body_text, fill_missing, job_posting
 from ats_scrapers.scrapers._slug import require_host_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -223,7 +228,7 @@ class OnapplyScraper(BaseScraper):
             company=self.company_name,
             ats_type=self.ats,
             ats_id=job_id,
-            location=_text(listing.get("city")) or (places[0].label if places else None),
+            location=places_text(listing.get("city"), places),
             locations=places,
             country_iso=countries.pop() if len(countries) == 1 else None,
             department=_text(listing.get("department")),

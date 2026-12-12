@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 
 from ats_scrapers.models import JobLocation, WorkplaceType
@@ -251,3 +252,31 @@ def job_location(
 
 def distinct_places(places: Iterable[JobLocation | None]) -> list[JobLocation] | None:
     return list(dict.fromkeys(place for place in places if place is not None)) or None
+
+
+_ROLLUP = re.compile(
+    r"\d+\s+(?:locations?|places|sites|offices|standorte)|(?:multiple|several|various) locations?"
+    r"|mehrere standorte",
+    re.IGNORECASE,
+)
+
+
+def places_text(text: object, places: Iterable[JobLocation] | None, sep: str = "; ") -> str | None:
+    """``location`` naming every place: the source's own text, then the label of
+    each place it does not name yet. With one place the source's text stays as
+    it is. A rollup such as "3 Locations" gives way to the places it stands for."""
+    labels = list(dict.fromkeys(place.label for place in places or ()))
+    own = _text(text)
+    if own and labels and _ROLLUP.fullmatch(own):
+        own = None
+    if own and len(labels) <= 1:
+        return own
+    named = {part.strip().casefold() for part in re.split(r"[;|]", own or "")}
+    if own and " | " in own:
+        sep = " | "
+    parts = [own] if own else []
+    for label in labels:
+        if label.casefold() not in named:
+            named.add(label.casefold())
+            parts.append(label)
+    return sep.join(parts) or None
