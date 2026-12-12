@@ -117,6 +117,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Fixed
 
+- Built In: a job that can be remote no longer lists Fully, Valais (CH), where
+  Built In places an office written "Fully remote" (17 jobs, December 2026).
 - TikTok: a list that ends before its count (an empty or short page, or a
   refused page after the first) is read again once, then fails the run instead
   of returning part of the list. A refused first page fails at once. ByteDance
