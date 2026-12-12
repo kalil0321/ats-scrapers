@@ -18,10 +18,11 @@ from ats_scrapers.scrapers.oracle import OracleScraper
 FIXTURES = Path(__file__).parent / "fixtures" / "oracle_details"
 
 SLUG = "https://jpmc.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1001"
-DETAIL = (
+DESCRIPTION = (
     "https://jpmc.fa.oraclecloud.com/hcmRestApi/resources/latest/"
     "recruitingCEJobRequisitionDetails?finder=ById%3BId%3D{id}&onlyData=true"
 )
+DETAIL = DESCRIPTION + "&expand=secondaryLocations"
 LIVE_ID = "210630654"
 # Open in 2024, no longer posted.
 CLOSED_ID = "210531572"
@@ -61,6 +62,7 @@ def test_live_posting_is_returned_filled_from_its_url_and_id(httpx_mock) -> None
         "Asset Management - Java Developer, Operations Technology - Associate/Vice President"
     )
     assert result.location == "Shanghai, China"
+    assert result.country_iso == "CN"
     assert result.team == "Software Engineering"
     assert result.employment_type == "FULL_TIME"
     assert result.commitment == "Full time"
@@ -80,6 +82,37 @@ def test_live_posting_is_returned_filled_from_its_url_and_id(httpx_mock) -> None
     kept = ("url", "company", "ats_id", "global_id", "fetched_at")
     assert [getattr(result, name) for name in kept] == [getattr(job, name) for name in kept]
     assert job == before
+
+
+def test_every_place_of_a_multi_country_posting(httpx_mock) -> None:
+    base = "https://ebwg.fa.us2.oraclecloud.com"
+    httpx_mock.add_response(
+        url=(
+            f"{base}/hcmRestApi/resources/latest/recruitingCEJobRequisitionDetails"
+            "?finder=ById%3BId%3D19624&onlyData=true&expand=secondaryLocations"
+        ),
+        json=json.loads(_fixture("multi_place.json")),
+    )
+    job = _job(
+        "19624",
+        url=f"{base}/hcmUI/CandidateExperience/en/sites/CX/job/19624",
+        ats_id="ebwg.fa.us2.oraclecloud.com:19624",
+        location="Omaha, NE, United States",
+    )
+
+    result = OracleScraper(f"{base}/hcmUI/CandidateExperience/en/sites/CX").get_details(job)
+
+    assert [(p.label, p.country_iso, p.is_primary) for p in result.locations or []] == [
+        ("Omaha, NE, United States", "US", True),
+        ("Timisoara, Timis, Romania", "RO", False),
+        ("Norcross, GA, United States", "US", False),
+    ]
+    assert result.location == (
+        "Omaha, NE, United States; Timisoara, Timis, Romania; Norcross, GA, United States"
+    )
+    assert result.country_iso == "US"
+    assert result.workplace_type == "hybrid"
+    assert result.application_deadline == datetime(2026, 12, 31, 22, 55, tzinfo=UTC)
 
 
 def test_detail_is_one_request_without_a_site_number(httpx_mock) -> None:
@@ -258,8 +291,8 @@ def test_a_record_the_parser_cannot_read_is_a_failure(httpx_mock, monkeypatch) -
 
 
 def test_get_description_still_reads_the_shared_detail(httpx_mock) -> None:
-    httpx_mock.add_response(url=DETAIL.format(id=LIVE_ID), json=_live())
-    httpx_mock.add_response(url=DETAIL.format(id=CLOSED_ID), text=_fixture("closed.json"))
+    httpx_mock.add_response(url=DESCRIPTION.format(id=LIVE_ID), json=_live())
+    httpx_mock.add_response(url=DESCRIPTION.format(id=CLOSED_ID), text=_fixture("closed.json"))
     scraper = OracleScraper(SLUG)
     job = _job()
 

@@ -44,9 +44,10 @@ import httpx
 
 from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
 from ats_scrapers.fetch import borrowed_transport, proxy_url_from_env
-from ats_scrapers.models import ATSType, Job
+from ats_scrapers.models import ATSType, Job, JobLocation, WorkplaceType
 from ats_scrapers.scrapers._details import response_error, transport_error
 from ats_scrapers.scrapers._engagement import engagement_from_label
+from ats_scrapers.scrapers._job_places import _ALPHA2, job_location
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -77,15 +78,17 @@ _TAG_RE = re.compile(r"<[^>]+>")
 
 logger = logging.getLogger(__name__)
 
-# Oracle's ``WorkplaceTypeCode`` is a stable enum string — map to the
-# canonical remote flag. ``ORA_HYBRID`` stays None (neither purely
-# remote nor onsite).
-_REMOTE_BY_CODE = {
-    "ORA_REMOTE": True,
-    "ORA_FULL_TIME_REMOTE": True,
-    "ORA_ON_SITE": False,
-    "ORA_ONSITE": False,
+# ``WorkplaceTypeCode`` is a stable code; the ``WorkplaceType`` label is
+# translated. A requisition without a code states no arrangement, although
+# the site's facet counts it as on-site.
+_WORKPLACE_BY_CODE: dict[str, WorkplaceType] = {
+    "ORA_ON_SITE": "onsite",
+    "ORA_ONSITE": "onsite",
+    "ORA_HYBRID": "hybrid",
+    "ORA_REMOTE": "remote",
+    "ORA_FULL_TIME_REMOTE": "remote",
 }
+_REMOTE_BY_WORKPLACE = {"onsite": False, "remote": True}
 
 # WorkerType / JobType / JobSchedule labels → canonical employment-type
 # enum. Oracle tenants pick from a freeform-ish vocabulary; match against
@@ -177,7 +180,7 @@ class OracleScraper(BaseScraper):
             raise DetailFetchError(
                 "Oracle job has no requisition id", status_code=None, url=str(job.url)
             )
-        url = _detail_request_url(base, source_id)
+        url = _detail_request_url(base, source_id, places=True)
         response = self._request_detail(url)
         detail = _detail_answer(url, response)
         if detail is None:
@@ -526,7 +529,8 @@ class OracleScraper(BaseScraper):
             "finder": finder,
             # Without `expand=requisitionList`, the response only contains
             # search-context metadata (facets, totalCount), not actual jobs.
-            "expand": "requisitionList",
+            # The places past the primary are a child of each requisition.
+            "expand": "requisitionList.secondaryLocations",
         }
         async with self._listing_gate:
             return await fetch.get_json(api, params=params, gone=_subscription_suspended)
@@ -548,13 +552,20 @@ class OracleScraper(BaseScraper):
             else None
         )
 
-        # ``WorkplaceTypeCode`` is a stable enum (``ORA_REMOTE`` /
-        # ``ORA_ON_SITE`` / ``ORA_HYBRID``); the textual ``WorkplaceType``
-        # field is locale-dependent. Use the code.
         workplace_code = item.get("WorkplaceTypeCode")
-        is_remote: bool | None = None
-        if isinstance(workplace_code, str):
-            is_remote = _REMOTE_BY_CODE.get(workplace_code.strip().upper())
+        workplace = (
+            _WORKPLACE_BY_CODE.get(workplace_code.strip().upper())
+            if isinstance(workplace_code, str)
+            else None
+        )
+        is_remote = _REMOTE_BY_WORKPLACE.get(workplace) if workplace else None
+        places = _places(item)
+        location = (
+            "; ".join(place.label for place in places) if places else item.get("PrimaryLocation")
+        )
+        country = (places[0].country_iso if places else None) or _alpha2(
+            item.get("PrimaryLocationCountry")
+        )
 
         # Department — Oracle tenants populate one of these three; pick
         # the most specific available.
@@ -617,7 +628,10 @@ class OracleScraper(BaseScraper):
             company=company,
             ats_type=ATSType.ORACLE,
             ats_id=ats_id,
-            location=item.get("PrimaryLocation"),
+            location=location,
+            country_iso=country,
+            locations=places,
+            workplace_type=workplace,
             is_remote=is_remote,
             department=department,
             team=team,
@@ -636,12 +650,15 @@ def _detail_url(base: str) -> str:
     return f"{base}/hcmRestApi/resources/latest/recruitingCEJobRequisitionDetails"
 
 
-def _detail_params(source_id: str) -> dict[str, str]:
-    return {"finder": f"ById;Id={source_id}", "onlyData": "true"}
+def _detail_params(source_id: str, *, places: bool = False) -> dict[str, str]:
+    params = {"finder": f"ById;Id={source_id}", "onlyData": "true"}
+    if places:
+        params["expand"] = "secondaryLocations"
+    return params
 
 
-def _detail_request_url(base: str, source_id: str) -> str:
-    return str(httpx.URL(_detail_url(base), params=_detail_params(source_id)))
+def _detail_request_url(base: str, source_id: str, *, places: bool = False) -> str:
+    return str(httpx.URL(_detail_url(base), params=_detail_params(source_id, places=places)))
 
 
 def _detail_record(data: Any) -> dict[str, Any] | None:
@@ -751,6 +768,34 @@ def _unwrap(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], int | None]:
     if not isinstance(reqs, list):
         return [], item0.get("TotalJobsCount")
     return reqs, item0.get("TotalJobsCount")
+
+
+def _places(item: dict[str, Any]) -> list[JobLocation] | None:
+    """The primary location, then the requisition's other locations."""
+    primary = _place(item.get("PrimaryLocation"), item.get("PrimaryLocationCountry"), primary=True)
+    places = [primary] if primary else []
+    others = item.get("secondaryLocations")
+    for entry in others if isinstance(others, list) else ():
+        if not isinstance(entry, dict):
+            continue
+        place = _place(
+            entry.get("Name"), entry.get("CountryCode"), primary=False if primary else None
+        )
+        if place and all(place.label != known.label for known in places):
+            places.append(place)
+    return places or None
+
+
+def _place(name: object, country: object, *, primary: bool | None) -> JobLocation | None:
+    # Without a name, job_location would name the place after its country code.
+    if not isinstance(name, str) or not name.strip():
+        return None
+    return job_location(name, country_code=country, primary=primary)
+
+
+def _alpha2(value: object) -> str | None:
+    code = value.strip().upper() if isinstance(value, str) else None
+    return code if code in _ALPHA2 else None
 
 
 def _primary_locations(items: list[dict[str, Any]]) -> set[str]:

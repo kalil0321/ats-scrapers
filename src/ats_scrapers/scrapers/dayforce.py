@@ -17,8 +17,9 @@ from urllib.parse import urlparse
 from pydantic import HttpUrl, ValidationError
 
 from ats_scrapers.exceptions import ScraperError
-from ats_scrapers.models import ATSType, EmploymentType, Job
+from ats_scrapers.models import ATSType, EmploymentType, Job, JobLocation
 from ats_scrapers.scrapers._job_classification import classification_label, education_level
+from ats_scrapers.scrapers._job_places import job_location
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -92,6 +93,7 @@ _COUNTRY_METADATA: dict[str, tuple[str, str]] = {
     for iso2, iso3, region in _COUNTRY_CODES
     for code in (iso2, iso3)
 }
+_CONTINENTS = {iso2: region for iso2, _, region in _COUNTRY_CODES}
 
 
 @ScraperRegistry.register(ATSType.DAYFORCE)
@@ -238,9 +240,9 @@ class DayforceScraper(BaseScraper):
             or _string(item.get("ParentCompanyName"))
             or self.tenant
         )
-        country = _string(item.get("Country"))
-        country_metadata = _COUNTRY_METADATA.get(country.upper()) if country else None
         location = _location(item)
+        place = _place(item, location)
+        country = place.country_iso if place else None
         virtual = item.get("IsVirtualLocation")
         is_remote = (
             virtual
@@ -278,8 +280,9 @@ class DayforceScraper(BaseScraper):
             ats_type=ATSType.DAYFORCE,
             ats_id=ats_id,
             location=location,
-            country_iso=country_metadata[0] if country_metadata else None,
-            region=country_metadata[1] if country_metadata else None,
+            country_iso=country,
+            region=_CONTINENTS.get(country) if country else None,
+            locations=[place] if place else None,
             is_remote=is_remote,
             employment_type=_employment_type(employment_label),
             department=_string(item.get("JobFamily")),
@@ -375,6 +378,18 @@ def _select_job_variant(
     if len(locations) > 1:
         raw["AllLocations"] = locations
     selected_job.raw = raw or None
+    # The feed names no primary place: the job's country is its first row's.
+    places: list[JobLocation] = []
+    for job, _ in variants:
+        for place in job.locations or ():
+            if all(place.label != known.label for known in places):
+                places.append(place)
+    if places:
+        country = places[0].country_iso
+        selected_job.locations = places
+        selected_job.location = "; ".join(place.label for place in places)
+        selected_job.country_iso = country
+        selected_job.region = _CONTINENTS.get(country) if country else None
     return selected_job
 
 
@@ -528,6 +543,14 @@ def _location(item: dict[str, Any]) -> str | None:
         if value
     ]
     return ", ".join(dict.fromkeys(parts)) or None
+
+
+def _place(item: dict[str, Any], label: str | None) -> JobLocation | None:
+    if not label:
+        return None
+    return job_location(
+        label, city=item.get("City"), region=item.get("State"), country=item.get("Country")
+    )
 
 
 def _employment_type(value: str | None) -> EmploymentType | None:

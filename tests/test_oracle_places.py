@@ -1,0 +1,133 @@
+"""Oracle places on a recorded listing page of ACI Worldwide: the primary
+location, the requisition's other locations, their countries and the
+workplace code."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from ats_scrapers.models import Job, JobLocation
+from ats_scrapers.scrapers.oracle import OracleScraper
+
+FIXTURE = Path(__file__).parent / "fixtures" / "oracle_listing" / "multi_place.json"
+BASE = "https://ebwg.fa.us2.oraclecloud.com"
+LISTING = (
+    f"{BASE}/hcmRestApi/resources/latest/recruitingCEJobRequisitions?onlyData=true"
+    "&finder=findReqs%3BsiteNumber%3DCX%2Climit%3D200%2Coffset%3D0"
+    "&expand=requisitionList.secondaryLocations"
+)
+
+
+def _jobs(httpx_mock) -> dict[str, Job]:
+    httpx_mock.add_response(url=LISTING, json=json.loads(FIXTURE.read_text()))
+    scraper = OracleScraper(
+        f"{BASE}/hcmUI/CandidateExperience/en/sites/CX", include_descriptions=False
+    )
+    return {(job.ats_id or "").rsplit(":", 1)[-1]: job for job in scraper.fetch()}
+
+
+def test_every_place_of_a_multi_country_requisition(httpx_mock) -> None:
+    job = _jobs(httpx_mock)["19624"]
+
+    assert job.locations == [
+        JobLocation(label="Omaha, NE, United States", country_iso="US", is_primary=True),
+        JobLocation(label="Timisoara, Timis, Romania", country_iso="RO", is_primary=False),
+        JobLocation(label="Norcross, GA, United States", country_iso="US", is_primary=False),
+    ]
+    assert job.location == (
+        "Omaha, NE, United States; Timisoara, Timis, Romania; Norcross, GA, United States"
+    )
+    assert job.country_iso == "US"
+    assert job.workplace_type == "hybrid"
+    assert job.is_remote is None
+
+
+def test_a_remote_country_with_a_place_in_another(httpx_mock) -> None:
+    job = _jobs(httpx_mock)["18862"]
+
+    assert job.locations == [
+        JobLocation(label="South Africa", country_iso="ZA", is_primary=True),
+        JobLocation(label="Timisoara, Timis, Romania", country_iso="RO", is_primary=False),
+    ]
+    assert job.location == "South Africa; Timisoara, Timis, Romania"
+    assert job.country_iso == "ZA"
+    assert job.workplace_type == "remote"
+    assert job.is_remote is True
+
+
+def test_several_places_in_one_country(httpx_mock) -> None:
+    job = _jobs(httpx_mock)["20535"]
+
+    assert [(place.label, place.country_iso) for place in job.locations or []] == [
+        ("Pune, Maharashtra, India", "IN"),
+        ("Bangalore, Karnataka, India", "IN"),
+        ("Mumbai, Maharashtra, India", "IN"),
+    ]
+    assert job.country_iso == "IN"
+
+
+def test_a_single_place_without_a_workplace_code(httpx_mock) -> None:
+    job = _jobs(httpx_mock)["17608"]
+
+    assert job.locations == [
+        JobLocation(label="Timisoara, Timis, Romania", country_iso="RO", is_primary=True)
+    ]
+    assert job.location == "Timisoara, Timis, Romania"
+    assert job.country_iso == "RO"
+    assert job.workplace_type is None
+    assert job.is_remote is None
+
+
+def _parse(**fields: object) -> Job:
+    return OracleScraper(BASE)._parse_job({"Id": "1", "Title": "Clerk", **fields}, BASE, "CX")
+
+
+@pytest.mark.parametrize(
+    ("code", "workplace", "remote"),
+    [
+        ("ORA_ON_SITE", "onsite", False),
+        ("ORA_HYBRID", "hybrid", None),
+        ("ORA_REMOTE", "remote", True),
+        (None, None, None),
+        ("ORA_OTHER", None, None),
+    ],
+)
+def test_workplace_code(code: str | None, workplace: str | None, remote: bool | None) -> None:
+    job = _parse(WorkplaceTypeCode=code)
+
+    assert job.workplace_type == workplace
+    assert job.is_remote is remote
+
+
+def test_a_place_repeated_among_the_others_is_kept_once() -> None:
+    place = {"Name": "Omaha, NE, United States", "CountryCode": "US"}
+    job = _parse(
+        PrimaryLocation="Omaha, NE, United States",
+        PrimaryLocationCountry="US",
+        secondaryLocations=[place, place],
+    )
+
+    assert job.locations == [
+        JobLocation(label="Omaha, NE, United States", country_iso="US", is_primary=True)
+    ]
+
+
+def test_without_a_primary_name_the_others_are_the_places() -> None:
+    job = _parse(
+        PrimaryLocationCountry="RO",
+        secondaryLocations=[{"Name": "Pune, Maharashtra, India", "CountryCode": "IN"}],
+    )
+
+    assert job.locations == [JobLocation(label="Pune, Maharashtra, India", country_iso="IN")]
+    assert job.location == "Pune, Maharashtra, India"
+    assert job.country_iso == "IN"
+
+
+def test_a_stated_country_without_any_place_is_the_jobs() -> None:
+    job = _parse(PrimaryLocationCountry="ro")
+
+    assert job.locations is None
+    assert job.country_iso == "RO"
