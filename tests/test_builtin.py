@@ -486,6 +486,22 @@ def test_a_place_count_is_not_a_place(httpx_mock) -> None:
     assert job.locations is None
 
 
+def test_fully_remote_is_no_place_in_valais(httpx_mock) -> None:
+    _one_page(
+        httpx_mock,
+        [_item(position=1, job_id=11, name="Designer"), _item(position=2, job_id=12, name="Vintner")],
+        _card(11, attendance="In-Office or Remote", place="Fully, Valais, CHE")
+        + _card(12, attendance="In-Office", place="Fully, Valais, CHE"),
+    )
+
+    remote, onsite = _listing_only().fetch()
+
+    assert (remote.location, remote.locations, remote.country_iso) == (None, None, None)
+    assert remote.is_remote is True
+    assert onsite.location == "Fully, Valais, CHE"
+    assert onsite.country_iso == "CH"
+
+
 @pytest.mark.parametrize(
     ("label", "workplace", "remote"),
     [
@@ -594,6 +610,23 @@ def test_job_page_keeps_every_place_and_the_remote_flag(httpx_mock) -> None:
     assert job.country_iso is None
     assert job.is_remote is True
     assert job.lat is None
+
+
+def test_job_page_of_a_remote_job_drops_fully_valais(httpx_mock) -> None:
+    fully = {"@type": "Place", "address": {"addressCountry": "CHE", "addressLocality": "Fully",
+                                           "addressRegion": "Valais"},
+             "geo": {"latitude": 46.14, "longitude": 7.11}}
+    httpx_mock.add_response(
+        url="https://builtin.com/job/planner-scheduler/11",
+        text=_job_page({**_POSTING, "jobLocation": [fully], "jobLocationType": "TELECOMMUTE"}),
+    )
+    job = _job()
+
+    BuiltInScraper("any").get_description(job)
+
+    assert (job.location, job.locations, job.country_iso) == (None, None, None)
+    assert (job.lat, job.lon) == (None, None)
+    assert job.is_remote is True
 
 
 def test_a_day_that_does_not_exist_leaves_the_date_empty(httpx_mock) -> None:

@@ -775,6 +775,8 @@ def _apply_card(job: Job, card: str) -> None:
             label for label in (html.unescape(x).strip() for x in labels)
             if label and not _PLACE_COUNT_RE.fullmatch(label)
         ]
+        if job.is_remote:
+            labels = [label for label in labels if not _fully_remote(_card_place(label))]
         if labels:
             job.location = "; ".join(labels)
             _set_places(job, [_card_place(label) for label in labels])
@@ -796,6 +798,14 @@ def _attendance(label: str) -> tuple[WorkplaceType | None, bool | None]:
 def _card_place(label: str) -> JobLocation | None:
     """A card place: ``Boise, ID, USA``, ``Zürich, CHE`` or ``Germany``."""
     return job_location(label, country_code=label_country(label, alpha3=True))
+
+
+def _fully_remote(place: JobLocation | None) -> bool:
+    """Built In places an office written "Fully remote" in Fully, a village in Valais."""
+    if place is None or place.country_iso != "CH":
+        return False
+    city = place.city or (place.label or "").split(",")[0]
+    return city.strip().casefold() == "fully"
 
 
 def _set_places(job: Job, places: list[JobLocation | None]) -> None:
@@ -829,6 +839,8 @@ def _apply_posting(job: Job, posting: dict[str, Any]) -> None:
     _apply_salary(job, posting.get("baseSalary"))
     places = posting.get("jobLocation")
     places = [p for p in (places if isinstance(places, list) else [places]) if isinstance(p, dict)]
+    if job.is_remote or posting.get("jobLocationType") == "TELECOMMUTE":
+        places = [p for p in places if not _fully_remote(_posting_place(p))]
     _set_places(job, [_posting_place(place) for place in places])
     if job.location is None and job.locations:
         job.location = "; ".join(place.label for place in job.locations)
