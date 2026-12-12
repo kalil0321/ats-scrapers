@@ -66,6 +66,10 @@ class MercorScraper(BaseScraper):
 
     ats = ATSType.MERCOR
 
+    # Since December 2026 the API's load balancer refuses httpx (403) and
+    # serves httpcloak.
+    fetch_escalate = True
+
     default_headers: ClassVar[dict[str, str]] = _HEADERS
 
     async def afetch(self) -> list[Job]:
