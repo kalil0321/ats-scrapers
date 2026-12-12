@@ -7,6 +7,12 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- `SmartRecruitersScraper(changed_since=...)` reads the listing's pages in
+  order while each lists a posting released at that time or later, and
+  returns only those postings and undated ones. It relies on the listing
+  coming newest first by `releasedDate` (20 of 20 sampled companies,
+  December 2026). A posting closed since that time is not reported: only a
+  whole read shows it gone.
 - `WorkdayScraper(changed_since=...)` reads a board's pages in order while
   each lists a posting from the day before that time or later, and returns
   the postings they list. Boards list their newest postings first, a few in
