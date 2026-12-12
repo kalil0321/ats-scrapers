@@ -59,6 +59,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 - Bizneo career sites, on `bizneo.cloud` and on employers' own domains (`bizneo`).
 - Jobtoolz career sites, on employers' own domains and on `jobtoolz.com`
   (`jobtoolz`).
+- ADP Recruiting Management career sites on `myjobs.adp.com`, read from
+  their public job API (`adp_myjobs`), with 63 sites.
 - BITE career sites, on employers' own hosts (`bite`).
 - onlyfy career pages (`onlyfy`).
 - Pandapé career pages (`pandape`).

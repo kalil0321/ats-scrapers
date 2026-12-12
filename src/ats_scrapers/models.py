@@ -46,6 +46,8 @@ class ATSType(StrEnum):
     """
 
     ADP = "adp"
+    # ADP Recruiting Management career sites (myjobs.adp.com).
+    ADP_MYJOBS = "adp_myjobs"
     APPLICANTPRO = "applicantpro"
     APPLITRACK = "applitrack"
     ASHBY = "ashby"
