@@ -28,6 +28,7 @@ from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._sitemap_postings import (
     LeftOutError,
     SitemapPostingScraper,
+    ascii_host,
     fill_posting,
     https_host,
     sitemap_children,
@@ -88,7 +89,7 @@ class ParadoxScraper(SitemapPostingScraper):
         _, index = await self._sitemap(fetch, INDEX_URL.format(host=self.host), "sitemapindex")
         maps = [
             url for url in sitemap_children(index)
-            if (parts := urlsplit(url)).hostname == self.host and _JOB_SITEMAP.match(parts.path)
+            if ascii_host((parts := urlsplit(url)).hostname or "") == self.host and _JOB_SITEMAP.match(parts.path)
         ]
         postings: dict[str, tuple[str, datetime | None]] = {}
         seen: set[str] = set()
@@ -97,7 +98,7 @@ class ParadoxScraper(SitemapPostingScraper):
             for address, changed in sitemap_entries(text):
                 parts = urlsplit(address)
                 match = _POSTING_PATH.match(parts.path)
-                if not (match and (parts.hostname or "").lower() == self.host):
+                if not (match and ascii_host(parts.hostname or "") == self.host):
                     continue
                 posting_id = unquote(match.group(1))
                 if posting_id in seen:
@@ -109,14 +110,14 @@ class ParadoxScraper(SitemapPostingScraper):
     def _posting_id(self, url: str) -> str | None:
         parts = urlsplit(url)
         match = _POSTING_PATH.match(parts.path)
-        if parts.scheme != "https" or (parts.hostname or "").lower() != self.host or not match:
+        if parts.scheme != "https" or ascii_host(parts.hostname or "") != self.host or not match:
             return None
         return unquote(match.group(1))
 
     def _fill(self, job: Job, posting: dict[str, Any], page: str, posting_id: str) -> None:
         fill_posting(job, posting, self.company_name)
         targets = apply_targets(page)
-        elsewhere = [t for t in targets if not _through_paradox(t) and (urlsplit(t).hostname or "").lower() != self.host]
+        elsewhere = [t for t in targets if not _through_paradox(t) and ascii_host(urlsplit(t).hostname or "") != self.host]
         if elsewhere:
             raise LeftOutError(f"applies through {urlsplit(elsewhere[0]).hostname}")
         link = next((t for t in targets if _applies_for(t, posting_id)), None)

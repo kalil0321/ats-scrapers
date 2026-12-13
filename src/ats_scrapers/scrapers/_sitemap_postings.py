@@ -433,7 +433,7 @@ def https_host(address: str, provider: str) -> str:
     # Refuses credentials and hosts that name internal targets.
     require_http_url(address, provider=provider)
     parts = urlsplit(address)
-    host = (parts.hostname or "").lower().rstrip(".")
+    host = ascii_host(parts.hostname or "")
     try:
         port = parts.port
     except ValueError:
@@ -441,6 +441,18 @@ def https_host(address: str, provider: str) -> str:
     if parts.scheme != "https" or port not in (None, 443) or _is_ip(host) or "." not in host:
         raise ScraperError(f"{provider} needs an https address on a host name, got {address!r}")
     return host
+
+
+def ascii_host(host: str) -> str:
+    """``host`` lower-cased, without a final dot, in the ASCII form ``HttpUrl``
+    keeps (``bücher.example`` as ``xn--bcher-kva.example``)."""
+    host = host.lower().rstrip(".")
+    if host.isascii():
+        return host
+    try:
+        return urlsplit(str(HttpUrl(f"https://{host}/"))).hostname or host
+    except ValueError:  # ValidationError included
+        return host
 
 
 def retry_after(headers: Mapping[str, str]) -> float | None:
@@ -565,7 +577,7 @@ def _redirect(location: str, headers: Mapping[str, str]) -> str | None:
         there = https_host(absolute, "robots.txt")
     except ScraperError:
         return None
-    here = (urlsplit(location).hostname or "").lower().rstrip(".")
+    here = ascii_host(urlsplit(location).hostname or "")
     return absolute if _same_site(here, there) else None
 
 

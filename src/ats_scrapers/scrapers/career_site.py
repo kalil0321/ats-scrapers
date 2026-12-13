@@ -28,6 +28,7 @@ from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._robots import canonical
 from ats_scrapers.scrapers._sitemap_postings import (
     SitemapPostingScraper,
+    ascii_host,
     https_host,
     sitemap_children,
     sitemap_entries,
@@ -93,7 +94,7 @@ class CareerSiteScraper(SitemapPostingScraper):
         texts = [text]
         if root == "sitemapindex":
             hosts = {self.host, self.sitemap_host}
-            children = [url for url in sitemap_children(text) if (urlsplit(url).hostname or "").lower() in hosts]
+            children = [url for url in sitemap_children(text) if _host(urlsplit(url)) in hosts]
             if len(children) > MAX_SITEMAPS:
                 raise ScraperError(
                     f"Career site {self.prefix}: {self.sitemap} names {len(children)} sitemaps;"
@@ -137,4 +138,4 @@ def _host(parts: SplitResult) -> str | None:
         return None
     if parts.username or parts.password or port not in (None, 443):
         return None
-    return (parts.hostname or "").lower().rstrip(".") or None
+    return ascii_host(parts.hostname or "") or None

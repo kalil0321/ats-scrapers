@@ -196,6 +196,19 @@ def test_a_prefix_outside_ascii_matches_its_pages_however_encoded(httpx_mock) ->
     assert scraper.get_details(jobs[1]).title == "Plongeur"
 
 
+@pytest.mark.parametrize("listed_host", ["bücher.example", "xn--bcher-kva.example"])
+def test_an_international_host_matches_its_pages_however_spelled(httpx_mock, listed_host: str) -> None:
+    ascii_page = "https://xn--bcher-kva.example/jobs/lektor-12"
+    httpx_mock.add_response(url="https://xn--bcher-kva.example/robots.txt", status_code=404)
+    httpx_mock.add_response(url="https://xn--bcher-kva.example/sitemap.xml", text=_urlset(f"https://{listed_host}/jobs/lektor-12"))
+    httpx_mock.add_response(url=ascii_page, text=_page("Lektor"), is_reusable=True)
+    scraper = CareerSiteScraper("https://bücher.example/jobs/")
+
+    (job,) = scraper.fetch()
+
+    assert (str(job.url), scraper.get_details(job).title) == (ascii_page, "Lektor")
+
+
 def test_reads_pages_listed_with_the_default_port(httpx_mock) -> None:
     listed = PAGE_A.replace("careers.example.com", "careers.example.com:443")
     httpx_mock.add_response(url=SITEMAP, text=_urlset(listed))
