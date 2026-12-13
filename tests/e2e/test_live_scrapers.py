@@ -24,6 +24,7 @@ from ats_scrapers.scrapers import (
     ApplicantProScraper,
     AshbyScraper,
     BambooHRScraper,
+    BendingSpoonsScraper,
     BreezyScraper,
     GreenhouseScraper,
     HerpScraper,
@@ -34,6 +35,7 @@ from ats_scrapers.scrapers import (
     PinpointScraper,
     RecruiteeScraper,
     RemoteOKScraper,
+    ShopifyScraper,
     SmartRecruitersScraper,
     SoftgardenScraper,
     TalentioScraper,
@@ -120,6 +122,8 @@ CASES = [
     ("ycombinator",
      lambda: YCombinatorScraper("ycombinator", include_descriptions=False), True),
     ("uber", lambda: UberScraper("uber", include_descriptions=False), True),
+    ("shopify", lambda: ShopifyScraper("shopify", include_descriptions=False), True),
+    ("bending_spoons", lambda: BendingSpoonsScraper("bending_spoons"), True),
 ]
 
 

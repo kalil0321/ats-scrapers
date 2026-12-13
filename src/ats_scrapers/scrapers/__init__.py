@@ -20,6 +20,7 @@ from ats_scrapers.scrapers.bamboohr import BambooHRScraper
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry, get_scraper
 from ats_scrapers.scrapers.beisen import BeisenScraper
 from ats_scrapers.scrapers.beisen_legacy import BeisenLegacyScraper
+from ats_scrapers.scrapers.bending_spoons import BendingSpoonsScraper
 from ats_scrapers.scrapers.bite import BiteScraper
 from ats_scrapers.scrapers.bizneo import BizneoScraper
 from ats_scrapers.scrapers.breezy import BreezyScraper
@@ -89,6 +90,7 @@ from ats_scrapers.scrapers.recruiterbox import RecruiterboxScraper
 from ats_scrapers.scrapers.remoteok import RemoteOKScraper
 from ats_scrapers.scrapers.rippling import RipplingScraper
 from ats_scrapers.scrapers.seek import SeekScraper
+from ats_scrapers.scrapers.shopify import ShopifyScraper
 from ats_scrapers.scrapers.smartrecruiters import SmartRecruitersScraper
 from ats_scrapers.scrapers.softgarden import SoftgardenScraper
 from ats_scrapers.scrapers.successfactors import SuccessFactorsScraper
@@ -131,6 +133,7 @@ __all__ = [
     "BaseScraper",
     "BeisenLegacyScraper",
     "BeisenScraper",
+    "BendingSpoonsScraper",
     "BiteScraper",
     "BizneoScraper",
     "BreezyScraper",
@@ -200,6 +203,7 @@ __all__ = [
     "RipplingScraper",
     "ScraperRegistry",
     "SeekScraper",
+    "ShopifyScraper",
     "SmartRecruitersScraper",
     "SoftgardenScraper",
     "SuccessFactorsScraper",

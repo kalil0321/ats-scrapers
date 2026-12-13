@@ -189,8 +189,8 @@ Workday, Zoho Recruit.
 Greeting, Gupy, HERP Hire, HRMOS, Keka, Moka, Ninehire, onapply, onlyfy, Pandapé,
 Talentio, Wanted, Wantedly, WinTalent.
 
-**Company career APIs:** Amazon, Apple, ByteDance, Google, JD.com, Meta,
-Tesla, TikTok, Uber.
+**Company career APIs:** Amazon, Apple, Bending Spoons, ByteDance, Google, JD.com,
+Meta, Shopify, Tesla, TikTok, Uber.
 
 **Public employment services:** Arbetsförmedlingen, Bundesagentur für Arbeit,
 EURES, Job Bank Canada, MyCareersFuture, USAJOBS.
