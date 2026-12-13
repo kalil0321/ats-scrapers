@@ -1,0 +1,81 @@
+{
+  "numberRecords": 6,
+  "jvs": [
+    {
+      "id": "MTAwMDEtMTAwMzM1NjUxOC1TIDE",
+      "title": "Küchenmonteur - Möbelmonteur (m/w/d) CODE 03030856C (Tischler/in)",
+      "employerName": null,
+      "locationMap": {
+        "CH": [
+          "CH05"
+        ],
+        "LI": [
+          null
+        ]
+      },
+      "creationDate": 1783631102799,
+      "positionOfferingCode": "directhire"
+    },
+    {
+      "id": "MTAwMDEtMTAwMzM1MzMzMi1TIDE",
+      "title": "Möbeltischler (m/w/d) CODE 03030802C (Tischler/in)",
+      "employerName": null,
+      "locationMap": {
+        "AT": [
+          "AT34"
+        ],
+        "LI": [
+          null
+        ]
+      },
+      "creationDate": 1783544354263,
+      "positionOfferingCode": "directhire"
+    },
+    {
+      "id": "MTY2MzkyMzgxMiAxMA",
+      "title": "ΒΟΗΘΟΣ ΣΕ ΣΥΝΕΡΓΕΙΟ",
+      "employerName": null,
+      "locationMap": {
+        "EL": [
+          "EL633"
+        ]
+      },
+      "creationDate": 1796895000093,
+      "positionOfferingCode": "directhire"
+    },
+    {
+      "id": "N2U5MTQzZDItODZjYS00YzI2LWEyNmUtMDEzZmM4NWE5NTdjIDI2MQ",
+      "title": "Søker lastebilsjåfør ",
+      "employerName": null,
+      "locationMap": {
+        "NO": [
+          "NO072",
+          "NO071"
+        ]
+      },
+      "creationDate": 1797007464819,
+      "positionOfferingCode": "directhire"
+    },
+    {
+      "id": "MTAwMDEtMTAwNDE0MjI5OS1TIDE",
+      "title": "ZIMMERER (m/w/d) (Zimmerer/Zimmerin)",
+      "employerName": null,
+      "locationMap": {
+        "DE": [
+          null,
+          "DE224"
+        ]
+      },
+      "creationDate": 1796943705554,
+      "positionOfferingCode": "directhire"
+    },
+    {
+      "id": "SlY6YTYwZWU0NTgwM2Y4NGI0Y2EzZTU4YTI1MjQ1NmI2MTYgMTg",
+      "title": "Chef de Partie",
+      "employerName": null,
+      "locationMap": {},
+      "creationDate": 1797003000000,
+      "positionOfferingCode": null
+    }
+  ]
+}

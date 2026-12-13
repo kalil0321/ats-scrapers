@@ -77,6 +77,7 @@ def test_live_posting_is_returned_filled(httpx_mock) -> None:
 
     assert result.title == "IAM Engineer (a)"
     assert result.location == "Zurich, CH"
+    assert result.country_iso == "CH"
     assert result.company == "Adnovum AG"
     assert result.posted_at == datetime(2026, 11, 19, 2, tzinfo=UTC)
     assert result.application_deadline == datetime(2027, 3, 1, tzinfo=UTC)
@@ -281,6 +282,8 @@ def test_live_requisition_is_returned_filled(httpx_mock) -> None:
     assert result.title == "Administrative Assistant"
     assert result.company == "Amkor Technology"
     assert result.location == "Peoria, AZ (ATA-PE)"
+    # "AZ" is a state here: the row names no country.
+    assert result.country_iso is None
     assert (result.ats_id, result.requisition_id) == ("amkor:29113", "29113")
     assert result.posted_at == datetime(2026, 10, 7, 19, 50, 22, tzinfo=UTC)
     assert result.description is not None

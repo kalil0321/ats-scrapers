@@ -109,6 +109,7 @@ def test_parses_full_doc(httpx_mock) -> None:
     assert j.title == "Senior Software Engineer"
     assert j.company == "Acme AG"
     assert j.location == "Zürich, Switzerland"
+    assert j.country_iso == "CH"
     assert j.employment_type == "FULL_TIME"
     assert j.posted_at is not None
     assert j.raw is not None
@@ -1165,3 +1166,18 @@ async def test_a_refusal_from_a_route_that_left_goes_on_over_another(monkeypatch
     page = await JobsChScraper("any", proxies=_SPREAD[:2])._fetch_page(search, start=0)
 
     assert page == {"documents": [], "total_hits": 0}
+
+
+@pytest.mark.parametrize(("place", "regions", "country"), [
+    ("Zürich", [{"lvl_0": 2, "lvl_1": 7, "lvl_2": 19, "path": "/2/7/19"}], "CH"),
+    ("Bayern Deutschland/ Österreich", [{"lvl_0": 5, "lvl_1": 0, "lvl_2": 0, "path": "/5"}], None),
+    ("Vaduz", [
+        {"lvl_0": 5, "lvl_1": 0, "lvl_2": 0, "path": "/5"},
+        {"lvl_0": 2, "lvl_1": 11, "lvl_2": 23, "path": "/2/11/23"},
+    ], None),
+])
+def test_country_is_switzerland_unless_the_posting_is_abroad(place, regions, country) -> None:
+    item = {**_doc(job_id="abroad-1", title="Monteur", place=place), "regions": regions}
+    job = JobsChScraper("any", query_seeds=())._parse(item)
+    assert job is not None
+    assert job.country_iso == country

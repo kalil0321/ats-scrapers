@@ -15,10 +15,13 @@ canonicalize it.
 from __future__ import annotations
 
 import asyncio
+import json
+from pathlib import Path
 
 import pytest
 
 from ats_scrapers.exceptions import ScraperError
+from ats_scrapers.models import JobLocation
 from ats_scrapers.scrapers.eures import (
     EuresScraper,
     _clean_description_text,
@@ -384,3 +387,45 @@ def test_title_entities_are_decoded(title, expected) -> None:
     job = EuresScraper("eures")._parse(_base_item(title=title))
     assert job is not None
     assert job.title == expected
+
+
+# Search rows of 12 Dec 2026, trimmed to the fields ``_parse`` reads.
+_SEARCH_ROWS = Path(__file__).parent / "fixtures" / "eures_search" / "locations.json"
+
+
+def _located_jobs() -> dict:
+    scraper = EuresScraper("eures")
+    rows = json.loads(_SEARCH_ROWS.read_text())["jvs"]
+    return {row["id"]: scraper._parse(row) for row in rows}
+
+
+@pytest.mark.parametrize(("jv_id", "location", "places", "country"), [
+    # Bundesagentur vacancy 10001-1003356518-S: a Swiss region and Liechtenstein.
+    ("MTAwMDEtMTAwMzM1NjUxOC1TIDE", "CH (CH05)",
+     [JobLocation(label="CH05", country_iso="CH"), JobLocation(label="LI", country_iso="LI")], "CH"),
+    ("MTAwMDEtMTAwMzM1MzMzMi1TIDE", "AT (AT34)",
+     [JobLocation(label="AT34", country_iso="AT"), JobLocation(label="LI", country_iso="LI")], "AT"),
+    ("MTY2MzkyMzgxMiAxMA", "EL (EL633)", [JobLocation(label="EL633", country_iso="GR")], "GR"),
+    ("N2U5MTQzZDItODZjYS00YzI2LWEyNmUtMDEzZmM4NWE5NTdjIDI2MQ", "NO (NO072, NO071)",
+     [JobLocation(label="NO072", country_iso="NO"), JobLocation(label="NO071", country_iso="NO")],
+     "NO"),
+    # A place without a region next to one with a region adds nothing.
+    ("MTAwMDEtMTAwNDE0MjI5OS1TIDE", "DE (DE224)", [JobLocation(label="DE224", country_iso="DE")],
+     "DE"),
+    ("SlY6YTYwZWU0NTgwM2Y4NGI0Y2EzZTU4YTI1MjQ1NmI2MTYgMTg", None, None, None),
+])
+def test_every_country_and_region_is_a_place(jv_id, location, places, country) -> None:
+    job = _located_jobs()[jv_id]
+
+    assert job.location == location
+    assert job.locations == places
+    assert job.country_iso == country
+
+
+def test_places_past_the_third_region_stay_in_locations() -> None:
+    regions = ["DE11", "DE12", "DE13", "DE14"]
+    job = EuresScraper("eures")._parse(_base_item(locationMap={"DE": regions, "NS": []}))
+
+    assert job.location == "DE (DE11, DE12, DE13)"
+    assert [place.label for place in job.locations] == regions
+    assert job.country_iso == "DE"

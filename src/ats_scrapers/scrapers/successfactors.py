@@ -62,6 +62,7 @@ from ats_scrapers.fetch import RetryExhaustedError, certificate_error
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
 from ats_scrapers.scrapers._engagement import engagement_from_label
+from ats_scrapers.scrapers._job_places import country_from_name, job_location, label_country
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -118,6 +119,7 @@ _LEGACY_LOCATION_COUNTRIES = {
 }
 # Google Merchant namespace
 _GOOGLE_NS = {"g": "http://base.google.com/ns/1.0"}
+_COUNTRY_CODE_ALIASES = {"UK": "GB"}
 # Sites whose ``g:employer`` (and job page ``hiringOrganization``) names the
 # vendor or group account that set the site up, on every job: their jobs take
 # the tenant's listed name, else the channel title.
@@ -362,6 +364,7 @@ class SuccessFactorsScraper(BaseScraper):
             title, title_location = _split_legacy_title_location(
                 html.unescape(title_raw)
             )
+            location = _legacy_location(item) or title_location
             seen.add(requisition_id)
             job_url = _legacy_job_url(feed_host, requisition_id, company_id)
             description = None
@@ -386,7 +389,8 @@ class SuccessFactorsScraper(BaseScraper):
                     ats_type=ATSType.SUCCESSFACTORS,
                     ats_id=f"{company_id}:{requisition_id}",
                     requisition_id=requisition_id,
-                    location=_legacy_location(item) or title_location,
+                    location=location,
+                    country_iso=_legacy_country(item) or label_country(location),
                     description=description,
                     department=_legacy_department(item),
                     posted_at=_parse_legacy_date(
@@ -523,12 +527,8 @@ class SuccessFactorsScraper(BaseScraper):
 
         title_raw = (item.findtext("title") or "").strip() or "Untitled"
         title, location = _split_title_location(title_raw)
-
-        # Prefer Google namespace location when present.
-        if not location:
-            location = _first_text(
-                item.findtext("g:location", namespaces=_GOOGLE_NS),
-            )
+        feed_location = _first_text(item.findtext("g:location", namespaces=_GOOGLE_NS))
+        location = location or feed_location
 
         description = _clean_description(item.findtext("description"))
         posted_at = _parse_pubdate(item.findtext("pubDate"))
@@ -592,6 +592,7 @@ class SuccessFactorsScraper(BaseScraper):
             ats_type=ATSType.SUCCESSFACTORS,
             ats_id=ats_id,
             location=location,
+            country_iso=_site_country(feed_location),
             description=description,
             department=department,
             employment_type=employment_type,
@@ -698,7 +699,11 @@ class SuccessFactorsScraper(BaseScraper):
         title = re.sub(rf"\s*\({re.escape(requisition_id)}\)$", "", title)
         title = title.split(": ", 1)[-1]
         job.title, title_location = _split_legacy_title_location(title)
-        job.location = title_location or _legacy_row_location(page, requisition_id) or job.location
+        row_location = _legacy_row_location(page, requisition_id)
+        job.location = title_location or row_location or job.location
+        job.country_iso = (
+            label_country(title_location) or label_country(row_location) or job.country_iso
+        )
         job.company = self.company_name or job.company
         job.ats_id = job.ats_id or f"{company_id}:{requisition_id}"
         job.requisition_id = requisition_id
@@ -737,8 +742,10 @@ def _apply_site_page(job: Job, url: str, response: httpx.Response) -> None:
         # A posting is live only when its own page names it.
         raise response_error("SuccessFactors", url, response, reason="a job without a title")
     job.title, title_location = _split_title_location(title_text)
-    if location := title_location or _meta_content(page, "streetAddress"):
+    address = _meta_content(page, "streetAddress")
+    if location := title_location or address:
         job.location = location
+    job.country_iso = _site_country(address) or job.country_iso
     company = _meta_content(page, "hiringOrganization")
     if company and (urlparse(url).hostname or "") not in _EMPLOYER_TAG_IGNORED:
         job.company = company
@@ -955,6 +962,43 @@ def _legacy_location(item: ET.Element) -> str | None:
     if not components:
         return None
     return html.unescape(", ".join(components))
+
+
+def _legacy_country(item: ET.Element) -> str | None:
+    """The first country a legacy country field names. Multi-select fields
+    join their values with ``|`` ("Finland|Sweden"); some values carry a code
+    ("UK - United Kingdom")."""
+    for label, value in _legacy_labeled_fields(item):
+        normalized = re.sub(r"[^a-z]+", " ", label.casefold()).strip()
+        if "country" not in normalized or "additional" in normalized:
+            continue
+        first = html.unescape(value).split("|", 1)[0].strip()
+        if code := country_from_name(first) or country_from_name(first.rpartition(" - ")[2]):
+            return code
+    return None
+
+
+def _site_country(place: str | None) -> str | None:
+    """The country of a recruiting-marketing place, written "City, State,
+    Country, Postcode" with the parts it lacks left out: a code ("Bratislava,
+    SK", "Mexico City, MX, CP 53390") or a name ("Canton, OH, United States")."""
+    parts = [part.strip() for part in (place or "").split(",") if part.strip()]
+    while parts:
+        part = parts.pop()
+        if not any(char.isdigit() for char in part):
+            return _country_part(part)
+        # A postcode, alone or after the country ("US 97458").
+        words = " ".join(word for word in part.split() if not any(c.isdigit() for c in word))
+        if code := _country_part(words):
+            return code
+    return None
+
+
+def _country_part(value: str) -> str | None:
+    if re.fullmatch(r"[A-Z]{2}", value):
+        entry = job_location(country_code=_COUNTRY_CODE_ALIASES.get(value, value))
+        return entry.country_iso if entry else None
+    return country_from_name(value, alpha3=False)
 
 
 def _legacy_department(item: ET.Element) -> str | None:

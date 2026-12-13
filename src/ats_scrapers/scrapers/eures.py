@@ -58,9 +58,10 @@ from urllib.parse import quote, unquote, urlsplit
 
 from ats_scrapers import fetch as fetch_mod
 from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
-from ats_scrapers.models import ATSType, Job
+from ats_scrapers.models import ATSType, Job, JobLocation
 from ats_scrapers.scrapers._details import json_text, response_error, transport_error
 from ats_scrapers.scrapers._engagement import engagement_from_label
+from ats_scrapers.scrapers._job_places import distinct_places, job_location
 from ats_scrapers.scrapers._posting_detail import decode_encoded_tags, decode_references
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -1037,7 +1038,9 @@ class EuresScraper(BaseScraper):
             or ""
         ).strip()
 
-        location = _flatten_location(item.get("locationMap") or {})
+        location_map = item.get("locationMap") or {}
+        location = _flatten_location(location_map)
+        places = _places(location_map)
         posted_at = _epoch_ms_to_dt(item.get("creationDate"))
 
         # EURES ships a freeform-ish ``positionOfferingCode``
@@ -1088,6 +1091,8 @@ class EuresScraper(BaseScraper):
             ats_type=ATSType.EURES,
             ats_id=str(jv_id),
             location=location,
+            locations=places,
+            country_iso=places[0].country_iso if places else None,
             employment_type=employment_type,
             engagement_type=engagement_from_label(offering),
             commitment=commitment,
@@ -1143,6 +1148,31 @@ def _flatten_location(loc_map: dict[str, Any]) -> str | None:
     if regions:
         return f"{country} ({', '.join(regions[:3])})"
     return country
+
+
+# NUTS writes Greece EL; ``NS`` marks a vacancy without a country or region.
+_COUNTRY_CODES = {"EL": "GR", "UK": "GB"}
+_NOT_SPECIFIED = "NS"
+
+
+def _places(loc_map: dict[str, Any]) -> list[JobLocation] | None:
+    """One entry per NUTS code of ``locationMap``, or per country without one."""
+    places: list[JobLocation | None] = []
+    for country, regions in loc_map.items():
+        code = country.strip().upper() if isinstance(country, str) else ""
+        if not code or code == _NOT_SPECIFIED:
+            continue
+        unknown = {"", _NOT_SPECIFIED, f"{code}-{_NOT_SPECIFIED}"}
+        labels = [
+            region.strip()
+            for region in regions or []
+            if isinstance(region, str) and region.strip().upper() not in unknown
+        ]
+        places.extend(
+            job_location(label, country_code=_COUNTRY_CODES.get(code, code))
+            for label in labels or [code]
+        )
+    return distinct_places(places)
 
 
 def _extract_description(item: dict[str, Any]) -> str | None:

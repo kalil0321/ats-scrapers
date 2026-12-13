@@ -27,6 +27,7 @@ LEGACY_FEED_URL = (
     "https://career8.successfactors.com/career"
     "?company=amkor&career_ns=job_listing_summary&resultType=XML"
 )
+FIXTURES = Path(__file__).parent / "fixtures" / "successfactors_feeds"
 
 
 def _rss(items: list[str], company: str = "Acme") -> str:
@@ -202,6 +203,8 @@ def test_parses_basic_rss(httpx_mock) -> None:
     assert job.ats_id == "86101"
     assert job.title == "Project Manager"  # location stripped from parens
     assert job.location == "Dallas, TX, US"
+    # A title's parens are no country field.
+    assert job.country_iso is None
     assert job.company == "Acme"  # from channel/title
     assert job.ats_type is ATSType.SUCCESSFACTORS
     assert str(job.url).startswith("https://job.acme.com")
@@ -362,6 +365,7 @@ def test_parses_legacy_labeled_location_and_template_value(httpx_mock) -> None:
     )
     job = SuccessFactorsScraper(LEGACY_CAREER_URL).fetch()[0]
     assert job.location == "Abu Dhabi, United Arab Emirates"
+    assert job.country_iso == "AE"
     assert job.description == "Work in United Arab Emirates."
 
 
@@ -383,6 +387,7 @@ def test_prefers_specific_legacy_work_location(httpx_mock) -> None:
     )
     job = SuccessFactorsScraper(LEGACY_CAREER_URL).fetch()[0]
     assert job.location == "US-Lake Oswego"
+    assert job.country_iso == "US"
 
 
 def test_legacy_title_location_is_a_fallback(httpx_mock) -> None:
@@ -398,6 +403,7 @@ def test_legacy_title_location_is_a_fallback(httpx_mock) -> None:
     job = SuccessFactorsScraper(LEGACY_CAREER_URL).fetch()[0]
     assert job.title == "Account Manager"
     assert job.location == "Dallas, TX, US"
+    assert job.country_iso == "US"
 
 
 @pytest.mark.parametrize(
@@ -439,6 +445,7 @@ def test_legacy_location_ignores_not_applicable_component(httpx_mock) -> None:
     )
     job = SuccessFactorsScraper(LEGACY_CAREER_URL).fetch()[0]
     assert job.location == "Poland"
+    assert job.country_iso == "PL"
 
 
 def test_legacy_location_prefers_composite_value(httpx_mock) -> None:
@@ -463,6 +470,22 @@ def test_legacy_location_prefers_composite_value(httpx_mock) -> None:
     )
     job = SuccessFactorsScraper(LEGACY_CAREER_URL).fetch()[0]
     assert job.location == "Paris, France"
+
+
+def test_legacy_country_is_the_first_one_listed(httpx_mock) -> None:
+    """Trimmed postings of Ericsson, Atlas Copco, Boehringer Ingelheim and
+    Terma (Dec 2026)."""
+    httpx_mock.add_response(
+        url=LEGACY_FEED_URL, text=(FIXTURES / "legacy_places.xml").read_text()
+    )
+    jobs = SuccessFactorsScraper(LEGACY_CAREER_URL).fetch()
+    assert {job.requisition_id: (job.location, job.country_iso) for job in jobs} == {
+        "793975": ("Jorvas, Kirkkonummi|Stockholm, Finland|Sweden", "FI"),
+        "175643": ("Denmark|Sweden|UK - United Kingdom", "DK"),
+        "178250": ("UK - United Kingdom", "GB"),
+        "39709": ("United Kingdom|Ireland", "GB"),
+        "1562": ("Lystrup, Denmark", "DK"),
+    }
 
 
 def test_legacy_department_skips_placeholder_for_division(httpx_mock) -> None:
@@ -577,6 +600,19 @@ def test_legacy_feed_removes_invalid_empty_name_elements(httpx_mock) -> None:
 
 
 # --- Title / location extraction --------------------------------------------
+
+
+def test_feed_country_comes_from_the_feed_place(httpx_mock) -> None:
+    """Trimmed postings of Swiss Re, BIC and Metallus (Dec 2026)."""
+    httpx_mock.add_response(url=FEED_URL, text=(FIXTURES / "feed_places.xml").read_text())
+    jobs = SuccessFactorsScraper("job.acme.com").fetch()
+    assert {job.ats_id: (job.location, job.country_iso) for job in jobs} == {
+        "1463300833": ("Zurich, Zurich, CH", "CH"),
+        "1378077655": ("Mexico City, MX, CP 53390", "MX"),
+        "1380120255": ("Remote, OR, US 97458", "US"),
+        "1380257555": ("FR", "FR"),
+        "1427667200": ("Canton, OH, Canton Corporate Offices (USA_CAN GN OFC), 44706", None),
+    }
 
 
 def test_keeps_title_intact_when_parens_arent_a_location(httpx_mock) -> None:

@@ -778,6 +778,11 @@ class JobsChScraper(BaseScraper):
         # city is enough for downstream geo-search.
         place = (item.get("place") or "").strip() or None
         location = f"{place}, Switzerland" if place else "Switzerland"
+        # Region 5 holds postings abroad ("Bayern Deutschland/ Österreich", Vaduz).
+        regions = item.get("regions")
+        abroad = isinstance(regions, list) and any(
+            isinstance(r, dict) and r.get("lvl_0") == 5 for r in regions
+        )
 
         posted_at = _parse_iso(
             item.get("publication_date") or item.get("initial_publication_date")
@@ -803,6 +808,7 @@ class JobsChScraper(BaseScraper):
             ats_id=ats_id,
             description=_api_description(item),
             location=location,
+            country_iso=None if abroad else "CH",
             posted_at=posted_at,
             fetched_at=datetime.now(UTC),
             raw=raw or None,
