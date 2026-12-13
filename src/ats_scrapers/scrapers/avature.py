@@ -55,7 +55,6 @@ import math
 import os
 import re
 import socket
-import ssl
 import threading
 import time
 import weakref
@@ -69,7 +68,7 @@ import httpx
 
 from ats_scrapers.cloud_browser import CloudBrowser
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
-from ats_scrapers.fetch import HostPacer
+from ats_scrapers.fetch import HostPacer, certificate_error
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._posting_detail import body_text, job_posting
 from ats_scrapers.scrapers._slug import require_host_label, require_http_url
@@ -2006,14 +2005,8 @@ _NO_ADDRESS = frozenset({socket.EAI_NONAME, getattr(socket, "EAI_NODATA", socket
 
 def _certificate_unverified(exc: BaseException) -> bool:
     """True when TLS failed on a certificate that could not be verified."""
-    seen: set[int] = set()
-    current: BaseException | None = exc
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        if isinstance(current, ssl.SSLCertVerificationError):
-            return True
-        current = current.__cause__ or current.__context__
-    return "CERTIFICATE_VERIFY_FAILED" in str(exc)
+    # An error can carry the failure as its message alone.
+    return certificate_error(exc) is not None or "CERTIFICATE_VERIFY_FAILED" in str(exc)
 
 
 def _host_does_not_resolve(exc: BaseException) -> bool:
