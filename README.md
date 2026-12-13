@@ -180,7 +180,7 @@ more, plus company career sites and public employment services.
 Bizneo, Breezy HR, CareerPlug, CATS, Cegid Talentsoft, ClearCompany, Cornerstone, coveto,
 Dayforce, Eightfold, Frontline AppliTrack, Gem, Greenhouse, Hireology, HiringThing, Homerun,
 iCIMS, iCIMS Jibe, isolved Hire, JazzHR, Jobtoolz, Jobvite, JOIN, Lever, Manatal, Oracle Recruiting,
-PageUp, Paycom, Paylocity, PeopleAdmin, Personio, Phenom, Pinpoint, Radancy TalentBrew,
+PageUp, Paradox, Paycom, Paylocity, PeopleAdmin, Personio, Phenom, Pinpoint, Radancy TalentBrew,
 ReachMee, Recruitee, Recruiterbox, Rippling, SmartRecruiters, Softgarden, SuccessFactors,
 Taleo Business Edition, Taleo Enterprise, Teamtailor, UKG Pro, Varbi, Workable,
 Workday, Zoho Recruit.
