@@ -91,12 +91,29 @@ def test_the_text_follows_the_sections_of_the_position_page(httpx_mock) -> None:
     assert text.endswith("please let us know through this form.")
 
 
-def test_reads_the_pay_range(httpx_mock) -> None:
+def test_the_pay_spans_every_amount_stated(httpx_mock) -> None:
     job = _fetch(httpx_mock)[SECURITY_ID]
 
-    assert job.salary_summary == "Typical annual salary offers range from €100,800 to €168,000."
-    assert (job.salary_min, job.salary_max) == (100_800, 168_000)
+    assert job.salary_summary == (
+        "Typical annual salary offers range from €100,800 to €168,000. The lower end of"
+        " this range applies to candidates with little or no relevant experience, while"
+        " exceptionally experienced candidates may receive offers of up to €378,000."
+    )
+    assert (job.salary_min, job.salary_max) == (100_800, 378_000)
     assert (job.salary_currency, job.salary_period) == ("EUR", "YEAR")
+
+
+def test_a_starting_figure_and_a_range_make_one_span(httpx_mock) -> None:
+    job = _fetch(httpx_mock)[COUNSEL_ID]
+
+    assert job.salary_summary == (
+        "Typically, we offer individuals with limited experience an annual salary of"
+        " $204,281 in the United States. For candidates we assess as possessing"
+        " exceptional competence and highly unusual achievement, compensation typically"
+        " ranges $257,642 to $522,120."
+    )
+    assert (job.salary_min, job.salary_max) == (204_281, 522_120)
+    assert (job.salary_currency, job.salary_period) == ("USD", "YEAR")
 
 
 @pytest.mark.parametrize(
@@ -118,6 +135,16 @@ def test_pay_ranges_in_other_currencies(httpx_mock, sentence: str, bounds: tuple
     assert (job.salary_min, job.salary_max, job.salary_currency) == bounds
 
 
+def test_a_pay_perk_without_an_amount_states_no_pay(httpx_mock) -> None:
+    rows = _rows()[:1]
+    pay = next(point for point in rows[0]["sellingPoints"] if point["isPay"])
+    pay["description"] = "<span>Pay that grows quickly with your contribution.</span>"
+
+    job = _fetch(httpx_mock, _page(rows))[SECURITY_ID]
+
+    assert (job.salary_summary, job.salary_min, job.salary_max) == (None, None, None)
+
+
 def test_offices_and_remote_countries_are_places(httpx_mock) -> None:
     job = _fetch(httpx_mock)[COUNSEL_ID]
 
@@ -134,12 +161,6 @@ def test_offices_and_remote_countries_are_places(httpx_mock) -> None:
     assert job.country_iso == "US"
     assert (job.is_remote, job.workplace_type) == (True, "onsite_or_remote")
     assert (job.commitment, job.employment_type) == ("Permanent or fixed-term", "FULL_TIME")
-    # A figure for one level of experience, not a range: the text only.
-    assert job.salary_summary == (
-        "Typically, we offer individuals with limited experience an annual salary"
-        " of $204,281 in the United States."
-    )
-    assert (job.salary_min, job.salary_max, job.salary_currency) == (None, None, None)
 
 
 def test_an_internship_in_four_offices(httpx_mock) -> None:
@@ -167,7 +188,7 @@ def test_descriptions_can_be_left_out(httpx_mock) -> None:
     jobs = _fetch(httpx_mock, include_descriptions=False)
 
     assert all(job.description is None for job in jobs.values())
-    assert jobs[SECURITY_ID].salary_max == 168_000
+    assert jobs[SECURITY_ID].salary_max == 378_000
 
 
 def test_events_and_closed_positions_are_left_out(httpx_mock) -> None:

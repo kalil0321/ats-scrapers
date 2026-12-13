@@ -34,7 +34,7 @@ COMPANY = "Bending Spoons"
 MAX_DESCRIPTION_CHARS = 25_000
 
 _NEXT_DATA = re.compile(
-    r"<script\b(?=[^>]*\bid=['\"]__NEXT_DATA__['\"])[^>]*>(.*?)</script>", re.DOTALL
+    r"<script\b(?=[^>]*\bid\s*=\s*['\"]__NEXT_DATA__['\"])[^>]*>(.*?)</script>", re.DOTALL
 )
 _POSITION_ID = re.compile(r"[0-9A-Za-z_-]+")
 # "Milan (Italy)", "London (UK)", "Atlanta (GA)".
@@ -45,8 +45,9 @@ _SECTIONS = (
     ("requirements", "What we look for"),
     ("sellingPoints", "What we offer"),
 )
-_PAY_RANGE = re.compile(r"range from (?P<low>[^.]+?) to (?P<high>[^.]+?)\.", re.IGNORECASE)
-_MONEY = re.compile(r"(?P<pre>[€£$]?)\s*(?P<amount>\d{1,3}(?:,\d{3})+|\d+)\s*(?P<post>zł)?")
+_AMOUNT = r"\d{1,3}(?:,\d{3})+|\d+"
+# "€100,800", "$257,642", "270,000 zł".
+_MONEY = re.compile(rf"(?P<pre>[€£$])\s*(?P<before>{_AMOUNT})|(?P<after>{_AMOUNT})\s*(?P<post>zł)")
 _CURRENCIES = {"€": "EUR", "£": "GBP", "$": "USD", "zł": "PLN"}
 _SCHEDULES: dict[str, EmploymentType] = {"full_time": "FULL_TIME", "part_time": "PART_TIME"}
 
@@ -204,31 +205,28 @@ def _entry_text(entry: object) -> str:
 
 
 def _salary(points: object) -> dict[str, Any]:
-    """The pay the site states in its perk marked as pay: "Typical annual salary
-    offers range from €84,000 to €176,400." Amounts only for such a range."""
+    """The pay the site states in its perk marked as pay: every sentence that
+    names an amount, and the lowest and highest amounts when all are in one
+    currency ("from €100,800 to €168,000 ... offers of up to €378,000")."""
     pay = next((point for point in _dicts(points) if point.get("isPay") is True), None)
     text = " ".join(_html_text(pay.get("description")).split()) if pay else ""
-    sentence = next(
-        (part for part in re.split(r"(?<=\.)\s+", text) if "salary" in part.casefold()), None
-    )
-    if sentence is None:
+    sentences = [part for part in re.split(r"(?<=[.!?])\s+", text) if _MONEY.search(part)]
+    if not sentences:
         return {}
-    fields: dict[str, Any] = {"salary_summary": sentence}
-    if "annual" in sentence.casefold():
+    summary = " ".join(sentences)
+    fields: dict[str, Any] = {"salary_summary": summary}
+    if re.search(r"\bannual(?:ly)?\b|\bper year\b", summary, re.IGNORECASE):
         fields["salary_period"] = "YEAR"
-    match = _PAY_RANGE.search(sentence)
-    low = _money(match["low"]) if match else None
-    high = _money(match["high"]) if match else None
-    if low and high and low[1] == high[1] and low[0] <= high[0]:
-        fields.update(salary_min=low[0], salary_max=high[0], salary_currency=low[1])
+    amounts = [
+        (float((match["before"] or match["after"]).replace(",", "")), match["pre"] or match["post"])
+        for match in _MONEY.finditer(summary)
+    ]
+    if len({symbol for _, symbol in amounts}) == 1:
+        values = [value for value, _ in amounts]
+        fields.update(
+            salary_min=min(values), salary_max=max(values), salary_currency=_CURRENCIES[amounts[0][1]]
+        )
     return fields
-
-
-def _money(text: str) -> tuple[float, str] | None:
-    match = _MONEY.fullmatch(text.strip())
-    if match is None or bool(match["pre"]) == bool(match["post"]):
-        return None
-    return float(match["amount"].replace(",", "")), _CURRENCIES[match["pre"] or match["post"]]
 
 
 def _dicts(value: object) -> list[dict[str, Any]]:

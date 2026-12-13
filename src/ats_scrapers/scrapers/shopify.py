@@ -40,7 +40,9 @@ DETAIL_CONCURRENCY = 4
 MAX_DESCRIPTION_CHARS = 25_000
 
 _GONE = frozenset({404, 410})
-_RMX_DATA = re.compile(r"<script\b[^>]*\bid=\"rmx-data\"[^>]*>(.*?)</script>", re.DOTALL)
+_RMX_DATA = re.compile(
+    r"<script\b(?=[^>]*\bid\s*=\s*['\"]rmx-data['\"])[^>]*>(.*?)</script>", re.DOTALL
+)
 # "Remote - Ireland": a remote scope, here a country.
 _REMOTE = re.compile(r"^remote\b[\s:,\-–]*", re.IGNORECASE)
 _EMPLOYMENT: dict[str, EmploymentType] = {
