@@ -292,10 +292,13 @@ class JobLocation(BaseModel):
 
 
 def primary_country(places: list[JobLocation] | None) -> str | None:
-    """The country of the place marked primary, else of the first place."""
-    if not places:
-        return None
-    return next((p for p in places if p.is_primary), places[0]).country_iso
+    """The country of the place marked primary. A source that marks places but
+    none as primary (its primary was a bare "Remote") gives none; a source that
+    marks none gives the first country its places name."""
+    places = places or []
+    if any(p.is_primary is not None for p in places):
+        return next((p.country_iso for p in places if p.is_primary), None)
+    return next((p.country_iso for p in places if p.country_iso), None)
 
 
 WorkplaceType = Literal["onsite", "hybrid", "remote", "onsite_or_remote"]

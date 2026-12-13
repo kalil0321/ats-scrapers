@@ -166,10 +166,10 @@ ISO 3166-1 alpha-2 country code, always two upper-case letters: `US`,
 `FR`, `DE`, `BR`, `JP`, `IN`. `UK` is written `GB` and `EL` is written
 `GR`. A scraper that reads a country for the whole job sets it; otherwise it
 is the country of the job's primary place, the place `locations` marks with
-`is_primary`, else its first place. A posting in several countries carries
-the other countries in `locations`. Null when that place has no country, even
-if another place has one; the enrichment pass may then read it from the
-`location` text.
+`is_primary`. A source that marks no place gives the first country its places
+name. A posting in several countries carries the other countries in
+`locations`. Null when the primary place has no country, even if another
+place has one; the enrichment pass may then read it from the `location` text.
 
 ### `region` &nbsp;`str | None`
 
