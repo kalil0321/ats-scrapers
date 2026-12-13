@@ -1,0 +1,317 @@
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
+from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers import CareerSiteScraper
+from ats_scrapers.scrapers.base import ScraperRegistry
+
+HOST = "https://careers.example.com"
+PREFIX = f"{HOST}/global/en/job/"
+SITEMAP = f"{HOST}/vacanciessitemap.xml"
+ROBOTS = f"{HOST}/robots.txt"
+PAGE_A = f"{PREFIX}commis-de-cuisine-berlin-jid-179"
+PAGE_B = f"{PREFIX}haustechniker-hamburg-jid-637"
+OTHER_LANGUAGE = f"{HOST}/global/de/job/commis-de-cuisine-berlin-jid-179"
+LASTMOD = "2026-12-03T19:59:10Z"
+
+
+@pytest.fixture(autouse=True)
+def _robots(request, httpx_mock) -> None:
+    # Tests about robots.txt serve their own.
+    if "robots" not in request.node.name:
+        httpx_mock.add_response(url=ROBOTS, text="User-agent: *\nDisallow: /jobs?q*\n", is_optional=True, is_reusable=True)
+
+
+def _urlset(*urls: str, lastmod: str | None = LASTMOD) -> str:
+    changed = f"<lastmod>{lastmod}</lastmod>" if lastmod else ""
+    entries = "".join(f"<url><loc>{url}</loc>{changed}</url>" for url in urls)
+    return f'<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{entries}</urlset>'
+
+
+def _index(*sitemaps: str) -> str:
+    entries = "".join(f"<sitemap><loc>{url}</loc></sitemap>" for url in sitemaps)
+    return f'<?xml version="1.0"?><sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{entries}</sitemapindex>'
+
+
+def _page(title: str = "Commis de cuisine (m/f/d)", **fields: object) -> str:
+    posting = {
+        "@context": "https://schema.org",
+        "@type": "JobPosting",
+        "title": title,
+        "description": "<p>Join our kitchen team.</p>",
+        "datePosted": "2026-10-22",
+        "validThrough": (datetime.now(UTC) + timedelta(days=30)).date().isoformat(),
+        "employmentType": "FULL_TIME",
+        "hiringOrganization": {"@type": "Organization", "name": "25hours Hotel Bikini Berlin"},
+        "identifier": {"@type": "PropertyValue", "value": "JR-179"},
+        "jobLocation": {
+            "@type": "Place",
+            "address": {"@type": "PostalAddress", "addressLocality": "Berlin", "addressCountry": {"@type": "Country", "name": "Germany"}},
+        },
+        "baseSalary": {
+            "@type": "MonetaryAmount", "currency": "EUR",
+            "value": {"@type": "QuantitativeValue", "minValue": 2400, "maxValue": 2800, "unitText": "MONTH"},
+        },
+        **fields,
+    }
+    return f'<html><head><script type="application/ld+json">{json.dumps(posting)}</script></head><body></body></html>'
+
+
+def test_registry_has_career_sites() -> None:
+    assert ScraperRegistry.get(ATSType.CAREER_SITE) is CareerSiteScraper
+
+
+def test_reads_the_job_pages_its_sitemap_lists_under_the_prefix(httpx_mock) -> None:
+    httpx_mock.add_response(url=SITEMAP, text=_urlset(PAGE_A, OTHER_LANGUAGE, PREFIX, f"{HOST}/global/en/hotels"))
+    httpx_mock.add_response(url=PAGE_A, text=_page())
+
+    (job,) = CareerSiteScraper(PREFIX, sitemap=SITEMAP, company_name="Accor").fetch()
+
+    assert (str(job.url), job.title, job.company) == (PAGE_A, "Commis de cuisine (m/f/d)", "Accor")
+    assert job.ats_id == "careers.example.com:/global/en/job/commis-de-cuisine-berlin-jid-179"
+    assert (job.location, job.country_iso, job.employment_type) == ("Berlin, Germany", "DE", "FULL_TIME")
+    assert (job.salary_min, job.salary_max, job.salary_currency, job.salary_period) == (2400, 2800, "EUR", "MONTH")
+    assert job.requisition_id == "JR-179"
+    assert job.description == "Join our kitchen team."
+    assert job.source_updated_at == datetime(2026, 12, 3, 19, 59, 10, tzinfo=UTC)
+
+
+def test_without_a_name_the_posting_names_the_employer(httpx_mock) -> None:
+    httpx_mock.add_response(url=SITEMAP, text=_urlset(PAGE_A))
+    httpx_mock.add_response(url=PAGE_A, text=_page())
+
+    (job,) = CareerSiteScraper(PREFIX, sitemap=SITEMAP).fetch()
+
+    assert job.company == "25hours Hotel Bikini Berlin"
+
+
+def test_follows_a_sitemap_index_one_level_on_its_own_hosts(httpx_mock) -> None:
+    jobs_map = f"{HOST}/sitemap-jobs.xml"
+    httpx_mock.add_response(url=f"{HOST}/sitemap.xml", text=_index(jobs_map, "https://cdn.elsewhere.example/sitemap.xml"))
+    httpx_mock.add_response(url=jobs_map, text=_urlset(PAGE_A, PAGE_B))
+    httpx_mock.add_response(url=PAGE_A, text=_page())
+    httpx_mock.add_response(url=PAGE_B, text=_page("Haustechniker (m/w/d)"))
+
+    jobs = CareerSiteScraper(PREFIX).fetch()
+
+    assert [job.title for job in jobs] == ["Commis de cuisine (m/f/d)", "Haustechniker (m/w/d)"]
+
+
+def test_an_index_naming_too_many_sitemaps_must_be_narrowed(httpx_mock) -> None:
+    httpx_mock.add_response(url=SITEMAP, text=_index(*(f"{HOST}/sitemap-{n}.xml" for n in range(51))))
+
+    with pytest.raises(ScraperError, match="give the one that lists the job pages"):
+        CareerSiteScraper(PREFIX, sitemap=SITEMAP).fetch()
+
+
+def test_a_posting_past_its_last_day_is_left_out(httpx_mock) -> None:
+    httpx_mock.add_response(url=SITEMAP, text=_urlset(PAGE_A, PAGE_B))
+    httpx_mock.add_response(url=PAGE_A, text=_page(validThrough="2020-01-31"))
+    httpx_mock.add_response(url=PAGE_B, text=_page("Haustechniker (m/w/d)", validThrough=datetime.now(UTC).date().isoformat()))
+
+    (job,) = CareerSiteScraper(PREFIX, sitemap=SITEMAP).fetch()
+
+    assert job.title == "Haustechniker (m/w/d)"
+
+
+def test_a_page_without_a_posting_or_gone_is_left_out(httpx_mock) -> None:
+    httpx_mock.add_response(url=SITEMAP, text=_urlset(PAGE_A, PAGE_B))
+    httpx_mock.add_response(url=PAGE_A, text="<html><body>Job search</body></html>")
+    httpx_mock.add_response(url=PAGE_B, status_code=404)
+
+    assert CareerSiteScraper(PREFIX, sitemap=SITEMAP).fetch() == []
+
+
+def test_a_site_whose_pages_all_carry_no_posting_fails(httpx_mock) -> None:
+    httpx_mock.add_response(url=SITEMAP, text=_urlset(PAGE_A, PAGE_B))
+    httpx_mock.add_response(url=PAGE_A, text="<html><body>Down for maintenance</body></html>")
+    httpx_mock.add_response(url=PAGE_B, text="<html><body>Down for maintenance</body></html>")
+
+    with pytest.raises(ScraperError, match="2 of 2 posting pages carry no posting"):
+        CareerSiteScraper(PREFIX, sitemap=SITEMAP).fetch()
+
+
+def test_reads_a_sitemap_whose_tags_carry_a_namespace_prefix(httpx_mock) -> None:
+    sitemap = (
+        '<?xml version="1.0"?><sm:urlset xmlns:sm="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        f"<sm:url><sm:loc>{PAGE_A}</sm:loc><sm:lastmod>{LASTMOD}</sm:lastmod></sm:url></sm:urlset>"
+    )
+    httpx_mock.add_response(url=SITEMAP, text=sitemap)
+    httpx_mock.add_response(url=PAGE_A, text=_page())
+
+    (job,) = CareerSiteScraper(PREFIX, sitemap=SITEMAP).fetch()
+
+    assert job.source_updated_at == datetime(2026, 12, 3, 19, 59, 10, tzinfo=UTC)
+
+
+def test_reads_entries_that_declare_their_namespace(httpx_mock) -> None:
+    ns = 'xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"'
+    index = f'<?xml version="1.0"?><sitemapindex {ns}><sitemap {ns}><loc>{SITEMAP}</loc></sitemap></sitemapindex>'
+    sitemap = f'<?xml version="1.0"?><urlset {ns}><url {ns}>\n<loc {ns}>{PAGE_A}</loc></url></urlset>'
+    httpx_mock.add_response(url=f"{HOST}/sitemap.xml", text=index)
+    httpx_mock.add_response(url=SITEMAP, text=sitemap)
+    httpx_mock.add_response(url=PAGE_A, text=_page())
+
+    assert [str(job.url) for job in CareerSiteScraper(PREFIX).fetch()] == [PAGE_A]
+
+
+def test_a_sitemap_with_entries_in_a_form_not_read_fails(httpx_mock) -> None:
+    sitemap = f'<?xml version="1.0"?><urlset><url><loc>{PAGE_A}</loc></url><url><loc>{PAGE_B}</loc></URL></urlset>'
+    httpx_mock.add_response(url=SITEMAP, text=sitemap)
+
+    with pytest.raises(ScraperError, match="entries in a form not read"):
+        CareerSiteScraper(PREFIX, sitemap=SITEMAP).fetch()
+
+
+def test_a_known_posting_whose_lastmod_date_changes_is_read_again(httpx_mock) -> None:
+    known: dict[str, Job] = {}
+    httpx_mock.add_response(url=SITEMAP, text=_urlset(PAGE_A, lastmod="2026-12-03"))
+    httpx_mock.add_response(url=SITEMAP, text=_urlset(PAGE_A, lastmod="2026-12-04"))
+    httpx_mock.add_response(url=PAGE_A, text=_page(), is_reusable=True)
+
+    (first,) = CareerSiteScraper(PREFIX, sitemap=SITEMAP, known=known).fetch()
+    (again,) = CareerSiteScraper(PREFIX, sitemap=SITEMAP, known=known).fetch()
+
+    assert (first.source_updated_at, again.source_updated_at) == (
+        datetime(2026, 12, 3, tzinfo=UTC), datetime(2026, 12, 4, tzinfo=UTC),
+    )
+    assert [str(r.url) for r in httpx_mock.get_requests()].count(PAGE_A) == 2
+
+
+def test_reads_pages_listed_with_the_default_port(httpx_mock) -> None:
+    listed = PAGE_A.replace("careers.example.com", "careers.example.com:443")
+    httpx_mock.add_response(url=SITEMAP, text=_urlset(listed))
+    httpx_mock.add_response(url=PAGE_A, text=_page())
+
+    (job,) = CareerSiteScraper(PREFIX.replace("example.com", "example.com:443"), sitemap=SITEMAP).fetch()
+
+    assert str(job.url) == PAGE_A
+
+
+def test_known_postings_without_lastmod_are_not_read_again(httpx_mock) -> None:
+    known: dict[str, Job] = {}
+    httpx_mock.add_response(url=SITEMAP, text=_urlset(PAGE_A, lastmod=None), is_reusable=True)
+    httpx_mock.add_response(url=PAGE_A, text=_page())
+
+    first = CareerSiteScraper(PREFIX, sitemap=SITEMAP, known=known).fetch()
+    again = CareerSiteScraper(PREFIX, sitemap=SITEMAP, known=known).fetch()
+
+    assert [job.title for job in again] == [job.title for job in first]
+    assert [str(r.url) for r in httpx_mock.get_requests()].count(PAGE_A) == 1
+
+
+def test_robots_txt_keeping_the_pages_closed_fails_the_read(httpx_mock) -> None:
+    httpx_mock.add_response(url=ROBOTS, text="User-agent: *\nAllow: /\nDisallow: /global/*/job/\n")
+    httpx_mock.add_response(url=SITEMAP, text=_urlset(PAGE_A))
+
+    with pytest.raises(ScraperError, match=r"robots\.txt keeps"):
+        CareerSiteScraper(PREFIX, sitemap=SITEMAP).fetch()
+
+
+def test_robots_txt_naming_the_reader_wins_over_the_star_group(httpx_mock) -> None:
+    httpx_mock.add_response(url=ROBOTS, text="User-agent: *\nDisallow: /\n\nUser-agent: ats-scrapers\nDisallow: /private/\n")
+    httpx_mock.add_response(url=SITEMAP, text=_urlset(PAGE_A))
+    httpx_mock.add_response(url=PAGE_A, text=_page())
+
+    assert len(CareerSiteScraper(PREFIX, sitemap=SITEMAP).fetch()) == 1
+
+
+def test_robots_txt_redirected_is_followed(httpx_mock) -> None:
+    httpx_mock.add_response(url=ROBOTS, status_code=301, headers={"Location": "https://www.example.com/robots.txt"})
+    httpx_mock.add_response(url="https://www.example.com/robots.txt", text="User-agent: *\nDisallow: /\n")
+
+    with pytest.raises(ScraperError, match=r"robots\.txt keeps"):
+        CareerSiteScraper(PREFIX, sitemap=SITEMAP).fetch()
+
+
+@pytest.mark.parametrize(
+    "target", ["https://other.example.net/robots.txt", "https://169.254.169.254/robots.txt", "http://www.example.com/robots.txt"],
+)
+def test_robots_txt_redirected_off_the_site_closes_it(httpx_mock, target: str) -> None:
+    httpx_mock.add_response(url=ROBOTS, status_code=301, headers={"Location": target})
+
+    with pytest.raises(ScraperError, match=r"robots\.txt keeps"):
+        CareerSiteScraper(PREFIX, sitemap=SITEMAP).fetch()
+
+
+def test_a_missing_robots_txt_allows_everything(httpx_mock) -> None:
+    httpx_mock.add_response(url=ROBOTS, status_code=404)
+    httpx_mock.add_response(url=SITEMAP, text=_urlset(PAGE_A))
+    httpx_mock.add_response(url=PAGE_A, text=_page())
+
+    assert len(CareerSiteScraper(PREFIX, sitemap=SITEMAP).fetch()) == 1
+
+
+@pytest.mark.parametrize(
+    "slug",
+    [
+        HOST, f"{HOST}/", "http://careers.example.com/jobs/", f"{PREFIX}#top", "https://127.0.0.1/jobs/",
+        "https://localhost/jobs/", f"{HOST}/jobs",
+    ],
+)
+def test_refuses_anything_but_an_https_prefix_of_job_pages(slug: str) -> None:
+    with pytest.raises(ScraperError):
+        CareerSiteScraper(slug)
+
+
+def _listed() -> Job:
+    return Job(url=PAGE_A, title="Commis", company="Accor", ats_type=ATSType.CAREER_SITE, ats_id="x")
+
+
+def test_get_details_reads_the_page(httpx_mock) -> None:
+    httpx_mock.add_response(url=PAGE_A, text=_page("Commis de cuisine"))
+
+    detail = CareerSiteScraper(PREFIX, company_name="Accor").get_details(_listed())
+
+    assert (detail.title, detail.company, detail.description) == ("Commis de cuisine", "Accor", "Join our kitchen team.")
+
+
+def test_get_details_reports_a_posting_past_its_last_day_closed(httpx_mock) -> None:
+    httpx_mock.add_response(url=PAGE_A, text=_page(validThrough="2020-01-31"))
+
+    with pytest.raises(PostingClosedError):
+        CareerSiteScraper(PREFIX).get_details(_listed())
+
+
+def test_get_details_refuses_a_page_robots_txt_keeps_closed(httpx_mock) -> None:
+    httpx_mock.add_response(url=ROBOTS, text="User-agent: *\nDisallow: /global/\n")
+
+    with pytest.raises(DetailFetchError, match=r"robots\.txt keeps"):
+        CareerSiteScraper(PREFIX).get_details(_listed())
+
+
+def test_get_details_refuses_a_page_outside_the_prefix() -> None:
+    job = _listed().model_copy(update={"url": OTHER_LANGUAGE})
+
+    with pytest.raises(DetailFetchError):
+        CareerSiteScraper(PREFIX).get_details(job)
+
+
+def test_reads_pages_listed_without_www_at_the_prefix_host(httpx_mock) -> None:
+    prefix = "https://www.example.com/careers/"
+    httpx_mock.add_response(url="https://www.example.com/robots.txt", text="User-agent: *\nAllow: /\n")
+    httpx_mock.add_response(url="https://www.example.com/sitemap.xml", text=_urlset("https://example.com/careers/welder-1315893100/"))
+    httpx_mock.add_response(url="https://www.example.com/careers/welder-1315893100/", text=_page("Welder"))
+
+    (job,) = CareerSiteScraper(prefix).fetch()
+
+    assert (str(job.url), job.title) == ("https://www.example.com/careers/welder-1315893100/", "Welder")
+
+
+def test_a_prefix_may_end_in_a_query(httpx_mock) -> None:
+    prefix = f"{HOST}/index.php?ac=jobad&id="
+    httpx_mock.add_response(
+        url=SITEMAP,
+        text=_urlset(f"{HOST}/index.php?ac=jobad&amp;id=58361", f"{HOST}/index.php?ac=search_result", f"{HOST}/index.php?ac=jobad&amp;id="),
+    )
+    httpx_mock.add_response(url=f"{HOST}/index.php?ac=jobad&id=58361", text=_page("Flight Attendant"))
+
+    (job,) = CareerSiteScraper(prefix, sitemap=SITEMAP).fetch()
+
+    assert (str(job.url), job.ats_id) == (f"{HOST}/index.php?ac=jobad&id=58361", "careers.example.com:/index.php?ac=jobad&id=58361")
+

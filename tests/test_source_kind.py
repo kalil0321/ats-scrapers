@@ -33,6 +33,7 @@ def test_explicit_lists_name_known_sources() -> None:
         ("greenhouse", "ats", True),
         ("gem", "ats", True),
         ("google", "company_site", True),
+        ("career_site", "company_site", True),
         ("eures", "gov_board", False),
         ("bundesagentur", "gov_board", False),
         ("welcometothejungle", "job_board", False),

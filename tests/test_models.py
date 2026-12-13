@@ -32,6 +32,7 @@ def test_ats_type_includes_every_supported_platform() -> None:
         "bizneo",
         "jobtoolz",
         "paradox",
+        "career_site",
         # Big-tech custom careers systems
         "amazon", "apple", "bending_spoons", "bytedance", "google", "jd", "meta",
         "shopify", "tesla", "tiktok", "uber", "usajobs",

@@ -843,6 +843,29 @@ Validation:
    wall (Imperva) that refuses a reader sending faster. A site that answers
    403 is not a row.
 
+### Career sites
+
+A row is one employer's own career site: ``slug`` is the address prefix its
+job pages share (``https://careers.example.com/en/job/``) and ``url`` the
+sitemap that lists them.
+
+Validation:
+
+1. robots.txt of the site allows the sitemap and the job pages.
+2. The sitemap lists the job pages under the prefix; pages of other kinds
+   under the prefix are read for nothing. ``url`` may be a sitemap index: the
+   reader follows it one level, to at most 50 sitemaps on the site's hosts.
+   Give the child sitemap that lists the job pages when the index names more.
+   The prefix ends in ``/`` or holds a query (``index.php?ac=jobad&id=``).
+   Pick one language when the site lists each posting once per language.
+3. Read a sample of job pages: each carries schema.org JobPosting data with a
+   title, and most a place and a description.
+4. The postings are not already read from an ATS: compare the titles with the
+   published data. A site that shows its Workday or SmartRecruiters postings
+   is not a row; add that board instead. Sites of a hosted platform serving
+   many employers are not rows either: they want their own scraper.
+5. Name the row after the employer.
+
 ## Automation Hints
 
 An automated discovery agent should keep separate stages:
