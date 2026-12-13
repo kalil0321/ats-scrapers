@@ -95,6 +95,10 @@ class _CopyError(Exception):
     """A posting page that applies through another ATS."""
 
 
+class _UnreadableError(Exception):
+    """A posting page that carries no posting that can be read."""
+
+
 @ScraperRegistry.register(ATSType.PARADOX)
 class ParadoxScraper(BaseScraper):
     """One Paradox career site, given by its address (``https://careers.example.com``)
@@ -135,11 +139,15 @@ class ParadoxScraper(BaseScraper):
         async with self.make_fetcher(follow_redirects=False, missing_host_not_found=True, **retries) as fetch:
             postings = await self._postings(fetch)
             read: dict[str, Job | None] = {}
+            unreadable: list[str] = []
             pending = iter(postings.items())
 
             async def worker() -> None:
                 for url, (posting_id, changed) in pending:
-                    read[url] = await self._posting(fetch, url, posting_id, changed)
+                    try:
+                        read[url] = await self._posting(fetch, url, posting_id, changed)
+                    except _UnreadableError:
+                        unreadable.append(url)
 
             workers = [asyncio.ensure_future(worker()) for _ in range(min(DETAIL_CONCURRENCY, len(postings)))]
             try:
@@ -149,6 +157,12 @@ class ParadoxScraper(BaseScraper):
                 for task in workers:
                     task.cancel()
                 await asyncio.gather(*workers, return_exceptions=True)
+        # A job sitemap lists posting pages only: most of them without a
+        # posting is a maintenance or block page, not closed postings.
+        if unreadable and len(unreadable) * 2 > len(postings):
+            raise ScraperError(
+                f"Paradox site {self.host}: {len(unreadable)} of {len(postings)} posting pages carry no posting",
+            )
         jobs = [job for url in postings if (job := read.get(url)) is not None]
         return [job for job in jobs if not (job.raw or {}).get("paradox_copy")]
 
@@ -267,9 +281,10 @@ class ParadoxScraper(BaseScraper):
         return job
 
     async def _read(self, fetch: Fetcher, url: str, posting_id: str, changed: datetime | None) -> Job | None:
-        """The posting read from its page; ``None`` when it is gone, moved or
-        its page carries no posting. A page that cannot be read fails the read:
-        leaving it out would report an open posting closed."""
+        """The posting read from its page; ``None`` when it is gone or moved.
+        Raises :class:`_UnreadableError` when its page carries no posting. A
+        page that cannot be read fails the read: leaving it out would report
+        an open posting closed."""
         response = await self._send(fetch, url, REDIRECTS | {404, 410})
         if response.status_code in REDIRECTS or response.status_code in (404, 410):
             logger.info("Paradox posting %s answered %d", url, response.status_code)
@@ -277,7 +292,7 @@ class ParadoxScraper(BaseScraper):
         posting = job_posting(response.text)
         if not posting:
             logger.warning("Paradox posting %s has no posting data", url)
-            return None
+            raise _UnreadableError(url)
         job = Job(
             url=HttpUrl(url),
             title=posting_id,
@@ -293,7 +308,7 @@ class ParadoxScraper(BaseScraper):
             job.raw = {"paradox_copy": True}
         except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
             logger.warning("Paradox posting %s cannot be read: %s", url, exc)
-            return None
+            raise _UnreadableError(url) from exc
         return job
 
     async def _send(self, fetch: Fetcher, url: str, handled: frozenset[int]) -> FetchResponse:
@@ -363,8 +378,8 @@ def apply_targets(page: str) -> list[str]:
     targets = []
     for tag in _TAG.finditer(page):
         attributes = {
-            name.lower(): html.unescape(double if double is not None else single)
-            for name, double, single in _ATTRIBUTE.findall(tag.group(1))
+            match.group(1).lower(): html.unescape(match.group(2) if match.group(2) is not None else match.group(3))
+            for match in _ATTRIBUTE.finditer(tag.group(1))
         }
         if not _APPLY.search(f"{attributes.get('class', '')} {attributes.get('aria-label', '')}"):
             continue
@@ -431,13 +446,24 @@ def _apply_places(job: Job, found: object) -> None:
         job_location(
             city=address.get("addressLocality"),
             region=address.get("addressRegion"),
-            country_code=address.get("addressCountry"),
+            **_country(address.get("addressCountry")),
         )
         for address in addresses
     )
     job.locations = located or None
     job.country_iso = primary_country(located) if located else None
     job.location = "; ".join(place.label for place in located) if located else None
+
+
+def _country(value: object) -> dict[str, str]:
+    """``addressCountry`` as a code or a name: schema.org allows a two-letter
+    code, a name, or a Country with its name."""
+    if isinstance(value, dict):
+        value = value.get("name")
+    text = _clean(value) if isinstance(value, str) else ""
+    if len(text) == 2 and text.isalpha():
+        return {"country_code": text.upper()}
+    return {"country": text} if text else {}
 
 
 def _clean(text: str) -> str:

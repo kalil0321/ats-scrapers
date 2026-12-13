@@ -117,7 +117,9 @@ def test_refuses_an_address_that_is_not_an_employer_site(slug: str) -> None:
 
 
 def test_reads_the_postings_of_every_job_sitemap(httpx_mock) -> None:
-    _site(httpx_mock, PAGE_A, PAGE_B)
+    httpx_mock.add_response(url=INDEX, text=_index(CONTENT, JOBS_EN, JOBS_FR))
+    httpx_mock.add_response(url=JOBS_EN, text=_urlset(PAGE_A))
+    httpx_mock.add_response(url=JOBS_FR, text=_urlset(PAGE_B))
     httpx_mock.add_response(url=PAGE_A, text=_page())
     httpx_mock.add_response(
         url=PAGE_B,
@@ -169,6 +171,52 @@ def test_leaves_out_postings_that_apply_through_another_ats(httpx_mock) -> None:
 
     assert [str(job.url) for job in jobs] == [PAGE_A, PAGE_B]
     assert jobs[1].apply_url is None
+
+
+def test_reads_apply_buttons_written_with_single_quotes(httpx_mock) -> None:
+    _site(httpx_mock, PAGE_A, PAGE_COPY)
+    own = _page().replace(f'href="{APPLY_A.replace("&", "&amp;")}" aria-label="Apply for this position"',
+                          f"href='{APPLY_A}' aria-label='Apply for this position'")
+    workday = "https://wd3.myworkdaysite.com/recruiting/gflenv/Careers/job/Delta/Driver_R41853/apply"
+    copy = _page("56846E552EC1A7A1D94D5A695CB27A04", apply=workday).replace(
+        f'href="{workday}" aria-label="Apply for this position"', f"href='{workday}' aria-label='Apply for this position'",
+    )
+    httpx_mock.add_response(url=PAGE_A, text=own)
+    httpx_mock.add_response(url=PAGE_COPY, text=copy)
+
+    (job,) = ParadoxScraper(SITE).fetch()
+
+    assert (str(job.url), str(job.apply_url)) == (PAGE_A, APPLY_A)
+
+
+@pytest.mark.parametrize("country", ["Canada", {"@type": "Country", "name": "Canada"}, "ca"])
+def test_reads_a_country_given_by_name_or_code(httpx_mock, country: object) -> None:
+    _site(httpx_mock, PAGE_A)
+    place = {"@type": "Place", "address": {"addressLocality": "Toronto", "addressRegion": "ON", "addressCountry": country}}
+    httpx_mock.add_response(url=PAGE_A, text=_page(jobLocation=[place]))
+
+    (job,) = ParadoxScraper(SITE).fetch()
+
+    assert job.country_iso == "CA"
+
+
+def test_a_board_whose_pages_mostly_carry_no_posting_fails(httpx_mock) -> None:
+    _site(httpx_mock, PAGE_A, PAGE_B, PAGE_COPY)
+    httpx_mock.add_response(url=PAGE_A, text=_page())
+    httpx_mock.add_response(url=PAGE_B, text="<html><body>Down for maintenance</body></html>")
+    httpx_mock.add_response(url=PAGE_COPY, text="<html><body>Down for maintenance</body></html>")
+
+    with pytest.raises(ScraperError, match="2 of 3 posting pages carry no posting"):
+        ParadoxScraper(SITE).fetch()
+
+
+def test_a_page_without_a_posting_among_good_ones_is_left_out(httpx_mock) -> None:
+    _site(httpx_mock, PAGE_A, PAGE_B, PAGE_COPY)
+    httpx_mock.add_response(url=PAGE_A, text=_page())
+    httpx_mock.add_response(url=PAGE_B, text=_page("P1-7839250-1", apply=None, chat=True))
+    httpx_mock.add_response(url=PAGE_COPY, text="<html><body>Oops</body></html>")
+
+    assert [str(job.url) for job in ParadoxScraper(SITE).fetch()] == [PAGE_A, PAGE_B]
 
 
 def test_only_a_link_for_the_posting_itself_is_its_apply_url(httpx_mock) -> None:

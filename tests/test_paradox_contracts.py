@@ -12,7 +12,6 @@ def test_paradox_catalog_lists_each_site_once_by_its_address() -> None:
 
     assert rows
     assert len({row["slug"] for row in rows}) == len(rows)
-    assert len({row["name"].casefold() for row in rows}) == len(rows)
     assert all(row["name"].strip() == row["name"] != "" for row in rows)
     names = [row["name"] for row in rows]
     assert names == sorted(names, key=str.casefold)

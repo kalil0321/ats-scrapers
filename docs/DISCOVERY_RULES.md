@@ -825,7 +825,8 @@ is an employer whose page only embeds the chat beside another ATS.
 Validation:
 
 1. Read ``https://{host}/sitemap.xml`` and require at least one job sitemap
-   (``sitemap-{8 hex}-{language}.xml``) listing ``/{title}/job/{id}`` pages on
+   (``sitemap-{8 hex}-{language}.xml`` or ``sitemap-{8 hex}-{language}-{region}.xml``)
+   listing ``/{title}/job/{id}`` or ``/{language}/{title}/job/{id}`` pages on
    that host.
 2. Read a sample of posting pages. A posting whose apply button leads to
    another ATS (Workday, Greenhouse) is a copy of that ATS's posting; the
@@ -837,9 +838,10 @@ Validation:
    own names: it is not a row.
 4. Name the row after the employer, as the postings' ``hiringOrganization``
    or the career site names it.
-5. Read gently, about two requests a second: some sites sit behind a bot wall
-   (Imperva) that refuses a reader sending faster. A site that answers 403 is
-   not a row.
+5. Read gently, with a pacer of about two requests a second
+   (``ParadoxScraper(..., pacer=HostPacer(2.0))``): some sites sit behind a bot
+   wall (Imperva) that refuses a reader sending faster. A site that answers
+   403 is not a row.
 
 ## Automation Hints
 
