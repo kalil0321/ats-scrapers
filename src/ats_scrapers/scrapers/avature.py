@@ -91,6 +91,14 @@ RETRY_BASE_DELAY = 1.5
 # Seconds before each new try of a request refused with 406 once the board
 # has answered.
 RATE_LIMIT_WAITS = (60.0, 240.0)
+# Seconds before each new render of a listing page under the cap that a cloud
+# browser failed to load. Most failures are timeouts gone at the next render;
+# the long waits outlast the 5 minutes Avature refuses an address, and the
+# render after them can time out too. A page that fails for good fails its
+# board after them, some 5 minutes on: giving up sooner loses a split read of
+# hundreds of pages to one passing failure.
+_QUICK_RETRY_WAITS = (RETRY_BASE_DELAY, 2 * RETRY_BASE_DELAY)
+BROWSER_RETRY_WAITS = (*_QUICK_RETRY_WAITS, *RATE_LIMIT_WAITS, *_QUICK_RETRY_WAITS)
 # Seconds a route refused with 406 is passed over while others are free:
 # Avature refuses an address that sent too many requests for about 5 minutes.
 ROUTE_REST_SECONDS = 300.0
@@ -266,7 +274,9 @@ class _Listing:
     first_url: str = ""
     # Ids on the first two pages.
     head: list[str] = field(default_factory=list)
-    # Offset and ids of the last page that listed jobs.
+    # Offset and ids of the last page under OFFSET_CAP that listed jobs. A
+    # page at the cap that the site's own link reached can be refused to
+    # another address of it.
     tail: tuple[int, list[str]] | None = None
     # The walk stopped at OFFSET_CAP with more jobs to come.
     capped: bool = False
@@ -823,31 +833,39 @@ class AvatureScraper(BaseScraper):
     ) -> list[Job]:
         """The listing and detail flow, with each page rendered by ``browser``.
 
-        Only filters whose values the search form lists can split a capped
-        board here: the browser does not call the filter values API.
+        A browser that runs code in its pages (``run_page``) also calls the
+        filter values API, from a page of the board, with the cookies a
+        challenge set. Otherwise only filters whose values the search form
+        lists can split a capped board.
         """
         sem = asyncio.Semaphore(BROWSER_DETAIL_CONCURRENCY)
 
         async def page(url: str, offset: int) -> tuple[str, str]:
-            async with sem:
-                attempt = 0
-                while True:
-                    attempt += 1
-                    try:
+            at_cap = offset >= OFFSET_CAP
+            waits = iter(
+                [RETRY_BASE_DELAY * n for n in range(1, MAX_RETRIES)]
+                if at_cap else BROWSER_RETRY_WAITS
+            )
+            while True:
+                try:
+                    async with sem:
                         rendered = await browser.render(url)
-                        return rendered.html, rendered.url or url
-                    except Exception as exc:
-                        if attempt == MAX_RETRIES:
-                            # The bundled browsers raise on the 406 refusal.
-                            if offset >= OFFSET_CAP:
-                                raise _OffsetCapError() from None
-                            if offset == 0:
-                                raise
-                            raise _ListingStoppedError(f"{type(exc).__name__}: {exc}") from exc
-                    # A session the provider ended is replaced at the next render.
-                    await asyncio.sleep(RETRY_BASE_DELAY * attempt)
+                    return rendered.html, rendered.url or url
+                except Exception as exc:
+                    wait = next(waits, None)
+                    if wait is None:
+                        # The bundled browsers raise on the 406 refusal.
+                        if at_cap:
+                            raise _OffsetCapError() from None
+                        if offset == 0:
+                            raise
+                        raise _ListingStoppedError(f"{type(exc).__name__}: {exc}") from exc
+                    # A session the provider ended is replaced at the next
+                    # render. The wait leaves the browser to other pages.
+                    await asyncio.sleep(wait)
 
-        all_jobs = await self._read_board(page, None, base, company)
+        options = _options_in_browser(browser, _paginated_search_url(base, 0), self.timeout)
+        all_jobs = await self._read_board(page, options, base, company)
         self._reader = "browser"
 
         if self.include_descriptions:
@@ -1190,7 +1208,8 @@ class AvatureScraper(BaseScraper):
                             listing.met = True
                     if listing.met:
                         return listing
-                listing.tail = (offset, [j.ats_id for j in page_jobs])
+                if offset < OFFSET_CAP:
+                    listing.tail = (offset, [j.ats_id for j in page_jobs])
                 if page_num < 2:
                     listing.head = [j.ats_id for j in listing.jobs]
                 following = _next_page(
@@ -1506,6 +1525,53 @@ async def _search_filters(
             if 2 <= len(values) <= MAX_SPLIT_VALUES:
                 found.append((name, values))
     return sorted(found, key=lambda item: (len(item[1]) == 2, len(item[1])))
+
+
+# Sends JSON from inside a page and hands back the answer, aborted after
+# ``ms`` milliseconds.
+_POST_JSON_IN_PAGE = """async ([url, body, ms]) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), ms);
+    try {
+        const response = await fetch(url, {
+            method: "POST",
+            headers: {"Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest"},
+            body: JSON.stringify(body),
+            signal: controller.signal,
+        });
+        return {status: response.status, text: await response.text()};
+    } finally {
+        clearTimeout(timer);
+    }
+}"""
+
+
+def _options_in_browser(
+    browser: CloudBrowser, start: str, timeout: float,
+) -> _OptionsFetch | None:
+    """The values API called from a page of ``browser`` opened at ``start``;
+    None for a browser that runs no code in its pages."""
+    run_page = getattr(browser, "run_page", None)
+    if run_page is None:
+        return None
+    ms = timeout * 1000
+
+    async def options(endpoint: str, body: dict[str, Any]) -> Any:
+        async def post(page: Any) -> Any:
+            response = await page.goto(start, wait_until="domcontentloaded", timeout=ms)
+            if response is not None and response.headers.get("x-amzn-waf-action") == "challenge":
+                # The challenge solves itself, then reloads the page. A page
+                # that never goes quiet is asked all the same.
+                with contextlib.suppress(Exception):
+                    await page.wait_for_load_state("networkidle", timeout=ms)
+            return await page.evaluate(_POST_JSON_IN_PAGE, [endpoint, body, ms])
+
+        answer = await run_page(post)
+        if not isinstance(answer, dict) or answer.get("status") != 200:
+            return None
+        return json.loads(str(answer.get("text") or ""))
+
+    return options
 
 
 def _datasources(soup: Any) -> dict[str, dict[str, Any]]:

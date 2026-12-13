@@ -25,7 +25,7 @@ import socket
 import sys
 from datetime import datetime
 from types import SimpleNamespace
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlencode
 
 import httpx
 import pytest
@@ -43,6 +43,7 @@ def _fast_retries(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(av, "MAX_RETRIES", 1)
     monkeypatch.setattr(av, "RETRY_BASE_DELAY", 0.0)
     monkeypatch.setattr(av, "RATE_LIMIT_WAITS", (0.0, 0.0))
+    monkeypatch.setattr(av, "BROWSER_RETRY_WAITS", ())
 
 
 # Avature now enriches each job with a per-job ``/careers/JobDetail/...``
@@ -900,13 +901,13 @@ def test_a_listing_page_the_browser_failed_to_load_is_rendered_again(
     challenged, monkeypatch,
 ) -> None:
     import ats_scrapers.scrapers.avature as av
-    monkeypatch.setattr(av, "MAX_RETRIES", 3)
-    browser = FlakyBrowser(_listing_pages(15), _url("acme", 12), failures=2)
+    monkeypatch.setattr(av, "BROWSER_RETRY_WAITS", (0.0, 0.0, 0.0, 0.0))
+    browser = FlakyBrowser(_listing_pages(15), _url("acme", 12), failures=4)
 
     jobs = AvatureScraper("acme", cloud_browser=browser, include_descriptions=False).fetch()
 
     assert _ids(jobs) == {str(i) for i in range(15)}
-    assert browser.requested.count(_url("acme", 12)) == 3
+    assert browser.requested.count(_url("acme", 12)) == 5
 
 
 def test_a_browser_failure_at_the_cap_is_rendered_again_before_it_counts_as_the_cap(
@@ -923,7 +924,7 @@ def test_a_browser_failure_at_the_cap_is_rendered_again_before_it_counts_as_the_
 
 def test_a_board_whose_browser_listing_stops_partway_fails(challenged, monkeypatch) -> None:
     import ats_scrapers.scrapers.avature as av
-    monkeypatch.setattr(av, "MAX_RETRIES", 3)
+    monkeypatch.setattr(av, "BROWSER_RETRY_WAITS", (0.0, 0.0))
     browser = FlakyBrowser(_listing_pages(15), _url("acme", 12), failures=3)
 
     # Its first page alone would pass for all of its jobs.
@@ -1245,7 +1246,8 @@ class CappedBoard:
     ``sortable`` board's form offers to sort it by posting date: a job's
     ``day``, else its place in ``jobs``. Jobs of one day keep their order
     both ways. One that ``ignores_order`` lists it the same way whatever the
-    order asked."""
+    order asked. A ``linked`` board's pages link to the next one, and only
+    that link reaches the page at ``cap``."""
 
     def __init__(
         self,
@@ -1260,8 +1262,10 @@ class CappedBoard:
         transient: int = 0,
         sortable: bool = False,
         ignores_order: bool = False,
+        linked: bool = False,
     ) -> None:
         self.sortable = sortable
+        self.linked = linked
         self.ignores_order = ignores_order
         self.status = status
         self.refusal = refusal if refusal is not None else (
@@ -1294,11 +1298,12 @@ class CappedBoard:
         offset = int(params.pop("jobOffset"))
         params.pop("jobRecordsPerPage", None)
         order = (params.pop("jobSort", None), params.pop("jobSortDirection", None))
+        via_link = params.pop("via", None) == "link"
         self.searches.append((params, offset))
         if offset >= self.cap and self.transient:
             self.transient -= 1
             return httpx.Response(503, text="<h1>503 Service Temporarily Unavailable</h1>")
-        if offset >= self.cap and self.status != 200:
+        if offset >= self.cap and self.status != 200 and not (via_link and offset == self.cap):
             return httpx.Response(self.status, text=self.refusal)
         applied = {
             k: v for k, v in params.items()
@@ -1317,7 +1322,11 @@ class CappedBoard:
         else:
             # Newest first by default, ties broken another way.
             rows = rows[::2][::-1] + rows[1::2]
-        return httpx.Response(200, text=self.page(rows[offset:offset + 12]))
+        link = ""
+        if self.linked and offset + 12 < len(rows):
+            query = html.escape(urlencode({**params, "jobOffset": offset + 12, "via": "link"}))
+            link = f'<a href="/careers/SearchJobs?{query}">Next</a>'
+        return httpx.Response(200, text=self.page(rows[offset:offset + 12]) + link)
 
     def page(self, rows: list[dict[str, str]]) -> str:
         selects = "".join(
@@ -1448,8 +1457,9 @@ def test_slice_still_at_the_cap_is_split_by_values_from_the_values_api(
     assert ({"732": "A", "731[]": "6040"}, 0) in board.searches
 
 
+@pytest.mark.parametrize("linked", [False, True])
 def test_filter_value_the_search_ignores_is_not_walked_to_the_cap(
-    httpx_mock, monkeypatch,
+    httpx_mock, monkeypatch, linked,
 ) -> None:
     import ats_scrapers.scrapers.avature as av
 
@@ -1464,6 +1474,7 @@ def test_filter_value_the_search_ignores_is_not_walked_to_the_cap(
         {"953[]": ["37", "38", "39"], "732": ["A", "B", "C", "D"]},
         cap=36,
         ignored=("38",),
+        linked=linked,
     )
     httpx_mock.add_callback(board, is_reusable=True)
 
@@ -1890,6 +1901,75 @@ def test_httpcloak_retries_a_temporary_failure_past_the_cap(monkeypatch) -> None
     )
     assert text == "<html>page</html>"
     assert len(sent) == 2
+
+
+class PageBrowser(CloudBrowser):
+    """Renders ``board`` and runs page code the way a hosted browser does:
+    ``evaluate`` posts to the board."""
+
+    def __init__(self, board: CappedBoard, *, challenge: bool = False) -> None:
+        self.board = board
+        self.challenge = challenge
+        self.opened: list[str] = []
+
+    async def render(self, url: str) -> RenderedPage:
+        response = self.board(httpx.Request("GET", url))
+        if response.status_code >= 400:
+            raise ScraperError(f"browser: {url} answered {response.status_code}")
+        return RenderedPage(html=response.text, url=url)
+
+    async def run_page(self, action):
+        browser = self
+
+        class Page:
+            async def goto(self, url: str, **kwargs):
+                browser.opened.append(url)
+                waf = {"x-amzn-waf-action": "challenge"} if browser.challenge else {}
+                return SimpleNamespace(headers=waf)
+
+            async def wait_for_load_state(self, state: str, **kwargs):
+                # A page that keeps loading after its challenge.
+                raise TimeoutError(f"{state} not reached")
+
+            async def evaluate(self, script: str, arg):
+                endpoint, body, _ = arg
+                response = browser.board(httpx.Request("POST", endpoint, json=body))
+                return {"status": response.status_code, "text": response.text}
+
+        return await action(Page())
+
+
+@pytest.mark.parametrize("challenge", [False, True], ids=["page", "challenged-page"])
+def test_browser_splits_a_capped_board_by_values_it_asks_the_board_for(
+    challenged, offset_cap, challenge: bool,
+) -> None:
+    jobs = [{"id": str(i), "731[]": "6040" if i % 2 else "6041"} for i in range(40)]
+    board = CappedBoard(jobs, {"731[]": ["6040", "6041"]}, cap=offset_cap, typed=("731[]",))
+    browser = PageBrowser(board, challenge=challenge)
+
+    read = AvatureScraper("acme", cloud_browser=browser, include_descriptions=False).fetch()
+
+    assert _ids(read) == {str(i) for i in range(40)}
+    assert board.value_requests == ["731"]
+    # Asked from a page of the board, which holds the challenge's cookies.
+    assert browser.opened == [_url("acme", 0)]
+
+
+def test_browser_that_runs_no_page_code_keeps_to_the_values_the_form_lists(
+    challenged, offset_cap, caplog,
+) -> None:
+    jobs = [{"id": str(i), "731[]": "6040" if i % 2 else "6041"} for i in range(40)]
+    board = CappedBoard(jobs, {"731[]": ["6040", "6041"]}, cap=offset_cap, typed=("731[]",))
+
+    class RenderOnly(CloudBrowser):
+        async def render(self, url: str) -> RenderedPage:
+            return await PageBrowser(board).render(url)
+
+    with caplog.at_level(logging.WARNING):
+        AvatureScraper("acme", cloud_browser=RenderOnly(), include_descriptions=False).fetch()
+
+    assert board.value_requests == []
+    assert "no filter splits it" in caplog.text
 
 
 @pytest.mark.parametrize("raises", [True, False], ids=["raises-on-406", "renders-406"])
