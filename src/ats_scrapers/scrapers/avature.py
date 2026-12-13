@@ -93,10 +93,12 @@ RETRY_BASE_DELAY = 1.5
 RATE_LIMIT_WAITS = (60.0, 240.0)
 # Seconds before each new render of a listing page under the cap that a cloud
 # browser failed to load. Most failures are timeouts gone at the next render;
-# the long waits outlast the 5 minutes Avature refuses an address. A page that
-# fails for good fails its board after them, some 5 minutes on: giving up
-# sooner loses a split read of hundreds of pages to one passing failure.
-BROWSER_RETRY_WAITS = (RETRY_BASE_DELAY, 2 * RETRY_BASE_DELAY, *RATE_LIMIT_WAITS)
+# the long waits outlast the 5 minutes Avature refuses an address, and the
+# render after them can time out too. A page that fails for good fails its
+# board after them, some 5 minutes on: giving up sooner loses a split read of
+# hundreds of pages to one passing failure.
+_QUICK_RETRY_WAITS = (RETRY_BASE_DELAY, 2 * RETRY_BASE_DELAY)
+BROWSER_RETRY_WAITS = (*_QUICK_RETRY_WAITS, *RATE_LIMIT_WAITS, *_QUICK_RETRY_WAITS)
 # Seconds a route refused with 406 is passed over while others are free:
 # Avature refuses an address that sent too many requests for about 5 minutes.
 ROUTE_REST_SECONDS = 300.0
@@ -272,7 +274,9 @@ class _Listing:
     first_url: str = ""
     # Ids on the first two pages.
     head: list[str] = field(default_factory=list)
-    # Offset and ids of the last page that listed jobs.
+    # Offset and ids of the last page under OFFSET_CAP that listed jobs. A
+    # page at the cap that the site's own link reached can be refused to
+    # another address of it.
     tail: tuple[int, list[str]] | None = None
     # The walk stopped at OFFSET_CAP with more jobs to come.
     capped: bool = False
@@ -1204,7 +1208,8 @@ class AvatureScraper(BaseScraper):
                             listing.met = True
                     if listing.met:
                         return listing
-                listing.tail = (offset, [j.ats_id for j in page_jobs])
+                if offset < OFFSET_CAP:
+                    listing.tail = (offset, [j.ats_id for j in page_jobs])
                 if page_num < 2:
                     listing.head = [j.ats_id for j in listing.jobs]
                 following = _next_page(

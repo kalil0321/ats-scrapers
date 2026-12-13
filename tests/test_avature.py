@@ -25,7 +25,7 @@ import socket
 import sys
 from datetime import datetime
 from types import SimpleNamespace
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlencode
 
 import httpx
 import pytest
@@ -1246,7 +1246,8 @@ class CappedBoard:
     ``sortable`` board's form offers to sort it by posting date: a job's
     ``day``, else its place in ``jobs``. Jobs of one day keep their order
     both ways. One that ``ignores_order`` lists it the same way whatever the
-    order asked."""
+    order asked. A ``linked`` board's pages link to the next one, and only
+    that link reaches the page at ``cap``."""
 
     def __init__(
         self,
@@ -1261,8 +1262,10 @@ class CappedBoard:
         transient: int = 0,
         sortable: bool = False,
         ignores_order: bool = False,
+        linked: bool = False,
     ) -> None:
         self.sortable = sortable
+        self.linked = linked
         self.ignores_order = ignores_order
         self.status = status
         self.refusal = refusal if refusal is not None else (
@@ -1295,11 +1298,12 @@ class CappedBoard:
         offset = int(params.pop("jobOffset"))
         params.pop("jobRecordsPerPage", None)
         order = (params.pop("jobSort", None), params.pop("jobSortDirection", None))
+        via_link = params.pop("via", None) == "link"
         self.searches.append((params, offset))
         if offset >= self.cap and self.transient:
             self.transient -= 1
             return httpx.Response(503, text="<h1>503 Service Temporarily Unavailable</h1>")
-        if offset >= self.cap and self.status != 200:
+        if offset >= self.cap and self.status != 200 and not (via_link and offset == self.cap):
             return httpx.Response(self.status, text=self.refusal)
         applied = {
             k: v for k, v in params.items()
@@ -1318,7 +1322,11 @@ class CappedBoard:
         else:
             # Newest first by default, ties broken another way.
             rows = rows[::2][::-1] + rows[1::2]
-        return httpx.Response(200, text=self.page(rows[offset:offset + 12]))
+        link = ""
+        if self.linked and offset + 12 < len(rows):
+            query = html.escape(urlencode({**params, "jobOffset": offset + 12, "via": "link"}))
+            link = f'<a href="/careers/SearchJobs?{query}">Next</a>'
+        return httpx.Response(200, text=self.page(rows[offset:offset + 12]) + link)
 
     def page(self, rows: list[dict[str, str]]) -> str:
         selects = "".join(
@@ -1449,8 +1457,9 @@ def test_slice_still_at_the_cap_is_split_by_values_from_the_values_api(
     assert ({"732": "A", "731[]": "6040"}, 0) in board.searches
 
 
+@pytest.mark.parametrize("linked", [False, True])
 def test_filter_value_the_search_ignores_is_not_walked_to_the_cap(
-    httpx_mock, monkeypatch,
+    httpx_mock, monkeypatch, linked,
 ) -> None:
     import ats_scrapers.scrapers.avature as av
 
@@ -1465,6 +1474,7 @@ def test_filter_value_the_search_ignores_is_not_walked_to_the_cap(
         {"953[]": ["37", "38", "39"], "732": ["A", "B", "C", "D"]},
         cap=36,
         ignored=("38",),
+        linked=linked,
     )
     httpx_mock.add_callback(board, is_reusable=True)
 
