@@ -276,7 +276,7 @@ def test_known_postings_are_not_read_again_until_they_change(httpx_mock) -> None
     httpx_mock.add_response(url=PAGE_COPY, text=_page("56846E552EC1A7A1D94D5A695CB27A04", apply="https://boards.greenhouse.io/x/jobs/1"))
     (first,) = ParadoxScraper(SITE, known=known).fetch()
     assert sorted(known) == sorted([PAGE_A, PAGE_COPY])
-    assert known[PAGE_COPY].raw == {"paradox_copy": True}
+    assert known[PAGE_COPY].raw == {"left_out": "applies through boards.greenhouse.io"}
 
     httpx_mock.add_response(url=INDEX, text=_index(JOBS_EN))
     httpx_mock.add_response(url=JOBS_EN, text=_urlset(PAGE_A, PAGE_COPY))

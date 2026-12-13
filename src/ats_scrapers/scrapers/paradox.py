@@ -17,7 +17,7 @@ its own, so they are left out. The others apply through Paradox, by a link
 ``apply_url``) or through its chat on the page, whose button has no link.
 
 ``known`` holds postings read before, by posting URL, as this scraper read
-them, the copies too (``raw["paradox_copy"]``). A posting whose sitemap
+them, the copies too (``raw["left_out"]``). A posting whose sitemap
 ``lastmod`` is the one stored is taken from it without reading its page.
 
 ``pacer`` spaces each request, every try included, shared with any other
@@ -164,7 +164,7 @@ class ParadoxScraper(BaseScraper):
                 f"Paradox site {self.host}: {len(unreadable)} of {len(postings)} posting pages carry no posting",
             )
         jobs = [job for url in postings if (job := read.get(url)) is not None]
-        return [job for job in jobs if not (job.raw or {}).get("paradox_copy")]
+        return [job for job in jobs if not (job.raw or {}).get("left_out")]
 
     def get_description(self, job: Job) -> str | None:
         """Fill ``job`` from its page and return the description; ``None``
@@ -265,7 +265,7 @@ class ParadoxScraper(BaseScraper):
             and stored.source_updated_at == changed
             and str(stored.url) == url
             # A stored posting without its text is read again for it.
-            and (stored.description or not self.include_descriptions or (stored.raw or {}).get("paradox_copy"))
+            and (stored.description or not self.include_descriptions or (stored.raw or {}).get("left_out"))
         ):
             job = stored.model_copy(deep=True)
             job.fetched_at = datetime.now(UTC)
@@ -304,8 +304,8 @@ class ParadoxScraper(BaseScraper):
         )
         try:
             _apply_posting(job, posting, response.text, posting_id, self.company_name)
-        except _CopyError:
-            job.raw = {"paradox_copy": True}
+        except _CopyError as exc:
+            job.raw = {"left_out": str(exc)}
         except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
             logger.warning("Paradox posting %s cannot be read: %s", url, exc)
             raise _UnreadableError(url) from exc
