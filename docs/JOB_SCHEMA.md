@@ -123,14 +123,28 @@ ERROR is logged.
 
 ## Location
 
+Three fields describe where a job is:
+
+- `locations` lists each place in structured form, when the source gives
+  its places that way.
+- `location` is the same places as text, for people and text search.
+- `country_iso` is the country of the job's primary place.
+
+When a posting lists several places, `location` names each of them, so a
+text search finds every place; the one exception is the Workable widget,
+which names only the first place of each row it lists. Use `locations` to
+read the places one by one, and `location` when `locations` is null.
+
 ### `location` &nbsp;`str | None`
 
-Free-form location string as posted. Examples: `Paris, France`,
-`Remote — US`, `Berlin or Remote`. When the ATS exposes a list, a
-multi-location posting keeps every place, joined with `; ` by most sources.
-A few use ` | ` (Workday, Workable, Bundesagentur) or `, ` (Ninehire). A
-single place often holds commas itself (`Toronto, ON, Canada`), so do not
-split on commas.
+Every advertised place as text. Examples: `Paris, France`, `Remote — US`,
+`Berlin or Remote`. For a posting with several places, the source's own
+text comes first, followed by each place from `locations` that it does not
+name yet, joined with `; `. Workday, Workable and Bundesagentur join with
+` | `, Ninehire with `, `. A single place often holds commas itself
+(`Toronto, ON, Canada`), so do not split on commas. A rollup such as
+`3 Locations` stays only when the source does not say which places it
+stands for.
 
 In the published files:
 
@@ -148,11 +162,14 @@ EURES only. The NUTS region codes the source gave, joined with `, `
 
 ### `country_iso` &nbsp;`str | None`
 
-ISO 3166-1 alpha-2 country code, always uppercase 2 letters: `US`,
-`FR`, `DE`, `BR`, `JP`, `IN`. Set by the scraper when the source ATS
-exposes a structured country (Bundesagentur, EURES, SuccessFactors).
-Otherwise `None` — the downstream LLM enrichment pass derives it from
-`location` text.
+ISO 3166-1 alpha-2 country code, always two upper-case letters: `US`,
+`FR`, `DE`, `BR`, `JP`, `IN`. `UK` is written `GB` and `EL` is written
+`GR`. A scraper that reads a country for the whole job sets it; otherwise it
+is the country of the job's primary place, the place `locations` marks with
+`is_primary`. A source that marks no place gives the first country its places
+name. A posting in several countries carries the other countries in
+`locations`. Null when the primary place has no country, even if another
+place has one; the enrichment pass may then read it from the `location` text.
 
 ### `region` &nbsp;`str | None`
 
@@ -242,7 +259,7 @@ scraper from a structured ATS field, or derived from `salary_summary`.
 | `education_requirements` | List of qualifications with the original `label` and a `requirement` level. `required` is mandatory, `preferred` is an advantage, `optional` is expressly optional, and `unspecified` means the source lists it without a priority. |
 | `skill_requirements` | Skills listed by the source. Each has a `label` and the same `requirement` levels as education. |
 | `workplace_type` | Source-stated attendance arrangement. Values are `onsite`, `hybrid`, `remote` and `onsite_or_remote`. |
-| `locations` | Advertised places of work in source order. Each has a `label` and may supply `city`, administrative `region`, `country_iso` and `is_primary`. A posting can offer several offices. |
+| `locations` | Every advertised place of work, in source order, set when the source lists its places in structured form. Each has a `label` and may supply `city`, administrative `region` (state or province), `country_iso` and `is_primary`. A rollup such as `3 Locations` or a work mode alone such as `Remote` is never an entry. With several places, each label is also named in `location`. |
 
 Nested fields use JSON in CSV and native lists or structs in Parquet.
 Missing source evidence yields null. An empty list records an explicitly empty

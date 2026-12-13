@@ -35,7 +35,12 @@ from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._company_website import company_website
 from ats_scrapers.scrapers._htmltree import parse_html
-from ats_scrapers.scrapers._job_places import distinct_places, job_location, workplace_type
+from ats_scrapers.scrapers._job_places import (
+    distinct_places,
+    job_location,
+    places_text,
+    workplace_type,
+)
 from ats_scrapers.scrapers._posting_detail import body_text, job_posting
 from ats_scrapers.scrapers._slug import require_host_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -251,7 +256,7 @@ class BreezyScraper(BaseScraper):
             company=company_name,
             ats_type=ATSType.BREEZY,
             ats_id=ats_id,
-            location=_format_location(item.get("location")),
+            location=places_text(_format_location(item.get("location")), places),
             locations=places,
             workplace_type=mode,
             is_remote=_extract_is_remote(item.get("location")),

@@ -266,6 +266,17 @@ class SkillRequirement(_Requirement):
     """A skill attached to the posting."""
 
 
+# Codes some sources use in place of ISO 3166-1 (Eurostat writes Greece EL and the United Kingdom UK).
+_COUNTRY_CODE_ALIASES = {"UK": "GB", "EL": "GR"}
+
+
+def _country_code(value: object) -> object:
+    if isinstance(value, str):
+        code = value.strip().upper()
+        return _COUNTRY_CODE_ALIASES.get(code, code) or None
+    return value
+
+
 class JobLocation(BaseModel):
     """One advertised place of work as identified by the source."""
 
@@ -276,6 +287,18 @@ class JobLocation(BaseModel):
     region: str | None = Field(default=None, description="Administrative area of this location.")
     country_iso: str | None = Field(default=None, pattern=r"^[A-Z]{2}$")
     is_primary: bool | None = Field(default=None, strict=True)
+
+    _read_country = field_validator("country_iso", mode="before")(_country_code)
+
+
+def primary_country(places: list[JobLocation] | None) -> str | None:
+    """The country of the place marked primary. A source that marks places but
+    none as primary (its primary was a bare "Remote") gives none; a source that
+    marks none gives the first country its places name."""
+    places = places or []
+    if any(p.is_primary is not None for p in places):
+        return next((p.country_iso for p in places if p.is_primary), None)
+    return next((p.country_iso for p in places if p.country_iso), None)
 
 
 WorkplaceType = Literal["onsite", "hybrid", "remote", "onsite_or_remote"]
@@ -458,22 +481,23 @@ class Job(BaseModel):
     location: str | None = Field(
         default=None,
         description=(
-            "Free-form location string as posted (e.g. ``Paris, France``, "
-            "``Remote — US``, ``Berlin or Remote``). When the ATS exposes "
-            "a list, a multi-location posting keeps every place, joined "
-            "with ``; `` by most sources (`` | `` or ``, `` by a few); a "
-            "single place often holds commas itself."
+            "Every advertised place as text (e.g. ``Paris, France``, "
+            "``Remote — US``, ``Berlin or Remote``). With several places, "
+            "the source's own text first, then each place in ``locations`` "
+            "it does not name yet, joined with ``; `` (`` | `` or ``, `` by "
+            "a few sources); a single place often holds commas itself."
         ),
     )
     country_iso: str | None = Field(
         default=None,
         description=(
             "ISO 3166-1 alpha-2 country code (``US``, ``FR``, ``DE``, "
-            "``BR``, …). Set by the scraper when the source ATS "
-            "exposes a structured country (Bundesagentur, EURES, "
-            "SuccessFactors). Otherwise ``None`` and the LLM "
-            "enrichment pass downstream is expected to derive it from "
-            "``location`` text. Always uppercase 2 letters."
+            "``BR``, …). The country the source states for the job; "
+            "else the ``locations`` entry marked primary, none when the "
+            "source marks places but none as primary; else, when no place "
+            "is marked, the first country the places name. ``UK`` becomes "
+            "``GB`` and ``EL`` becomes ``GR``; any other value that is not "
+            "two letters is dropped."
         ),
     )
     region: str | None = Field(
@@ -523,7 +547,10 @@ class Job(BaseModel):
     )
 
     workplace_type: WorkplaceType | None = Field(default=None, description="Source-stated attendance arrangement.")
-    locations: list[JobLocation] | None = Field(default=None, description="Advertised places of work in source order.")
+    locations: list[JobLocation] | None = Field(
+        default=None,
+        description="Every advertised place of work in source order, when the source lists them in structured form.",
+    )
 
     # --- Compensation -----------------------------------------------------
 
@@ -738,6 +765,25 @@ class Job(BaseModel):
             "dict in parquet."
         ),
     )
+
+    @field_validator("country_iso", mode="before")
+    @classmethod
+    def _read_country(cls, value: object) -> object:
+        """Upper-case ISO 3166-1 alpha-2; anything else is no country."""
+        code = _country_code(value)
+        return code if isinstance(code, str) and len(code) == 2 and code.isascii() and code.isalpha() else None
+
+    @model_validator(mode="after")
+    def _place_from_locations(self) -> Self:
+        """A job without a stated country takes ``primary_country`` of its places,
+        and a blank ``location`` names every place."""
+        if not self.locations:
+            return self
+        if self.country_iso is None:
+            object.__setattr__(self, "country_iso", primary_country(self.locations))
+        if not (self.location or "").strip():
+            object.__setattr__(self, "location", "; ".join(dict.fromkeys(p.label for p in self.locations)))
+        return self
 
     @field_validator("workload_percentages", mode="before")
     @classmethod

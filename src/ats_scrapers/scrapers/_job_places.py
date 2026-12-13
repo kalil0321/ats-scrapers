@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 
 from ats_scrapers.models import JobLocation, WorkplaceType
@@ -251,3 +252,59 @@ def job_location(
 
 def distinct_places(places: Iterable[JobLocation | None]) -> list[JobLocation] | None:
     return list(dict.fromkeys(place for place in places if place is not None)) or None
+
+
+_ROLLUP = re.compile(
+    r"\d+\s+(?:locations?|places|sites|offices|standorte)|(?:multiple|several|various) locations?"
+    r"|mehrere standorte",
+    re.IGNORECASE,
+)
+
+
+_MODE_WORD = re.compile(r"\b(?:remote|hybrid|anywhere)\b", re.IGNORECASE)
+
+
+def places_text(text: object, places: Iterable[JobLocation] | None, sep: str = "; ") -> str | None:
+    """``location`` naming every place: the source's own text, then the label of
+    each place it does not name yet. A rollup such as "3 Locations" gives way
+    to the places it stands for.
+
+    The text stays as it is for the primary place alone, and a primary whose
+    label is only a country stays out of a text naming a work mode:
+    ``job_location`` makes such a label from "Remote" and a country code."""
+    places = list(places or ())
+    # As ``primary_country``: once a source marks any place, only a place marked primary is.
+    marked = any(place.is_primary is not None for place in places)
+    entries = [place for place in places if not _ROLLUP.fullmatch(place.label)]
+    own = _text(text)
+    if own and entries and _ROLLUP.fullmatch(own):
+        own = None
+    if own and len(entries) == 1 and entries[0].is_primary is not False:
+        return own
+    if own and " | " in own:
+        sep = " | "
+    out = [own] if own else []
+    written = (own or "").casefold()
+    for place in entries:
+        label = place.label.casefold()
+        primary = place.is_primary or (not marked and place is entries[0])
+        if _names(written, label) or (primary and _only_country(place) and _MODE_WORD.search(written)):
+            continue
+        out.append(place.label)
+        written += f"{sep.casefold()}{label}"
+    return sep.join(out) or None
+
+
+def _names(text: str, label: str) -> bool:
+    """Whether ``text`` already names the place ``label``: as one of its parts,
+    or as a part the label only completes ("Berlin" for "Berlin, Germany").
+    Not as any substring: "MO, United States" is a place of its own beside
+    "Kansas City, MO, United States"."""
+    parts = [part.strip() for part in re.split(r"[;|]", text) if part.strip()]
+    return any(label == part or label.startswith(f"{part},") for part in parts)
+
+
+def _only_country(place: JobLocation) -> bool:
+    if not place.country_iso or place.city or place.region:
+        return False
+    return place.label.upper() == place.country_iso or country_from_name(place.label) == place.country_iso

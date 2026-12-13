@@ -295,7 +295,7 @@ class WellfoundScraper(BaseScraper):
             company=company,
             ats_type=ATSType.WELLFOUND,
             ats_id=ats_id,
-            location=", ".join(locations or remote_locations) or None,
+            location="; ".join(locations or remote_locations) or None,
             locations=distinct_places(job_location(name) for name in locations),
             workplace_type=workplace_type(config.get("kind")) if isinstance(config, dict) else None,
             is_remote=item["remote"] if isinstance(item.get("remote"), bool) else None,

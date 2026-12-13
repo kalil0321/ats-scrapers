@@ -45,6 +45,7 @@ from ats_scrapers.scrapers._job_places import (
     distinct_places,
     job_location,
     label_country,
+    places_text,
     workplace_type,
 )
 from ats_scrapers.scrapers._posting_fields import finite_number
@@ -302,6 +303,10 @@ class AshbyScraper(BaseScraper):
         )
 
         secondary_locations = item.get("secondaryLocations") or []
+        places = distinct_places([
+            _ashby_place(item, primary=True),
+            *(_ashby_place(loc, primary=False) for loc in secondary_locations if isinstance(loc, dict)),
+        ])
 
         raw: dict[str, Any] = {}
         if item.get("_hosted_board"):
@@ -334,13 +339,9 @@ class AshbyScraper(BaseScraper):
             company=self.company_slug,
             ats_type=ATSType.ASHBY,
             ats_id=item["id"],
-            location=item.get("location"),
+            location=places_text(item.get("location"), places),
             workplace_type=workplace_type(item.get("workplaceType")),
-            locations=distinct_places([
-                _ashby_place(item, primary=True),
-                *(_ashby_place(loc, primary=False) for loc in secondary_locations
-                  if isinstance(loc, dict)),
-            ]),
+            locations=places,
             is_remote=is_remote,
             description=description,
             employment_type=employment_type,

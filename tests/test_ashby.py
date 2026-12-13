@@ -157,7 +157,7 @@ def test_api_404_reads_the_hosted_board(httpx_mock) -> None:
     assert job.title == "Account Executive"
     assert str(job.url) == f"{BOARD}/p1"
     assert str(job.apply_url) == f"{BOARD}/p1/application"
-    assert job.location == "San Francisco, CA"
+    assert job.location == "San Francisco, CA; New York, NY; Los Angeles, CA"
     assert job.description == "<p>Sell things.</p>"
     assert job.department == "Go To Market"
     assert job.team == "Sales"
@@ -191,7 +191,7 @@ def test_hosted_board_without_descriptions_reads_one_posting_page(httpx_mock) ->
     assert job.description is None
     assert job.department == "Go To Market"
     assert job.team == "Sales"
-    assert job.location == "San Francisco, CA"
+    assert job.location == "San Francisco, CA; New York, NY"
     assert job.salary_summary == "$120K – $135K"
     assert job.raw["secondary_locations"] == ["New York, NY"]
     assert other.ats_id == "p2"
@@ -421,7 +421,7 @@ def test_unreadable_posting_page_keeps_the_job_without_description(httpx_mock) -
 
     assert [job.ats_id for job in jobs] == ["p1", "p2"]
     assert [job.description for job in jobs] == [None, None]
-    assert jobs[0].location == "San Francisco, CA"
+    assert jobs[0].location == "San Francisco, CA; New York, NY"
 
 
 @pytest.mark.parametrize(

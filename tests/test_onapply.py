@@ -158,7 +158,7 @@ def test_reads_the_kinds_of_work(
     assert (job.employment_type, job.engagement_type) == (employment, engagement)
 
 
-def test_a_job_in_several_countries_names_no_country(httpx_mock) -> None:
+def test_a_job_in_several_countries_takes_the_first_places_country(httpx_mock) -> None:
     listing = _listing(
         city="Mehrere Standorte",
         locations=[
@@ -171,11 +171,11 @@ def test_a_job_in_several_countries_names_no_country(httpx_mock) -> None:
 
     (job,) = OnapplyScraper("acme", include_descriptions=False).fetch()
 
-    assert job.location == "Mehrere Standorte"
+    assert job.location == "Hamburg, Deutschland; Zürich, Schweiz"
     assert [(place.city, place.country_iso) for place in job.locations or []] == [
         ("Hamburg", "DE"), ("Zürich", "CH"),
     ]
-    assert job.country_iso is None
+    assert job.country_iso == "DE"
 
 
 def test_keeps_a_job_once_and_skips_jobs_of_other_sites(httpx_mock) -> None:

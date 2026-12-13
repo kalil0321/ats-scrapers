@@ -110,7 +110,7 @@ def test_parses_a_listing(httpx_mock) -> None:
     assert job.ats_id == "1"
     assert job.title == "Engineer 1"
     assert job.company == "Acme"
-    assert job.location == "San Francisco, New York"
+    assert job.location == "San Francisco; New York"
     assert job.is_remote is False
     assert job.salary_summary == "$120k – $160k • 0.1% – 0.5%"
     assert (job.salary_currency, job.salary_min, job.salary_max) == ("USD", 120_000, 160_000)

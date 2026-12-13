@@ -469,7 +469,7 @@ def test_card_with_several_places_lists_them_all(httpx_mock) -> None:
 
     assert job.location == "Mesa, AZ, USA; Tempe, AZ, USA; Berlin, DEU"
     assert [p.country_iso for p in job.locations] == ["US", "US", "DE"]
-    assert job.country_iso is None
+    assert job.country_iso == "US"  # the first place's
     assert (job.workplace_type, job.is_remote) == ("hybrid", None)
 
 
@@ -607,7 +607,7 @@ def test_job_page_keeps_every_place_and_the_remote_flag(httpx_mock) -> None:
 
     assert [(p.city, p.country_iso) for p in job.locations] == [("Mesa", "US"), ("London", "GB")]
     assert job.location == "Mesa, AZ, USA; London, GBR"  # the card's own wording stays
-    assert job.country_iso is None
+    assert job.country_iso == "US"  # the first place's
     assert job.is_remote is True
     assert job.lat is None
 

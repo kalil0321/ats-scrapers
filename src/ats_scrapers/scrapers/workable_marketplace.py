@@ -42,6 +42,7 @@ from ats_scrapers.scrapers._job_places import (
     country_from_name,
     distinct_places,
     job_location,
+    places_text,
     workplace_type,
 )
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -221,14 +222,15 @@ def _parse_job(item: dict[str, Any], *, include_description: bool = True) -> Job
     if isinstance(locations, list) and len(locations) > 1:
         raw["locations"] = [loc for loc in locations if isinstance(loc, str)][:20]
 
+    places = _marketplace_places(item)
     return Job(
         url=url,
         title=title.strip(),
         company=(company_name or "").strip() or "Unknown",
         ats_type=ATSType.WORKABLE_MARKETPLACE,
         ats_id=job_id,
-        location=location,
-        locations=_marketplace_places(item),
+        location=places_text(location, places, " | "),
+        locations=places,
         workplace_type=workplace_type(workplace),
         country_iso=country_iso,
         is_remote=is_remote,

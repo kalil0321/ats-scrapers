@@ -177,6 +177,25 @@ def test_source_fields_reject_ambiguous_or_invalid_values(fields) -> None:
         _minimal_job(**fields)
 
 
+def test_a_job_takes_its_primary_places_country_and_names_every_place() -> None:
+    job = _minimal_job(locations=[
+        {"label": "Paris, France", "country_iso": "FR"},
+        {"label": "London, UK", "country_iso": "uk", "is_primary": True},
+    ])
+    assert job.country_iso == "GB"
+    assert job.location == "Paris, France; London, UK"
+    # Without marks, the first country named; a scraper's own values stay.
+    assert _minimal_job(locations=[{"label": "Lyon"}, {"label": "Bonn", "country_iso": "DE"}]).country_iso == "DE"
+    assert _minimal_job(locations=[{"label": "Lyon", "country_iso": "FR"}]).country_iso == "FR"
+    kept = _minimal_job(location="Lyon or Bonn", country_iso="DE", locations=[{"label": "Lyon", "country_iso": "FR"}])
+    assert (kept.location, kept.country_iso) == ("Lyon or Bonn", "DE")
+
+
+@pytest.mark.parametrize(("code", "expected"), [("gb", "GB"), (" UK ", "GB"), ("EL", "GR"), ("USA", None), ("", None)])
+def test_country_codes_are_iso_alpha_2(code, expected) -> None:
+    assert _minimal_job(country_iso=code).country_iso == expected
+
+
 def test_work_terms_preserve_ranges_and_qualification_priority() -> None:
     job = _minimal_job(
         workload_percentages={"minimum": 80, "maximum": 100},
@@ -470,3 +489,17 @@ def test_new_fields_round_trip_together() -> None:
     assert restored.country_iso == "FR"
     assert restored.region == "Europe"
     assert restored.language == "fr"
+
+
+def test_the_primary_country_follows_the_marks_a_source_gives() -> None:
+    from ats_scrapers.models import JobLocation, primary_country
+
+    def at(label: str, country: str | None, primary: bool | None = None) -> JobLocation:
+        return JobLocation(label=label, country_iso=country, is_primary=primary)
+
+    assert primary_country([at("Berlin", "DE", False), at("Wien", "AT", True)]) == "AT"
+    # Marked places without a primary: the primary was dropped, no other place stands in.
+    assert primary_country([at("Berlin", "DE", False)]) is None
+    # No marks: the first country named, past a place abroad with no known country.
+    assert primary_country([at("Ausland", None), at("Ulm", "DE"), at("Wien", "AT")]) == "DE"
+    assert primary_country(None) is None

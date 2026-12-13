@@ -314,6 +314,8 @@ def test_all_locations_keep_labels_order_and_primary_country() -> None:
         ("Paris, France", None, None, False),
         ("Montréal, QC", None, "CA", True),
     ]
+    assert job.location == "Montréal, QC; Paris, France"
+    assert job.country_iso == "CA"
 
 
 @pytest.mark.parametrize(("country", "expected"), [("us", "US"), ("ZZ", None), (None, None)])
