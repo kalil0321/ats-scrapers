@@ -114,6 +114,8 @@ COVERAGE_SLACK = 0.01
 # names the order's parameter ``jobSort`` or ``pipelineSort``.
 _SORT_KEY = "postedDate"
 _SORT_PARAM_RE = re.compile(r'\bname="((?:job|pipeline|project|folder)Sort)"')
+# Every portal page names itself in ``<meta name="avature.portal.id">`` and the like.
+_PORTAL_META_RE = re.compile(r"""name=["']avature\.portal\.""", re.IGNORECASE)
 # Serves the values of a search filter that the form loads as you type.
 _OPTIONS_API = "_wizardPortalDatasetSingleColumnOptionsSearchApi"
 
@@ -237,7 +239,8 @@ class _OffsetCapError(Exception):
 
 
 class _ListingStoppedError(Exception):
-    """A page after the first could not be loaded: keep the rows read so far."""
+    """A page after the first could not be loaded: the board fails, since the
+    rows read so far would pass for all of its jobs."""
 
 
 # ``(url, offset) -> (html, final URL)`` of one listing page.
@@ -262,8 +265,6 @@ class _Listing:
     # The search lists the parent search's jobs at its start and at its last
     # page: the site ignored the filter value, so the slice splits nothing.
     repeats_parent: bool = False
-    # A page after the first could not be loaded.
-    stopped: bool = False
     # The walk came back past where another walk of the search stopped.
     met: bool = False
 
@@ -554,7 +555,7 @@ class AvatureScraper(BaseScraper):
                         # Refused at the start of the board or of a slice:
                         # escalate, rather than read the board without it.
                         raise
-                    raise _ListingStoppedError() from None
+                    raise _ListingStoppedError("refused (406) through every route") from None
             first = False
             return read
 
@@ -815,16 +816,22 @@ class AvatureScraper(BaseScraper):
 
         async def page(url: str, offset: int) -> tuple[str, str]:
             async with sem:
-                try:
-                    rendered = await browser.render(url)
-                except Exception:
-                    if offset == 0:
-                        raise
-                    # The bundled browsers raise on the 406 refusal.
-                    if offset >= OFFSET_CAP:
-                        raise _OffsetCapError() from None
-                    raise _ListingStoppedError() from None
-            return rendered.html, rendered.url or url
+                attempt = 0
+                while True:
+                    attempt += 1
+                    try:
+                        rendered = await browser.render(url)
+                        return rendered.html, rendered.url or url
+                    except Exception as exc:
+                        if attempt == MAX_RETRIES:
+                            # The bundled browsers raise on the 406 refusal.
+                            if offset >= OFFSET_CAP:
+                                raise _OffsetCapError() from None
+                            if offset == 0:
+                                raise
+                            raise _ListingStoppedError(f"{type(exc).__name__}: {exc}") from exc
+                    # A session the provider ended is replaced at the next render.
+                    await asyncio.sleep(RETRY_BASE_DELAY * attempt)
 
         all_jobs = await self._read_board(page, None, base, company)
         self._reader = "browser"
@@ -1070,8 +1077,6 @@ class AvatureScraper(BaseScraper):
         oldest = await self._walk(board, ordered("ASC"))
         _keep(board.jobs, oldest.jobs)
         read = {job.ats_id for job in oldest.jobs}
-        if oldest.stopped:
-            return read, False
         if not oldest.capped:
             return read, True
         newest = await self._walk(
@@ -1083,7 +1088,7 @@ class AvatureScraper(BaseScraper):
         if newest.jobs[:1] and newest.jobs[0].ats_id == oldest.jobs[0].ats_id:
             # The search ignores the order.
             return read, False
-        return read, newest.met or not (newest.capped or newest.stopped)
+        return read, newest.met or not newest.capped
 
     async def _read_slice(
         self, board: _Board, url: str, parent: _Listing, applied: frozenset[str],
@@ -1132,9 +1137,11 @@ class AvatureScraper(BaseScraper):
                 except _OffsetCapError:
                     listing.capped = True
                     return listing
-                except _ListingStoppedError:
-                    listing.stopped = True
-                    return listing
+                except _ListingStoppedError as exc:
+                    raise ScraperError(
+                        f"Avature ({base}): the listing page at offset={offset} could not "
+                        f"be loaded after {len(listing.jobs)} jobs: {exc}"
+                    ) from exc
                 page_jobs = self._parse_page(html_text, base, board.company)
                 if page_num == 0:
                     listing.first_html, listing.first_url = html_text, page_url
@@ -1144,6 +1151,13 @@ class AvatureScraper(BaseScraper):
                     # A browser shows the 406 refusal as a page without jobs.
                     listing.capped = True
                     return listing
+                elif not page_jobs and not _PORTAL_META_RE.search(html_text):
+                    # A challenge a browser did not get past, or a page from
+                    # in front of the site: not the end of the listing.
+                    raise ScraperError(
+                        f"Avature ({base}) answered a page that is not an Avature "
+                        f"listing at offset={offset} after {len(listing.jobs)} jobs"
+                    )
                 new = [j for j in page_jobs if j.ats_id not in seen]
                 if not new:
                     return listing
