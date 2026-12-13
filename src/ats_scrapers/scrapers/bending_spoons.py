@@ -49,6 +49,18 @@ _AMOUNT = r"\d{1,3}(?:,\d{3})+|\d+"
 # "€100,800", "$257,642", "270,000 zł".
 _MONEY = re.compile(rf"(?P<pre>[€£$])\s*(?P<before>{_AMOUNT})|(?P<after>{_AMOUNT})\s*(?P<post>zł)")
 _CURRENCIES = {"€": "EUR", "£": "GBP", "$": "USD", "zł": "PLN"}
+# A sentence about the salary, not about relocation, bonuses, equity or other extras.
+_PAY_WORDS = re.compile(r"\b(?:salar(?:y|ies)|compensation|pay|offers?|wages?)\b", re.IGNORECASE)
+_EXTRAS = re.compile(
+    r"\b(?:relocat\w*|bonus\w*|equity|stipends?|allowances?|signing|sign-on|reimburs\w*"
+    r"|referrals?|budgets?|insurance)\b",
+    re.IGNORECASE,
+)
+_RANGE_JOIN = re.compile(r"\s*(?:to|-|–)\s*", re.IGNORECASE)
+_UP_TO = re.compile(r"\bup to\s*$", re.IGNORECASE)
+_FLOOR = re.compile(r"\b(?:starting (?:at|from)|from|at least)\s*$", re.IGNORECASE)
+# "up to £316,052 in London or €240,330 elsewhere": the second amount is a ceiling too.
+_ALTERNATIVE = re.compile(r"\bor\s*$", re.IGNORECASE)
 _SCHEDULES: dict[str, EmploymentType] = {"full_time": "FULL_TIME", "part_time": "PART_TIME"}
 
 
@@ -205,28 +217,69 @@ def _entry_text(entry: object) -> str:
 
 
 def _salary(points: object) -> dict[str, Any]:
-    """The pay the site states in its perk marked as pay: every sentence that
-    names an amount, and the lowest and highest amounts when all are in one
-    currency ("from €100,800 to €168,000 ... offers of up to €378,000")."""
-    pay = next((point for point in _dicts(points) if point.get("isPay") is True), None)
-    text = " ".join(_html_text(pay.get("description")).split()) if pay else ""
-    sentences = [part for part in re.split(r"(?<=[.!?])\s+", text) if _MONEY.search(part)]
+    """The pay of the perk marked as pay, else of the perk that states pay: its
+    pay sentences as written, and their floor and ceiling when every amount is
+    in one currency. "up to X" is only a ceiling, "starting at X" only a floor."""
+    perks = _dicts(points)
+    marked = [perk for perk in perks if perk.get("isPay") is True]
+    sentences: list[str] = []
+    for perk in marked or perks:
+        text = " ".join(_html_text(perk.get("description")).split())
+        sentences = [part for part in re.split(r"(?<=[.!?])\s+", text) if _is_pay(part)]
+        if sentences:
+            break
     if not sentences:
         return {}
     summary = " ".join(sentences)
     fields: dict[str, Any] = {"salary_summary": summary}
     if re.search(r"\bannual(?:ly)?\b|\bper year\b", summary, re.IGNORECASE):
         fields["salary_period"] = "YEAR"
-    amounts = [
-        (float((match["before"] or match["after"]).replace(",", "")), match["pre"] or match["post"])
-        for match in _MONEY.finditer(summary)
-    ]
-    if len({symbol for _, symbol in amounts}) == 1:
-        values = [value for value, _ in amounts]
+    bounds = [bound for sentence in sentences for bound in _bounds(sentence)]
+    if len({symbol for _, _, symbol in bounds}) == 1:
+        floors = [value for kind, value, _ in bounds if kind != "max"]
+        ceilings = [value for kind, value, _ in bounds if kind != "min"]
         fields.update(
-            salary_min=min(values), salary_max=max(values), salary_currency=_CURRENCIES[amounts[0][1]]
+            salary_min=min(floors, default=None),
+            salary_max=max(ceilings, default=None),
+            salary_currency=_CURRENCIES[bounds[0][2]],
         )
     return fields
+
+
+def _is_pay(sentence: str) -> bool:
+    return bool(
+        _MONEY.search(sentence) and _PAY_WORDS.search(sentence) and not _EXTRAS.search(sentence)
+    )
+
+
+def _bounds(sentence: str) -> list[tuple[str, float, str]]:
+    """Each amount of a pay sentence as ("min" | "max" | "both", value, symbol)."""
+    matches = list(_MONEY.finditer(sentence))
+    bounds: list[tuple[str, float, str]] = []
+    index = 0
+    while index < len(matches):
+        match = matches[index]
+        value, symbol = float((match["before"] or match["after"]).replace(",", "")), (
+            match["pre"] or match["post"]
+        )
+        following = matches[index + 1] if index + 1 < len(matches) else None
+        if following and _RANGE_JOIN.fullmatch(sentence[match.end() : following.start()]):
+            high = float((following["before"] or following["after"]).replace(",", ""))
+            bounds += [("min", value, symbol), ("max", high, following["pre"] or following["post"])]
+            index += 2
+            continue
+        before = sentence[matches[index - 1].end() if index else 0 : match.start()]
+        if index and bounds and _ALTERNATIVE.search(before):
+            kind = bounds[-1][0]
+        elif _UP_TO.search(before):
+            kind = "max"
+        elif _FLOOR.search(before):
+            kind = "min"
+        else:
+            kind = "both"
+        bounds.append((kind, value, symbol))
+        index += 1
+    return bounds
 
 
 def _dicts(value: object) -> list[dict[str, Any]]:

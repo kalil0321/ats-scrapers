@@ -116,23 +116,70 @@ def test_a_starting_figure_and_a_range_make_one_span(httpx_mock) -> None:
     assert (job.salary_currency, job.salary_period) == ("USD", "YEAR")
 
 
+RANGE = "Typical annual salary offers range from €84,000 to €176,400."
+
+
 @pytest.mark.parametrize(
-    ("sentence", "bounds"),
+    ("perk", "summary", "bounds"),
     [
-        ("Typical annual salary offers range from 270,000 zł to 567,000 zł.", (270_000, 567_000, "PLN")),
-        ("Typical annual salary offers range from £80,000 to £130,000.", (80_000, 130_000, "GBP")),
-        ("Typical annual salary offers range from €90,000 to £130,000.", (None, None, None)),
+        pytest.param(
+            "Typical annual salary offers range from 270,000 zł to 567,000 zł.",
+            None, (270_000, 567_000, "PLN"), id="zloty",
+        ),
+        pytest.param(
+            "Typical annual salary offers range from £80,000 to £130,000.",
+            None, (80_000, 130_000, "GBP"), id="pound",
+        ),
+        pytest.param(
+            "Typical annual salary offers range from €90,000 to £130,000.",
+            None, (None, None, None), id="mixed currencies",
+        ),
+        pytest.param(
+            "Exceptional candidates may receive offers of up to €378,000.",
+            None, (None, 378_000, "EUR"), id="a ceiling alone",
+        ),
+        pytest.param(
+            "We offer an annual salary starting at $500,000.",
+            None, (500_000, None, "USD"), id="a floor alone",
+        ),
+        pytest.param(
+            f"{RANGE} We also offer relocation support of up to €10,000.",
+            RANGE, (84_000, 176_400, "EUR"), id="relocation is no pay",
+        ),
+        pytest.param(
+            "Experienced candidates may receive offers of up to €300,000 in Milan"
+            " or €250,000 elsewhere.",
+            None, (None, 300_000, "EUR"), id="ceilings in two places",
+        ),
     ],
 )
-def test_pay_ranges_in_other_currencies(httpx_mock, sentence: str, bounds: tuple) -> None:
+def test_pay_floor_and_ceiling(
+    httpx_mock, perk: str, summary: str | None, bounds: tuple
+) -> None:
     rows = _rows()[:1]
     pay = next(point for point in rows[0]["sellingPoints"] if point["isPay"])
-    pay["description"] = f"<span>{sentence} The lower end applies to new graduates.</span>"
+    pay["description"] = f"<span>{perk} The lower end applies to new graduates.</span>"
 
     job = _fetch(httpx_mock, _page(rows))[SECURITY_ID]
 
-    assert job.salary_summary == sentence
+    assert job.salary_summary == (summary or perk)
     assert (job.salary_min, job.salary_max, job.salary_currency) == bounds
+
+
+def test_pay_in_a_perk_not_marked_as_pay(httpx_mock) -> None:
+    """The summer internships state pay in a perk the site does not mark."""
+    job = _fetch(httpx_mock)[INTERN_ID]
+
+    assert job.salary_summary == (
+        "Typical annual salary offers range from £85,797 to £151,436 in London and from"
+        " €66,065 to €107,837 elsewhere in Europe. The lower end of these ranges applies"
+        " to candidates with little or no relevant experience, while exceptionally"
+        " experienced candidates may receive offers of up to £316,052 in London or"
+        " €240,330 elsewhere in Europe."
+    )
+    assert job.salary_period == "YEAR"
+    # Pounds and euros: no one range.
+    assert (job.salary_min, job.salary_max, job.salary_currency) == (None, None, None)
 
 
 def test_a_pay_perk_without_an_amount_states_no_pay(httpx_mock) -> None:
