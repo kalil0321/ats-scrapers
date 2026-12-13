@@ -333,6 +333,25 @@ def test_fetch_falls_back_to_smartapply_when_pcsx_is_disabled(httpx_mock) -> Non
     assert jobs[1].location == "Remote,United States"
 
 
+def test_departments_given_as_a_list_are_joined(httpx_mock) -> None:
+    httpx_mock.add_response(url=_mock_url(0, base="https://fluor.eightfold.ai/api/pcsx/search", domain="fluor.com"),
+                            status_code=403, json={"message": "PCSX is not enabled for this user."})
+    positions = [
+        {"id": 1, "name": "HSE Advisor", "department": ["HSE"], "canonicalPositionUrl": "/careers/job/1"},
+        {"id": 2, "name": "Estimator", "department": ["Project Controls", "Estimating", "Estimating"],
+         "canonicalPositionUrl": "/careers/job/2"},
+        {"id": 3, "name": "Buyer", "department": [], "canonicalPositionUrl": "/careers/job/3"},
+    ]
+    httpx_mock.add_response(
+        url=_smartapply_url(0, base="https://fluor.eightfold.ai/api/apply/v2/jobs", domain="fluor.com"),
+        json={"positions": positions, "count": 3},
+    )
+
+    jobs = EightfoldScraper("fluor", domain="fluor.com").fetch()
+
+    assert [j.department for j in jobs] == ["HSE", "Project Controls, Estimating", None]
+
+
 @pytest.mark.parametrize(
     ("careers_status", "error"),
     [(404, CompanyNotFoundError), (200, ScraperError)],
