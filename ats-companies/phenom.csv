@@ -1,5 +1,9 @@
 url,name,company_code,locale,country
+https://jobs.arla.com,Arla Foods,,en_gb,gb
+https://jobs.bnsf.com,BNSF Railway,,en_us,us
 https://jobs.bell.ca,Bell Canada,,en_us,us
+https://careers.birkenstock-group.com,Birkenstock,,en_us,us
+https://careers.bose.com,Bose,,en_us,us
 https://careers.browardhealth.org,Broward Health,,en_us,us
 https://careers.enbw.com,EnBW,,de_de,de
 https://careers.gehealthcare.com,GE HealthCare,,en_us,us
@@ -162,6 +166,7 @@ https://www.werkenbijcsu.nl,CSU,,nl_nl,nl
 https://jobs.delhaize.be,Delhaize,,fr_be,be
 https://careers.dennys.com,Denny's,,en_global,global
 https://careers.dfwairport.com,DFW International Airport,,en_us,us
+https://careers.dtf.com,Din Tai Fung,,en_us,us
 https://werkenbijdirk.nl,Dirk van den Broek,,nl_nl,nl
 https://careers.drivenbrands.com,Driven Brands,,en_us,us
 https://jobs.ebayinc.com,eBay,,en_us,us
@@ -187,11 +192,14 @@ https://jobs.gianteagle.com,Giant Eagle,,en_us,us
 https://careers.givaudan.com,Givaudan,,en_global,global
 https://careers.godrejindustries.com,Godrej Group,,en_in,in
 https://jobs.gsk.com,GSK,,en_us,us
+https://careers.gpreinc.com,Green Plains,,en_us,us
 https://hdsupply.jobs,HD Supply,,en_us,us
 https://careers.heicocompanies.com,HEICO,,en_us,us
 https://careers.hendrickhealth.org,Hendrick Health,,en_us,us
 https://careers.hibu.com,Hibu,,en_us,us
 https://careers.hubinternational.com,HUB International,,en_us,us
+https://talents.hikma.com,Hikma,,en_us,us
+https://careers.howardhughes.com,Howard Hughes,,en_us,us
 https://careers.idexx.com,IDEXX,,en_us,us
 https://careers.innovativerenal.com,Innovative Renal Care,,en_us,us
 https://jobs.jacksonhealth.org,Jackson Health System,,en_us,us
@@ -208,6 +216,7 @@ https://careers.maac.com,MAA,,en_us,us
 https://careers.macegroup.com,Mace,,en_gb,gb
 https://careers.magellanhealth.com,Magellan Health,,en_us,us
 https://careers.majidalfuttaim.com,Majid Al Futtaim,,en_global,global
+https://careers.marriottvacationsworldwide.com,Marriott Vacations Worldwide,,en_us,us
 https://careers.maurices.com,Maurices,,en_us,us
 https://careers.mccain.com,McCain Foods,,en_us,us
 https://careers.merakey.org,Merakey,,en_us,us
@@ -247,9 +256,11 @@ https://jobs.pwc.co.uk,PwC UK,,en_uk,uk
 https://jobs-us.pwc.com,PwC US,,en_us,us
 https://careers.pyebarkerfs.com,Pye-Barker Fire & Safety,,en_us,us
 https://careers.pyramidglobal.com,Pyramid Global Hospitality,,en_us,us
+https://careers.qbe.com,QBE,,en_gb,gb
 https://careers.qnityelectronics.com,Qnity Electronics,,en_us,us
 https://careers.qtsdatacenters.com,QTS Data Centers,,en_us,us
 https://careers.quest-global.com,Quest Global,,en_global,global
+https://www.rgarecareers.com,RGA,,en_us,us
 https://careers.rallyhouse.com,Rally House,,en_us,us
 https://jobs.republicservices.com,Republic Services,,en_us,us
 https://careers.rbi.com,Restaurant Brands International,,en_global,global
@@ -265,16 +276,20 @@ https://careers.seattlechildrens.org,Seattle Children's,,en_us,us
 https://jobs.sendiks.com,Sendik's Food Market,,en_us,us
 https://careers.serco.com,Serco,,en_gb,gb
 https://careers.shawinc.com,Shaw,,en_us,us
+https://careers.shutterstock.com,Shutterstock,,en_us,us
 https://careers.siemens-healthineers.com,Siemens Healthineers,,en_global,global
+https://www.careers.signify.com,Signify,,en_global,global
 https://careers.skechers.com,Skechers,,en_us,us
 https://careers.southstatebank.com,SouthState Bank,,en_us,us
 https://careers.spartanburgregional.com,Spartanburg Regional Healthcare System,,en_us,us
 https://jobs.ssmhealth.com,SSM Health,,en_us,us
+https://www.spinmastercareers.com,Spin Master,,be_global,global
 https://careers.stcharleshealthcare.org,St. Charles Health System,,en_us,us
 https://careers.sttammany.health,St. Tammany Health System,,en_us,us
 https://careers.steris.com,STERIS,,fr_fr,fr
 https://careers.straumann.com,Straumann Group,,en_global,global
 https://careers.summitllc.com,Summit School Services,,en_us,us
+https://jobs.swagelok.com,Swagelok,,en_us,us
 https://careers.synovus.com,Synovus,,en_us,us
 https://careers.tateandlyle.com,Tate & Lyle,,en_global,global
 https://careers.teksystems.com,TEKsystems,,en_us,us
@@ -300,6 +315,7 @@ https://careers.vallen.com,Vallen,,en_us,us
 https://careers.verisure.com,Verisure,,en_global,global
 https://careers.veritiv.com,Veritiv,,en_us,us
 https://careers.versuni.com,Versuni,,en_gb,gb
+https://vgcareers.virgingalactic.com,Virgin Galactic,,en_global,global
 https://jobs.vistra.com,Vistra,,en_global,global
 https://careers.vivie.org,Vivie,,en_us,us
 https://careers.vontier.com,Vontier,,en_us,us
