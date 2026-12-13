@@ -190,7 +190,7 @@ Greeting, Gupy, HERP Hire, HRMOS, Keka, Moka, Ninehire, onapply, onlyfy, Pandap�
 Talentio, Wanted, Wantedly, WinTalent.
 
 **Company career sites:** Amazon, Apple, Bending Spoons, ByteDance, Google, JD.com,
-Meta, Shopify, Tesla, TikTok, Uber, and other employers' own sites whose sitemaps
+Meta, Ping An, Shopify, Tesla, TikTok, Uber, and other employers' own sites whose sitemaps
 list job pages with schema.org JobPosting data (`career_site`).
 
 **Public employment services:** Arbetsförmedlingen, Bundesagentur für Arbeit,

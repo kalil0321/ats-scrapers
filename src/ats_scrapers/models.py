@@ -135,6 +135,7 @@ class ATSType(StrEnum):
     GOOGLE = "google"
     JD = "jd"
     META = "meta"
+    PINGAN = "pingan"
     SHOPIFY = "shopify"
     TESLA = "tesla"
     TIKTOK = "tiktok"

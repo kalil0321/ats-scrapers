@@ -7,6 +7,11 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- Ping An careers scraper: the experienced-hire openings of the whole group
+  from the public list of `talent.pingan.com`, with their text, city and last
+  change. Openings of Ping An Bank, Lufax and OneConnect carry those names.
+  The list keeps openings nobody closed (2018 intern programmes among them):
+  those unchanged for a year are left out unless `max_age_days` says otherwise.
 - Shopify careers scraper: every role listed on `shopify.com/careers`, with
   each place as an entry (country of "Remote - Ireland" and the like), and the
   text, posting date and employment type from each role's page. A role whose
