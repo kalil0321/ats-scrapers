@@ -367,10 +367,14 @@ When ats-scrapers last saw this posting. UTC.
 
 ### `is_stale` &nbsp;`bool | None` &nbsp;*(published files only)*
 
-`True` when `posted_at` is more than 365 days before the snapshot. Null
-when `posted_at` is null, since the posting's age is unknown. To drop old
-postings, keep rows where `is_stale` is not `True`
-(`is_stale IS NOT TRUE` in SQL).
+`True` when the job was not on its board at its source's latest read: the
+row was kept from an earlier read while the board failed, came back empty or
+answered "not found" (its `fetched_at` is more than 26 hours older than the
+source's newest row), or the source was not read for 72 hours before the
+snapshot. The posting date does not count: a job still listed is not stale,
+however old its posting. Null without `fetched_at`. To keep only jobs seen
+lately, keep rows where `is_stale` is not `True` (`is_stale IS NOT TRUE` in
+SQL); to drop old postings, filter on `posted_at`.
 
 ### `application_deadline` &nbsp;`datetime | None`
 
