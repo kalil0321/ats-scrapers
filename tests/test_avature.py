@@ -43,6 +43,7 @@ def _fast_retries(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(av, "MAX_RETRIES", 1)
     monkeypatch.setattr(av, "RETRY_BASE_DELAY", 0.0)
     monkeypatch.setattr(av, "RATE_LIMIT_WAITS", (0.0, 0.0))
+    monkeypatch.setattr(av, "BROWSER_RETRY_WAITS", ())
 
 
 # Avature now enriches each job with a per-job ``/careers/JobDetail/...``
@@ -900,13 +901,13 @@ def test_a_listing_page_the_browser_failed_to_load_is_rendered_again(
     challenged, monkeypatch,
 ) -> None:
     import ats_scrapers.scrapers.avature as av
-    monkeypatch.setattr(av, "MAX_RETRIES", 3)
-    browser = FlakyBrowser(_listing_pages(15), _url("acme", 12), failures=2)
+    monkeypatch.setattr(av, "BROWSER_RETRY_WAITS", (0.0, 0.0, 0.0, 0.0))
+    browser = FlakyBrowser(_listing_pages(15), _url("acme", 12), failures=4)
 
     jobs = AvatureScraper("acme", cloud_browser=browser, include_descriptions=False).fetch()
 
     assert _ids(jobs) == {str(i) for i in range(15)}
-    assert browser.requested.count(_url("acme", 12)) == 3
+    assert browser.requested.count(_url("acme", 12)) == 5
 
 
 def test_a_browser_failure_at_the_cap_is_rendered_again_before_it_counts_as_the_cap(
@@ -923,7 +924,7 @@ def test_a_browser_failure_at_the_cap_is_rendered_again_before_it_counts_as_the_
 
 def test_a_board_whose_browser_listing_stops_partway_fails(challenged, monkeypatch) -> None:
     import ats_scrapers.scrapers.avature as av
-    monkeypatch.setattr(av, "MAX_RETRIES", 3)
+    monkeypatch.setattr(av, "BROWSER_RETRY_WAITS", (0.0, 0.0))
     browser = FlakyBrowser(_listing_pages(15), _url("acme", 12), failures=3)
 
     # Its first page alone would pass for all of its jobs.

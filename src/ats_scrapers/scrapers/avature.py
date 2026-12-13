@@ -91,6 +91,10 @@ RETRY_BASE_DELAY = 1.5
 # Seconds before each new try of a request refused with 406 once the board
 # has answered.
 RATE_LIMIT_WAITS = (60.0, 240.0)
+# Seconds before each new render of a listing page under the cap that a cloud
+# browser failed to load. Most failures are timeouts gone at the next render;
+# the long waits outlast the 5 minutes Avature refuses an address.
+BROWSER_RETRY_WAITS = (RETRY_BASE_DELAY, 2 * RETRY_BASE_DELAY, *RATE_LIMIT_WAITS)
 # Seconds a route refused with 406 is passed over while others are free:
 # Avature refuses an address that sent too many requests for about 5 minutes.
 ROUTE_REST_SECONDS = 300.0
@@ -831,23 +835,28 @@ class AvatureScraper(BaseScraper):
         sem = asyncio.Semaphore(BROWSER_DETAIL_CONCURRENCY)
 
         async def page(url: str, offset: int) -> tuple[str, str]:
-            async with sem:
-                attempt = 0
-                while True:
-                    attempt += 1
-                    try:
+            at_cap = offset >= OFFSET_CAP
+            waits = iter(
+                [RETRY_BASE_DELAY * n for n in range(1, MAX_RETRIES)]
+                if at_cap else BROWSER_RETRY_WAITS
+            )
+            while True:
+                try:
+                    async with sem:
                         rendered = await browser.render(url)
-                        return rendered.html, rendered.url or url
-                    except Exception as exc:
-                        if attempt == MAX_RETRIES:
-                            # The bundled browsers raise on the 406 refusal.
-                            if offset >= OFFSET_CAP:
-                                raise _OffsetCapError() from None
-                            if offset == 0:
-                                raise
-                            raise _ListingStoppedError(f"{type(exc).__name__}: {exc}") from exc
-                    # A session the provider ended is replaced at the next render.
-                    await asyncio.sleep(RETRY_BASE_DELAY * attempt)
+                    return rendered.html, rendered.url or url
+                except Exception as exc:
+                    wait = next(waits, None)
+                    if wait is None:
+                        # The bundled browsers raise on the 406 refusal.
+                        if at_cap:
+                            raise _OffsetCapError() from None
+                        if offset == 0:
+                            raise
+                        raise _ListingStoppedError(f"{type(exc).__name__}: {exc}") from exc
+                    # A session the provider ended is replaced at the next
+                    # render. The wait leaves the browser to other pages.
+                    await asyncio.sleep(wait)
 
         options = _options_in_browser(browser, _paginated_search_url(base, 0), self.timeout)
         all_jobs = await self._read_board(page, options, base, company)
