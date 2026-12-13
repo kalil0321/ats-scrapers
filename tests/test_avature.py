@@ -1892,6 +1892,68 @@ def test_httpcloak_retries_a_temporary_failure_past_the_cap(monkeypatch) -> None
     assert len(sent) == 2
 
 
+class PageBrowser(CloudBrowser):
+    """Renders ``board`` and runs page code the way a hosted browser does:
+    ``evaluate`` posts to the board."""
+
+    def __init__(self, board: CappedBoard) -> None:
+        self.board = board
+        self.opened: list[str] = []
+
+    async def render(self, url: str) -> RenderedPage:
+        response = self.board(httpx.Request("GET", url))
+        if response.status_code >= 400:
+            raise ScraperError(f"browser: {url} answered {response.status_code}")
+        return RenderedPage(html=response.text, url=url)
+
+    async def run_page(self, action):
+        browser = self
+
+        class Page:
+            async def goto(self, url: str, **kwargs):
+                browser.opened.append(url)
+                return SimpleNamespace(headers={})
+
+            async def evaluate(self, script: str, arg):
+                endpoint, body = arg
+                response = browser.board(httpx.Request("POST", endpoint, json=body))
+                return {"status": response.status_code, "text": response.text}
+
+        return await action(Page())
+
+
+def test_browser_splits_a_capped_board_by_values_it_asks_the_board_for(
+    challenged, offset_cap,
+) -> None:
+    jobs = [{"id": str(i), "731[]": "6040" if i % 2 else "6041"} for i in range(40)]
+    board = CappedBoard(jobs, {"731[]": ["6040", "6041"]}, cap=offset_cap, typed=("731[]",))
+    browser = PageBrowser(board)
+
+    read = AvatureScraper("acme", cloud_browser=browser, include_descriptions=False).fetch()
+
+    assert _ids(read) == {str(i) for i in range(40)}
+    assert board.value_requests == ["731"]
+    # Asked from a page of the board, which holds the challenge's cookies.
+    assert browser.opened == [_url("acme", 0)]
+
+
+def test_browser_that_runs_no_page_code_keeps_to_the_values_the_form_lists(
+    challenged, offset_cap, caplog,
+) -> None:
+    jobs = [{"id": str(i), "731[]": "6040" if i % 2 else "6041"} for i in range(40)]
+    board = CappedBoard(jobs, {"731[]": ["6040", "6041"]}, cap=offset_cap, typed=("731[]",))
+
+    class RenderOnly(CloudBrowser):
+        async def render(self, url: str) -> RenderedPage:
+            return await PageBrowser(board).render(url)
+
+    with caplog.at_level(logging.WARNING):
+        AvatureScraper("acme", cloud_browser=RenderOnly(), include_descriptions=False).fetch()
+
+    assert board.value_requests == []
+    assert "no filter splits it" in caplog.text
+
+
 @pytest.mark.parametrize("raises", [True, False], ids=["raises-on-406", "renders-406"])
 def test_browser_reads_a_capped_board_by_the_filters_its_form_lists(
     refused_to_httpcloak, offset_cap, raises: bool,

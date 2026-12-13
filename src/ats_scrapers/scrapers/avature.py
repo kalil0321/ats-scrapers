@@ -823,8 +823,10 @@ class AvatureScraper(BaseScraper):
     ) -> list[Job]:
         """The listing and detail flow, with each page rendered by ``browser``.
 
-        Only filters whose values the search form lists can split a capped
-        board here: the browser does not call the filter values API.
+        A browser that runs code in its pages (``run_page``) also calls the
+        filter values API, from a page of the board, with the cookies a
+        challenge set. Otherwise only filters whose values the search form
+        lists can split a capped board.
         """
         sem = asyncio.Semaphore(BROWSER_DETAIL_CONCURRENCY)
 
@@ -847,7 +849,8 @@ class AvatureScraper(BaseScraper):
                     # A session the provider ended is replaced at the next render.
                     await asyncio.sleep(RETRY_BASE_DELAY * attempt)
 
-        all_jobs = await self._read_board(page, None, base, company)
+        options = _options_in_browser(browser, _paginated_search_url(base, 0))
+        all_jobs = await self._read_board(page, options, base, company)
         self._reader = "browser"
 
         if self.include_descriptions:
@@ -1506,6 +1509,40 @@ async def _search_filters(
             if 2 <= len(values) <= MAX_SPLIT_VALUES:
                 found.append((name, values))
     return sorted(found, key=lambda item: (len(item[1]) == 2, len(item[1])))
+
+
+# Sends JSON from inside a page and hands back the answer.
+_POST_JSON_IN_PAGE = """async ([url, body]) => {
+    const response = await fetch(url, {
+        method: "POST",
+        headers: {"Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest"},
+        body: JSON.stringify(body),
+    });
+    return {status: response.status, text: await response.text()};
+}"""
+
+
+def _options_in_browser(browser: CloudBrowser, start: str) -> _OptionsFetch | None:
+    """The values API called from a page of ``browser`` opened at ``start``;
+    None for a browser that runs no code in its pages."""
+    run_page = getattr(browser, "run_page", None)
+    if run_page is None:
+        return None
+
+    async def options(endpoint: str, body: dict[str, Any]) -> Any:
+        async def post(page: Any) -> Any:
+            response = await page.goto(start, wait_until="domcontentloaded")
+            if response is not None and response.headers.get("x-amzn-waf-action") == "challenge":
+                # The challenge solves itself, then reloads the page.
+                await page.wait_for_load_state("networkidle")
+            return await page.evaluate(_POST_JSON_IN_PAGE, [endpoint, body])
+
+        answer = await run_page(post)
+        if not isinstance(answer, dict) or answer.get("status") != 200:
+            return None
+        return json.loads(str(answer.get("text") or ""))
+
+    return options
 
 
 def _datasources(soup: Any) -> dict[str, dict[str, Any]]:
