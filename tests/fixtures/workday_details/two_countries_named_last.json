@@ -1,0 +1,38 @@
+{
+ "jobPostingInfo": {
+  "id": "b575507e80ad1000f2698e34339b0000",
+  "title": "EMEA Factory Services Project Manager",
+  "jobDescription": "<p>If you are seeking for an ambitious environment to develop and grow, eager to apply your Project Management skills to drive the business forward, then this is the job for you!</p>",
+  "location": "Sant Cugat del Valles, Barcelona, Spain",
+  "additionalLocations": [
+   "Praha, Praha, Czechia"
+  ],
+  "postedOn": "Posted Yesterday",
+  "startDate": "2026-12-11",
+  "timeType": "Full time",
+  "jobReqId": "3170585",
+  "jobPostingId": "EMEA-Factory-Services-Project-Manager_3170585-1",
+  "jobPostingSiteId": "ExternalCareerSite",
+  "country": {
+   "descriptor": "Spain",
+   "id": "bd34c524a6a04ae6915f5d96fa086199"
+  },
+  "canApply": true,
+  "posted": true,
+  "includeResumeParsing": true,
+  "jobRequisitionLocation": {
+   "descriptor": "BCN10 - Sant Cugat del Valles, Spain (BCN10)",
+   "country": {
+    "descriptor": "Spain",
+    "id": "bd34c524a6a04ae6915f5d96fa086199",
+    "alpha2Code": "ES"
+   }
+  },
+  "externalUrl": "https://hp.wd5.myworkdayjobs.com/ExternalCareerSite/job/Sant-Cugat-del-Valles-Barcelona-Spain/EMEA-Factory-Services-Project-Manager_3170585-1",
+  "questionnaireId": "003181317e521000b936e6c0b60a0000"
+ },
+ "hiringOrganization": {
+  "name": "",
+  "url": ""
+ }
+}

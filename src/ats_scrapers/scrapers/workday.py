@@ -59,7 +59,13 @@ from ats_scrapers.exceptions import CompanyNotFoundError, DetailFetchError, Scra
 from ats_scrapers.fetch import Engine, HostPacer, _cloak_available, borrowed_transport
 from ats_scrapers.models import ATSType, Job, JobLocation, WorkplaceType
 from ats_scrapers.scrapers._details import json_text, response_error, transport_error
-from ats_scrapers.scrapers._job_places import distinct_places, job_location, workplace_type
+from ats_scrapers.scrapers._job_places import (
+    country_from_name,
+    distinct_places,
+    job_location,
+    label_country,
+    workplace_type,
+)
 from ats_scrapers.scrapers._posting_detail import body_text
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -144,12 +150,9 @@ _POSTED_DAYS_AGO_RE = re.compile(
 )
 _POSTED_OVER_30_DAYS_RE = re.compile(r"^\s*posted\s+30\+\s+days\s+ago\s*$", re.IGNORECASE)
 
-# When a Workday job spans multiple offices, the search endpoint returns a
-# rollup string in ``locationsText`` like "2 Locations" / "5 Locations"
-# instead of the actual list — the underlying ``locations`` array is not
-# included in the search payload. ``_enrich_details`` detects these and
-# overwrites the placeholder with the real city list from
-# ``jobPostingInfo.location`` + ``additionalLocations``.
+# The search gives a posting with several places as "2 Locations" in
+# ``locationsText``; only the detail names them. The rollup stays the
+# ``location`` text while the places are unknown and is never a place.
 _LOCATION_ROLLUP_RE = re.compile(r"^\s*\d+\s+Locations?\s*$", re.IGNORECASE)
 
 # Facets we'll try as subdivision dimensions, in priority order. After
@@ -416,12 +419,13 @@ class WorkdayScraper(BaseScraper):
                 job.company = name.strip()
         if not job.description and (text := _extract_description(info)):
             job.description = text[:25_000]
+        additional = info.get("additionalLocations")
+        written = _source_text(info.get("location"), additional)
+        if written and (not job.location or _LOCATION_ROLLUP_RE.match(job.location) or additional):
+            job.location = written
         if places := _detail_places(info):
             job.locations = places
-        additional = info.get("additionalLocations")
-        label = _format_locations(info.get("location"), additional)
-        if label and (not job.location or _LOCATION_ROLLUP_RE.match(job.location) or additional):
-            job.location = label
+            job.country_iso = next((place.country_iso for place in places if place.is_primary), None)
         if mode := _attendance(info.get("remoteType")):
             job.workplace_type = mode
         dates = {key: info[key] for key in ("startDate", "endDate") if info.get(key)}
@@ -1107,6 +1111,7 @@ class WorkdayScraper(BaseScraper):
             raw["externalPath"] = external_path
 
         fetched_at = datetime.now(UTC)
+        places = _listing_places(item.get("locationsText"))
         return Job(
             url=f"{base_url}{external_path}" if external_path else base_url,
             title=item.get("title") or "Untitled",
@@ -1114,7 +1119,8 @@ class WorkdayScraper(BaseScraper):
             ats_type=ATSType.WORKDAY,
             ats_id=ats_id,
             location=item.get("locationsText"),
-            locations=_listing_places(item.get("locationsText")),
+            country_iso=places[0].country_iso if places else None,
+            locations=places,
             workplace_type=_attendance(remote_type),
             is_remote=is_remote,
             employment_type=employment_type,
@@ -1450,24 +1456,70 @@ def _attendance(value: object) -> WorkplaceType | None:
 def _listing_places(label: object) -> list[JobLocation] | None:
     if not isinstance(label, str) or _LOCATION_ROLLUP_RE.match(label):
         return None
-    return distinct_places([job_location(label)])
+    return distinct_places([job_location(label, country_code=label_country(label))])
 
 
 def _detail_places(info: dict[str, Any]) -> list[JobLocation] | None:
     entry = info.get("jobRequisitionLocation")
     entry = entry if isinstance(entry, dict) else {}
-    country = entry.get("country")
-    code = country.get("alpha2Code") if isinstance(country, dict) else None
-    primary = job_location(info.get("location") or entry.get("descriptor"), country_code=code, primary=True)
+    label = info.get("location") or entry.get("descriptor")
+    named = label_country(label)
+    code = _stated_country(entry.get("country")) or _stated_country(info.get("country"))
+    # Only the primary place comes with a country. A tenant writes every label
+    # the same way: when the primary's opens with its country and does not also
+    # end with it ("Singapore, Singapore"), the others' open with theirs.
+    leading = code is not None and _leading_country(label) == code and named != code
+    primary = job_location(label, country_code=code or named, primary=True)
     places = [primary]
     additional = info.get("additionalLocations")
     if isinstance(additional, list):
         for value in additional:
             label = value.get("descriptor") if isinstance(value, dict) else value
-            place = job_location(label, primary=False)
+            place = job_location(label, country_code=_label_country(label, leading), primary=False)
             if place and (primary is None or place.label != primary.label):
                 places.append(place)
     return distinct_places(places)
+
+
+def _source_text(primary: object, additional: object) -> str | None:
+    """The posting's places as it writes them, joined with " | "."""
+    texts: list[str] = []
+    for value in [primary, *(additional if isinstance(additional, list) else [])]:
+        if isinstance(value, dict):
+            value = value.get("descriptor")
+        if isinstance(value, str) and value.strip() and value.strip() not in texts:
+            texts.append(value.strip())
+    return " | ".join(texts) or None
+
+
+def _stated_country(country: object) -> str | None:
+    if not isinstance(country, dict):
+        return None
+    code = country.get("alpha2Code")
+    if isinstance(code, str) and code.strip():
+        return code.strip().upper()
+    return country_from_name(country.get("descriptor"))
+
+
+def _leading_country(label: object) -> str | None:
+    """The country a label opens with: "UK, Remote", "India - Mumbai",
+    "USA - CA - San Jose", "GBR-London". A bare hyphen separates only a code,
+    as names hold hyphens ("Guinea-Bissau")."""
+    if not isinstance(label, str):
+        return None
+    for separator in (",", " - ", "-"):
+        head, found, rest = label.partition(separator)
+        if separator == "-" and len(head.strip()) > 3:
+            continue
+        if found and rest.strip() and (code := label_country(head, alpha3=True)):
+            return code
+    return None
+
+
+def _label_country(label: object, leading: bool) -> str | None:
+    """The country a label opens with, when ``leading`` ("US, PA, Lebanon"),
+    or the one it ends with ("Praha, Praha, Czechia")."""
+    return (_leading_country(label) if leading else None) or label_country(label)
 
 
 def _posting_day(value: object) -> datetime | None:
@@ -1477,19 +1529,6 @@ def _posting_day(value: object) -> datetime | None:
         return datetime.fromisoformat(value).replace(tzinfo=UTC)
     except ValueError:
         return None
-
-
-def _format_locations(primary: object, additional: object) -> str | None:
-    """Combine primary + additional Workday location strings into a single
-    pipe-separated value. Returns None when both are empty or non-string."""
-    locs: list[str] = []
-    if isinstance(primary, str) and primary.strip():
-        locs.append(primary.strip())
-    if isinstance(additional, list):
-        for v in additional:
-            if isinstance(v, str) and v.strip() and v.strip() not in locs:
-                locs.append(v.strip())
-    return " | ".join(locs) if locs else None
 
 
 def _extract_description(job_posting_info: dict[str, Any]) -> str | None:

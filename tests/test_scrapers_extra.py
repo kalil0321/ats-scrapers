@@ -1049,6 +1049,10 @@ def test_workday_resolves_n_locations_rollup(httpx_mock) -> None:
     jobs = WorkdayScraper("https://acme.wd1.myworkdayjobs.com/External").fetch()
     by_title = {j.title: j.location for j in jobs}
     assert by_title["Engineer"] == "USA - NY - New York | USA - CA - San Francisco"
+    engineer = next(j for j in jobs if j.title == "Engineer")
+    assert [place.label for place in engineer.locations or []] == [
+        "USA - NY - New York", "USA - CA - San Francisco",
+    ]
     by_desc = {j.title: j.description for j in jobs}
     assert by_desc["Engineer"] == "Build internal platforms."
     # Single-location job location stays untouched even though the detail
@@ -1121,6 +1125,8 @@ def test_workday_rollup_resolution_failure_is_silent(httpx_mock) -> None:
     jobs = WorkdayScraper("https://acme.wd1.myworkdayjobs.com/External").fetch()
     assert len(jobs) == 1
     assert jobs[0].location == "3 Locations"  # original rollup kept
+    assert jobs[0].locations is None
+    assert jobs[0].country_iso is None
     assert jobs[0].description is None
 
 

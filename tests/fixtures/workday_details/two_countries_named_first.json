@@ -1,0 +1,38 @@
+{
+ "jobPostingInfo": {
+  "id": "c0abad444e781047fe5fd2add7980000",
+  "title": "Senior Forward Deployed Engineer, Post-Training",
+  "jobDescription": "<p>Do you want to help the world build custom AI? We&#39;re hiring a Senior Forward Deployed Engineer to drive technical engagement with partners and customers across NVIDIA&#39;s open model portfolio, including NVIDIA Nemotron and NVIDIA Cosmos. The mission is to turn open models into production-ready AI tuned to a specific domain, from post-training through harness optimization. We want any organization to build, own, and run its own AI on open source models, and this role helps the ecosystem get there at scale!</p>",
+  "location": "UK, Remote",
+  "additionalLocations": [
+   "Switzerland, Remote"
+  ],
+  "postedOn": "Posted Today",
+  "startDate": "2026-12-12",
+  "timeType": "Full time",
+  "jobReqId": "JR2031154",
+  "jobPostingId": "Senior-Solutions-Architect--FDE_JR2031154",
+  "jobPostingSiteId": "NVIDIAExternalCareerSite",
+  "country": {
+   "descriptor": "United Kingdom",
+   "id": "29247e57dbaf46fb855b224e03170bc7"
+  },
+  "canApply": true,
+  "posted": true,
+  "includeResumeParsing": true,
+  "jobRequisitionLocation": {
+   "descriptor": "UK, Remote",
+   "country": {
+    "descriptor": "United Kingdom",
+    "id": "29247e57dbaf46fb855b224e03170bc7",
+    "alpha2Code": "GB"
+   }
+  },
+  "externalUrl": "https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite/job/UK-Remote/Senior-Solutions-Architect--FDE_JR2031154",
+  "questionnaireId": "2f2764b3a82910064296831695150000"
+ },
+ "hiringOrganization": {
+  "name": "GB01 NVIDIA United Kingdom",
+  "url": ""
+ }
+}
