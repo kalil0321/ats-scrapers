@@ -88,12 +88,12 @@ def test_each_place_is_an_entry_with_its_country(httpx_mock) -> None:
     assert job.country_iso == "ES"
 
 
-def test_the_first_place_gives_the_country(httpx_mock) -> None:
+def test_the_first_country_the_places_name_is_the_job_country(httpx_mock) -> None:
     job = _listed(httpx_mock)["Site Reliability Engineer"]
 
     assert job.location == "Remote - Americas; Remote - Singapore"
     assert [place.country_iso for place in job.locations or []] == [None, "SG"]
-    assert job.country_iso is None
+    assert job.country_iso == "SG"
 
 
 def test_a_place_without_remote_says_nothing_of_remote_work(httpx_mock) -> None:
