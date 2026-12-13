@@ -45,13 +45,19 @@ if TYPE_CHECKING:
 API_TEMPLATE = (
     "https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true"
 )
-# Board metadata. ``name`` is the employer's display name ("Stripe"),
-# which the jobs endpoint does not return.
+# Board metadata. ``name`` is the employer's display name ("Stripe"); each
+# listed job also carries ``company_name``, used when this request fails.
 BOARD_TEMPLATE = "https://boards-api.greenhouse.io/v1/boards/{slug}"
-# One posting, in the shape of a listing entry plus ``company_name``.
+# One posting, in the shape of a listing entry.
 DETAIL_TEMPLATE = "https://boards-api.greenhouse.io/v1/boards/{slug}/jobs/{job_id}"
 
 _TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _posting_company(item: dict[str, Any]) -> str | None:
+    """The employer a posting names: used when the board name cannot be read."""
+    name = item.get("company_name")
+    return name.strip() if isinstance(name, str) and name.strip() else None
 
 
 @ScraperRegistry.register(ATSType.GREENHOUSE)
@@ -87,10 +93,7 @@ class GreenhouseScraper(BaseScraper):
         failure, status 404 once the posting is taken down; never mutates
         ``job``."""
         item, read = self._read_posting(job)
-        name = item.get("company_name")
-        company = self.company_name or (
-            name.strip() if isinstance(name, str) and name.strip() else job.company
-        )
+        company = self.company_name or _posting_company(item) or job.company
         return with_known(read.model_copy(update={"company": company}), job)
 
     def get_description(self, job: Job) -> str | None:
@@ -191,7 +194,7 @@ class GreenhouseScraper(BaseScraper):
         return Job(
             url=item["absolute_url"],
             title=item["title"],
-            company=self.company_name or self.company_slug,
+            company=self.company_name or _posting_company(item) or self.company_slug,
             ats_type=ATSType.GREENHOUSE,
             ats_id=str(item["id"]),
             location=(item.get("location") or {}).get("name"),

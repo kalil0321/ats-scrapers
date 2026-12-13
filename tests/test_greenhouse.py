@@ -113,3 +113,10 @@ def test_board_name_failure_falls_back_to_slug(httpx_mock) -> None:
     httpx_mock.add_response(url=BOARD, status_code=500, is_reusable=True)
     jobs = GreenhouseScraper("acme").fetch()
     assert jobs[0].company == "acme"
+
+
+def test_board_name_failure_uses_the_name_each_posting_gives(httpx_mock) -> None:
+    httpx_mock.add_response(url=API, json={"jobs": [{**_job(), "company_name": " OOS Management Corp. "}]})
+    httpx_mock.add_response(url=BOARD, status_code=429, is_reusable=True)
+    jobs = GreenhouseScraper("acme").fetch()
+    assert jobs[0].company == "OOS Management Corp."
