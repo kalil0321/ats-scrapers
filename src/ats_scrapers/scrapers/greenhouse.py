@@ -45,10 +45,10 @@ if TYPE_CHECKING:
 API_TEMPLATE = (
     "https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true"
 )
-# Board metadata. ``name`` is the employer's display name ("Stripe"),
-# which the jobs endpoint does not return.
+# Board metadata. ``name`` is the employer's display name ("Stripe"); each
+# listed job also carries ``company_name``, used when this request fails.
 BOARD_TEMPLATE = "https://boards-api.greenhouse.io/v1/boards/{slug}"
-# One posting, in the shape of a listing entry plus ``company_name``.
+# One posting, in the shape of a listing entry.
 DETAIL_TEMPLATE = "https://boards-api.greenhouse.io/v1/boards/{slug}/jobs/{job_id}"
 
 _TAG_RE = re.compile(r"<[^>]+>")
