@@ -32,8 +32,8 @@ def test_ats_type_includes_every_supported_platform() -> None:
         "bizneo",
         "jobtoolz",
         # Big-tech custom careers systems
-        "amazon", "apple", "bytedance", "google", "jd", "meta",
-        "tesla", "tiktok", "uber", "usajobs",
+        "amazon", "apple", "bending_spoons", "bytedance", "google", "jd", "meta",
+        "shopify", "tesla", "tiktok", "uber", "usajobs",
         # National / supranational public-sector aggregators
         "bundesagentur", "arbetsformedlingen", "eures",
         # Hybrid jobboards (companies post directly)

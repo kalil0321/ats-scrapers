@@ -7,6 +7,14 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- Shopify careers scraper: every role listed on `shopify.com/careers`, with
+  each place as an entry (country of "Remote - Ireland" and the like), and the
+  text, posting date and employment type from each role's page. A role whose
+  page is gone (410) is left out.
+- Bending Spoons careers scraper: every position of `jobs.bendingspoons.com`
+  from one page, with its offices and remote countries as places, contract,
+  schedule, the stated annual pay range and the text of its sections. The site
+  gives no posting date.
 - `SmartRecruitersScraper(changed_since=...)` reads the listing's pages in
   order while each lists a posting released at that time or later, and
   returns only those postings and undated ones. It relies on the listing

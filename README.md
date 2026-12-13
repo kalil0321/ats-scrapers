@@ -7,7 +7,7 @@
 
 <p align="center">
   One Python library for job postings from as many sources as possible: ATS platforms,
-  company career APIs and public job services. We keep the scrapers working and publish
+  company career sites and public job services. We keep the scrapers working and publish
   everything they collect as a free dataset. Part of <a href="https://stapply.ai">Stapply</a>.
 </p>
 
@@ -40,7 +40,7 @@
 
 - **As many sources as possible.** Workday, Greenhouse, Lever, Ashby,
   SmartRecruiters, iCIMS and dozens of other ATS platforms, plus company career
-  APIs and public employment services. New sources are added regularly.
+  sites and public employment services. New sources are added regularly.
 - **Maintained for you.** Career sites change their APIs without notice. The
   scrapers get fixed here, so your code doesn't have to chase every change.
 - **One `Job` model.** Every source returns the same fields, and
@@ -171,7 +171,7 @@ row counts, sizes and checksums.
 
 The package ships scrapers for Workday, Greenhouse, Lever, Ashby,
 SmartRecruiters, SuccessFactors, Oracle, iCIMS, Workable, Personio and many
-more, plus company career APIs and public employment services.
+more, plus company career sites and public employment services.
 
 <details>
 <summary>All sources with a scraper</summary>
@@ -189,8 +189,8 @@ Workday, Zoho Recruit.
 Greeting, Gupy, HERP Hire, HRMOS, Keka, Moka, Ninehire, onapply, onlyfy, Pandapé,
 Talentio, Wanted, Wantedly, WinTalent.
 
-**Company career APIs:** Amazon, Apple, ByteDance, Google, JD.com, Meta,
-Tesla, TikTok, Uber.
+**Company career sites:** Amazon, Apple, Bending Spoons, ByteDance, Google, JD.com,
+Meta, Shopify, Tesla, TikTok, Uber.
 
 **Public employment services:** Arbetsförmedlingen, Bundesagentur für Arbeit,
 EURES, Job Bank Canada, MyCareersFuture, USAJOBS.

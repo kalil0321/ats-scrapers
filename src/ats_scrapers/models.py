@@ -128,10 +128,12 @@ class ATSType(StrEnum):
     # Big-tech custom careers systems (single-tenant, bespoke APIs)
     AMAZON = "amazon"
     APPLE = "apple"
+    BENDING_SPOONS = "bending_spoons"
     BYTEDANCE = "bytedance"
     GOOGLE = "google"
     JD = "jd"
     META = "meta"
+    SHOPIFY = "shopify"
     TESLA = "tesla"
     TIKTOK = "tiktok"
     UBER = "uber"
