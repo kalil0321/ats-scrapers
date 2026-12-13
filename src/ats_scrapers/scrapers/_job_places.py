@@ -269,9 +269,9 @@ def places_text(text: object, places: Iterable[JobLocation] | None, sep: str = "
     each place it does not name yet. A rollup such as "3 Locations" gives way
     to the places it stands for.
 
-    The text stays as it is for the primary place alone, and a label that is
-    only a country stays out of a text naming a work mode: ``job_location``
-    makes such a label from "Remote" and a country code."""
+    The text stays as it is for the primary place alone, and a primary whose
+    label is only a country stays out of a text naming a work mode:
+    ``job_location`` makes such a label from "Remote" and a country code."""
     entries = [place for place in places or () if not _ROLLUP.fullmatch(place.label)]
     own = _text(text)
     if own and entries and _ROLLUP.fullmatch(own):
@@ -284,7 +284,8 @@ def places_text(text: object, places: Iterable[JobLocation] | None, sep: str = "
     written = (own or "").casefold()
     for place in entries:
         label = place.label.casefold()
-        if _names(written, label) or (_only_country(place) and _MODE_WORD.search(written)):
+        primary = place.is_primary or (place is entries[0] and place.is_primary is None)
+        if _names(written, label) or (primary and _only_country(place) and _MODE_WORD.search(written)):
             continue
         out.append(place.label)
         written += f"{sep.casefold()}{label}"

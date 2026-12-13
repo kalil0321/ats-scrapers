@@ -113,8 +113,12 @@ def test_places_text_reads_primary_rollup_and_country_labels() -> None:
                        place("MO, United States")]) == "Kansas City, MO, United States; MO, United States"
     # A dropped "Remote" primary leaves one other place: it is named.
     assert places_text("Remote", [place("London", is_primary=False)]) == "Remote; London"
-    # A country-only label made from "Remote" stays out of a text naming the mode.
+    # A country-only primary made from "Remote" stays out of a text naming the mode;
+    # countries the posting lists besides are named.
     assert places_text("Remote", [place("US", country_iso="US", is_primary=True),
                                   place("London", is_primary=False)]) == "Remote; London"
+    assert places_text("Remote", [place("US", country_iso="US", is_primary=True),
+                                  place("United States", country_iso="US", is_primary=False),
+                                  place("Canada", country_iso="CA", is_primary=False)]) == "Remote; United States; Canada"
     # A rollup is never a place.
     assert places_text("Berlin", [place("Berlin"), place("3 Locations"), place("Munich")]) == "Berlin; Munich"
