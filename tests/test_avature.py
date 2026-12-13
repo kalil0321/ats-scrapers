@@ -1896,8 +1896,9 @@ class PageBrowser(CloudBrowser):
     """Renders ``board`` and runs page code the way a hosted browser does:
     ``evaluate`` posts to the board."""
 
-    def __init__(self, board: CappedBoard) -> None:
+    def __init__(self, board: CappedBoard, *, challenge: bool = False) -> None:
         self.board = board
+        self.challenge = challenge
         self.opened: list[str] = []
 
     async def render(self, url: str) -> RenderedPage:
@@ -1912,22 +1913,28 @@ class PageBrowser(CloudBrowser):
         class Page:
             async def goto(self, url: str, **kwargs):
                 browser.opened.append(url)
-                return SimpleNamespace(headers={})
+                waf = {"x-amzn-waf-action": "challenge"} if browser.challenge else {}
+                return SimpleNamespace(headers=waf)
+
+            async def wait_for_load_state(self, state: str, **kwargs):
+                # A page that keeps loading after its challenge.
+                raise TimeoutError(f"{state} not reached")
 
             async def evaluate(self, script: str, arg):
-                endpoint, body = arg
+                endpoint, body, _ = arg
                 response = browser.board(httpx.Request("POST", endpoint, json=body))
                 return {"status": response.status_code, "text": response.text}
 
         return await action(Page())
 
 
+@pytest.mark.parametrize("challenge", [False, True], ids=["page", "challenged-page"])
 def test_browser_splits_a_capped_board_by_values_it_asks_the_board_for(
-    challenged, offset_cap,
+    challenged, offset_cap, challenge: bool,
 ) -> None:
     jobs = [{"id": str(i), "731[]": "6040" if i % 2 else "6041"} for i in range(40)]
     board = CappedBoard(jobs, {"731[]": ["6040", "6041"]}, cap=offset_cap, typed=("731[]",))
-    browser = PageBrowser(board)
+    browser = PageBrowser(board, challenge=challenge)
 
     read = AvatureScraper("acme", cloud_browser=browser, include_descriptions=False).fetch()
 

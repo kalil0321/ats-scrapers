@@ -849,7 +849,7 @@ class AvatureScraper(BaseScraper):
                     # A session the provider ended is replaced at the next render.
                     await asyncio.sleep(RETRY_BASE_DELAY * attempt)
 
-        options = _options_in_browser(browser, _paginated_search_url(base, 0))
+        options = _options_in_browser(browser, _paginated_search_url(base, 0), self.timeout)
         all_jobs = await self._read_board(page, options, base, company)
         self._reader = "browser"
 
@@ -1511,31 +1511,44 @@ async def _search_filters(
     return sorted(found, key=lambda item: (len(item[1]) == 2, len(item[1])))
 
 
-# Sends JSON from inside a page and hands back the answer.
-_POST_JSON_IN_PAGE = """async ([url, body]) => {
-    const response = await fetch(url, {
-        method: "POST",
-        headers: {"Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest"},
-        body: JSON.stringify(body),
-    });
-    return {status: response.status, text: await response.text()};
+# Sends JSON from inside a page and hands back the answer, aborted after
+# ``ms`` milliseconds.
+_POST_JSON_IN_PAGE = """async ([url, body, ms]) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), ms);
+    try {
+        const response = await fetch(url, {
+            method: "POST",
+            headers: {"Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest"},
+            body: JSON.stringify(body),
+            signal: controller.signal,
+        });
+        return {status: response.status, text: await response.text()};
+    } finally {
+        clearTimeout(timer);
+    }
 }"""
 
 
-def _options_in_browser(browser: CloudBrowser, start: str) -> _OptionsFetch | None:
+def _options_in_browser(
+    browser: CloudBrowser, start: str, timeout: float,
+) -> _OptionsFetch | None:
     """The values API called from a page of ``browser`` opened at ``start``;
     None for a browser that runs no code in its pages."""
     run_page = getattr(browser, "run_page", None)
     if run_page is None:
         return None
+    ms = timeout * 1000
 
     async def options(endpoint: str, body: dict[str, Any]) -> Any:
         async def post(page: Any) -> Any:
-            response = await page.goto(start, wait_until="domcontentloaded")
+            response = await page.goto(start, wait_until="domcontentloaded", timeout=ms)
             if response is not None and response.headers.get("x-amzn-waf-action") == "challenge":
-                # The challenge solves itself, then reloads the page.
-                await page.wait_for_load_state("networkidle")
-            return await page.evaluate(_POST_JSON_IN_PAGE, [endpoint, body])
+                # The challenge solves itself, then reloads the page. A page
+                # that never goes quiet is asked all the same.
+                with contextlib.suppress(Exception):
+                    await page.wait_for_load_state("networkidle", timeout=ms)
+            return await page.evaluate(_POST_JSON_IN_PAGE, [endpoint, body, ms])
 
         answer = await run_page(post)
         if not isinstance(answer, dict) or answer.get("status") != 200:
