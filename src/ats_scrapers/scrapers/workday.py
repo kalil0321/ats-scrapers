@@ -425,7 +425,6 @@ class WorkdayScraper(BaseScraper):
             job.location = written
         if places := _detail_places(info):
             job.locations = places
-            job.location = _places_text(job.location, places)
             job.country_iso = places[0].country_iso
         if mode := _attendance(info.get("remoteType")):
             job.workplace_type = mode
@@ -1491,22 +1490,6 @@ def _source_text(primary: object, additional: object) -> str | None:
         if isinstance(value, str) and value.strip() and value.strip() not in texts:
             texts.append(value.strip())
     return " | ".join(texts) or None
-
-
-def _places_text(text: str | None, places: list[JobLocation]) -> str | None:
-    """``text`` followed by the label of each place it does not name yet. With
-    one place the text stays as it is; a rollup gives way to the labels."""
-    if text and _LOCATION_ROLLUP_RE.match(text):
-        text = None
-    if text and len(places) <= 1:
-        return text
-    parts = text.split(" | ") if text else []
-    named = {part.strip().casefold() for part in parts}
-    for place in places:
-        if place.label.casefold() not in named:
-            named.add(place.label.casefold())
-            parts.append(place.label)
-    return " | ".join(parts) or None
 
 
 def _stated_country(country: object) -> str | None:

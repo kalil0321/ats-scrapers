@@ -175,7 +175,7 @@ def test_a_remote_primary_stays_remote_in_the_text(httpx_mock) -> None:
 
     result = WorkdayScraper(ACME).get_details(_job(ACME, path))
 
-    assert result.location == "Remote | Berlin, Germany | US"
+    assert result.location == "Remote | Berlin, Germany"
     assert _places(result) == [("US", "US", True), ("Berlin, Germany", "DE", False)]
     assert result.country_iso == "US"
 
