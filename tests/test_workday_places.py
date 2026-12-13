@@ -180,6 +180,19 @@ def test_a_remote_primary_stays_remote_in_the_text(httpx_mock) -> None:
     assert result.country_iso == "US"
 
 
+def test_a_dropped_primary_leaves_the_job_without_a_country(httpx_mock) -> None:
+    path = "/job/Remote/Engineer_R1"
+    httpx_mock.add_response(url=f"{ACME_API}{path}", json={"jobPostingInfo": {
+        "title": "Engineer", "location": "Remote", "additionalLocations": ["Berlin, Germany"],
+    }})
+
+    result = WorkdayScraper(ACME).get_details(_job(ACME, path))
+
+    assert result.location == "Remote | Berlin, Germany"
+    assert _places(result) == [("Berlin, Germany", "DE", False)]
+    assert result.country_iso is None
+
+
 @pytest.mark.parametrize(
     "requisition",
     [

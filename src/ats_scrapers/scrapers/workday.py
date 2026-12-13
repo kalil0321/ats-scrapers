@@ -425,7 +425,7 @@ class WorkdayScraper(BaseScraper):
             job.location = written
         if places := _detail_places(info):
             job.locations = places
-            job.country_iso = places[0].country_iso
+            job.country_iso = next((place.country_iso for place in places if place.is_primary), None)
         if mode := _attendance(info.get("remoteType")):
             job.workplace_type = mode
         dates = {key: info[key] for key in ("startDate", "endDate") if info.get(key)}
