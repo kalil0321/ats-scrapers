@@ -72,8 +72,10 @@ from ats_scrapers.models import (
     EmploymentType,
     EngagementType,
     Job,
+    JobLocation,
     SalaryPeriod,
 )
+from ats_scrapers.scrapers._job_places import country_from_name, job_location
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 logger = logging.getLogger(__name__)
@@ -1195,12 +1197,8 @@ class BundesagenturScraper(BaseScraper):
             return None
         location_items = _locations(item)
         location = _format_locations(location_items)
-        country_codes = {
-            country_iso
-            for location_item in location_items
-            if (country_iso := _country_iso(_location_address(location_item).get("land")))
-        }
-        country_iso = next(iter(country_codes)) if len(country_codes) == 1 else None
+        places = _places(location_items)
+        country_iso = next((place.country_iso for place in places or [] if place.country_iso), None)
         coordinate_location = location_items[0] if len(location_items) == 1 else {}
         company = str(
             item.get("firma") or item.get("arbeitgeber") or "Bundesagentur"
@@ -1259,8 +1257,9 @@ class BundesagenturScraper(BaseScraper):
             ats_type=ATSType.BUNDESAGENTUR,
             ats_id=ats_id,
             location=location,
+            locations=places,
             country_iso=country_iso,
-            region="Europe" if country_iso else None,
+            region="Europe" if country_iso in _EUROPE else None,
             lat=_number(coordinate_location.get("breite")),
             lon=_number(coordinate_location.get("laenge")),
             is_remote=is_remote,
@@ -1309,20 +1308,67 @@ _ARBEITSZEIT_TO_EMPLOYMENT_TYPE: dict[str, EmploymentType] = {
     "selb": "CONTRACT",
 }
 
-_COUNTRY_ISO = {
-    "DEUTSCHLAND": "DE",
-    "OESTERREICH": "AT",
-    "ÖSTERREICH": "AT",
-    "SCHWEIZ": "CH",
-    "FRANKREICH": "FR",
-    "NIEDERLANDE": "NL",
-    "BELGIEN": "BE",
-    "LUXEMBURG": "LU",
-    "POLEN": "PL",
-    "TSCHECHIEN": "CZ",
-    "DÄNEMARK": "DK",
-    "DAENEMARK": "DK",
+# ``land`` values whose German name ``country_from_name`` does not know, as
+# the job search lists them (Dec 2026). Regions without an ISO 3166-1 code
+# (Kosovo) and placeholders (UNBEKANNTES_AUSLAND) have no entry.
+_LAND_ISO = {
+    "AEGYPTEN": "EG", "AEQUATORIALGUINEA": "GQ", "AETHIOPIEN": "ET", "ALANDINSELN": "AX",
+    "ALBANIEN": "AL", "ALGERIEN": "DZ", "AMERIKANISCHE_JUNGFERNINSELN": "VI",
+    "AMERIKANISCH_SAMOA": "AS", "ANTIGUA_UND_BARBUDA": "AG", "ARGENTINIEN": "AR",
+    "ARGENTINISCHE_ANTARKTIS": "AQ", "ARMENIEN": "AM", "ASERBAIDSCHAN": "AZ",
+    "ASHMORE_UND_CARTIERINSELN": "AU", "AUSTRALIEN": "AU", "AUSTRALISCHES_ANTARKTIS_T": "AQ",
+    "BANGLADESCH": "BD", "BELGIEN": "BE", "BOLIVIEN": "BO", "BONAIRE_SABA_ST_EUSTATIUS": "BQ",
+    "BOSNIEN_UHERZEGOW": "BA", "BOTSUANA": "BW", "BOUVETINSEL": "BV", "BRASILIEN": "BR",
+    "BRITISCHES_ANTARKTIS_T": "AQ", "BRITISCHES_TER_IM_IND_O": "IO",
+    "BRITISCHE_JUNGFERNINSELN": "VG", "BULGARIEN": "BG", "CHILENISCHE_ANTARKTIS": "AQ",
+    "COOKINSELN": "CK", "COTE_DIVOIRE": "CI", "CURACAO": "CW", "DAENEMARK": "DK",
+    "DEUTSCHLAND": "DE", "DOMINIKANISCHE_REP": "DO", "DSCHIBUTI": "DJ", "ESTLAND": "EE",
+    "FAEROEER": "FO", "FALKLANDINSELN": "FK", "FIDSCHI": "FJ", "FINNLAND": "FI",
+    "FRANKREICH": "FR", "FRANZOESISCHE_SUED_UANT": "TF", "FRANZOESISCH_GUAYANA": "GF",
+    "FRANZOESISCH_POLYNESIEN": "PF", "GABUN": "GA", "GEORGIEN": "GE", "GRIECHENLAND": "GR",
+    "GROENLAND": "GL", "GROSSBRITANNIEN": "GB", "GUINEA_BISSAU": "GW",
+    "HEARD_MC_DONALDINSELN": "HM", "HONGKONG": "HK", "INDIEN": "IN", "INDONESIEN": "ID",
+    "INSEL_MAN": "IM", "IRAK": "IQ", "IRLAND": "IE", "ISLAND": "IS", "ITALIEN": "IT",
+    "JAMAIKA": "JM", "JEMEN": "YE", "JORDANIEN": "JO", "KAIMANINSELN": "KY", "KAMBODSCHA": "KH",
+    "KAMERUN": "CM", "KANADA": "CA", "KASACHSTAN": "KZ", "KATAR": "QA", "KENIA": "KE",
+    "KIRGISISTAN": "KG", "KLEINERE_AM_UE_I": "UM", "KOKOSINSELN": "CC", "KOLUMBIEN": "CO",
+    "KOMOREN": "KM", "KONGO": "CG", "KONGO_DEM_REPUBLIK": "CD", "KORALLENMEERINSELN": "AU",
+    "KOREA_DEM_VOLKSREP": "KP", "KOREA_REPUBLIK": "KR", "KROATIEN": "HR", "KUBA": "CU",
+    "LAOS_DEM_VOLKSREP": "LA", "LETTLAND": "LV", "LIBANON": "LB", "LIBYEN": "LY", "LITAUEN": "LT",
+    "LUXEMBURG": "LU", "MADAGASKAR": "MG", "MALEDIVEN": "MV", "MAROKKO": "MA",
+    "MARSHALLINSELN": "MH", "MAURETANIEN": "MR", "MEXIKO": "MX", "MIKRONESIEN": "FM",
+    "MOLDAU": "MD", "MONGOLEI": "MN", "MOSAMBIK": "MZ", "NAVASSA": "UM", "NEUKALEDONIEN": "NC",
+    "NEUSEELAENDISCHE_ANT": "AQ", "NEUSEELAND": "NZ", "NIEDERLANDE": "NL",
+    "NOERDLICHE_MARIANEN": "MP", "NORDMAZEDONIEN": "MK", "NORFOLKINSEL": "NF", "NORWEGEN": "NO",
+    "NORWEGISCHES_ANT_TER": "AQ", "OESTERREICH": "AT", "PALAESTIENENSISCHE_GEBIETE": "PS",
+    "PAPUA_NEUGUINEA": "PG", "PHILIPPINEN": "PH", "PITCAIRNINSELN": "PN", "POLEN": "PL",
+    "REPUBLIK_SUDAN": "SD", "REUNION": "RE", "RUANDA": "RW", "RUMAENIEN": "RO",
+    "RUSSISCHE_FOEDERATION": "RU", "SALOMONEN": "SB", "SAMBIA": "ZM", "SAO_TOM_UPRINCIPE": "ST",
+    "SAUDI_ARABIEN": "SA", "SCHWEDEN": "SE", "SCHWEIZ": "CH", "SERBIEN_AB17022008": "RS",
+    "SERBIEN_BIS16022008": "RS", "SEYCHELLEN": "SC", "SIMBABWE": "ZW", "SINGAPUR": "SG",
+    "SLOWAKEI": "SK", "SLOWENIEN": "SI", "SPANIEN": "ES", "SPANISCHE_HOH_IN_NO_AFRIKA": "ES",
+    "ST_BARTHELEMY": "BL", "ST_HELENA_ASC_UTRI_DCUNHA": "SH", "ST_KITTS_UND_NEVIS": "KN",
+    "ST_LUCIA": "LC", "ST_MARTINFRANZOESISCHER_T": "MF", "ST_MARTINNIEDERLAENDISCHER_T": "SX",
+    "ST_PIERRE_UND_MIQUELON": "PM", "ST_VINCENT_UDGREN": "VC", "SUDAN_BIS9JULI2011": "SD",
+    "SUEDAFRIKA": "ZA", "SUEDGEORGIEN_USUE_SANDWICHI": "GS", "SUED_SUDAN": "SS",
+    "SVALBARD_UND_JAN_MAYEN": "SJ", "SYRIEN_ARAB_REPUBL": "SY", "TADSCHIKISTAN": "TJ",
+    "TANSANIA": "TZ", "TIMOR_LESTE": "TL", "TRINIDAD_UND_TOBAGO": "TT", "TSCHAD": "TD",
+    "TSCHECHIEN": "CZ", "TSCHECHISCHE_REPUBLIK": "CZ", "TUERKEI": "TR", "TUNESIEN": "TN",
+    "TURKS_UND_CAICOSINSELN": "TC", "UNGARN": "HU", "USBEKISTAN": "UZ", "VATIKANSTADT": "VA",
+    "VEREINIGTE_STAATEN": "US", "VER_ARAB_EMIRATE": "AE", "WALLIS_UND_FUTUNA": "WF",
+    "WEIHNACHTSINSEL": "CX", "WEISSRUSSLAND": "BY", "WESTSAHARA": "EH", "ZENTRALAFRIK_REP": "CF",
+    "ZYPERN": "CY",
 }
+_LAND_KEY = str.maketrans({"Ä": "AE", "Ö": "OE", "Ü": "UE", " ": "_", "-": "_"})
+# The region of a place in a country the job search divides into none.
+_NO_REGION = "SONSTIGES"
+# Countries whose jobs take the continent "Europe" as ``region``.
+_EUROPE = frozenset({
+    "AD", "AL", "AT", "AX", "BA", "BE", "BG", "BY", "CH", "CY", "CZ", "DE", "DK", "EE", "ES",
+    "FI", "FO", "FR", "GB", "GG", "GI", "GR", "HR", "HU", "IE", "IM", "IS", "IT", "JE", "LI",
+    "LT", "LU", "LV", "MC", "MD", "ME", "MK", "MT", "NL", "NO", "PL", "PT", "RO", "RS", "RU",
+    "SE", "SI", "SJ", "SK", "SM", "UA", "VA",
+})
 
 _SALARY_PERIODS: dict[str, SalaryPeriod] = {
     "STUNDENLOHN": "HOUR",
@@ -1628,6 +1674,23 @@ def _format_locations(values: list[dict[str, Any]]) -> str | None:
     return " | ".join(dict.fromkeys(locations)) or None
 
 
+def _places(values: list[dict[str, Any]]) -> list[JobLocation] | None:
+    """One entry per place ``_format_locations`` lists, labelled the same."""
+    places: dict[str, JobLocation] = {}
+    for value in values:
+        address = _location_address(value) or value
+        region = _text(address.get("region"))
+        place = job_location(
+            _format_location(value),
+            city=address.get("ort"),
+            region=_region_name(region) if region and region.upper() != _NO_REGION else None,
+            country_code=_country_iso(address.get("land")),
+        )
+        if place is not None:
+            places.setdefault(place.label, place)
+    return list(places.values()) or None
+
+
 def _location_address(value: dict[str, Any]) -> dict[str, Any]:
     address = value.get("adresse")
     return address if isinstance(address, dict) else {}
@@ -1657,7 +1720,10 @@ def _region_name(value: object) -> str | None:
 
 def _country_iso(value: object) -> str | None:
     raw = _text(value)
-    return _COUNTRY_ISO.get(raw.upper()) if raw else None
+    if not raw:
+        return None
+    key = raw.upper().translate(_LAND_KEY)
+    return _LAND_ISO.get(key) or country_from_name(key.replace("_", " "), alpha3=False)
 
 
 def _salary_period(value: object) -> SalaryPeriod | None:

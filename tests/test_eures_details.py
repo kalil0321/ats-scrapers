@@ -13,7 +13,7 @@ import pytest
 
 from ats_scrapers import fetch as fetch_mod
 from ats_scrapers.exceptions import DetailFetchError
-from ats_scrapers.models import ATSType, Job
+from ats_scrapers.models import ATSType, Job, JobLocation
 from ats_scrapers.scrapers.eures import EuresScraper, _epoch_ms_to_dt
 
 FIXTURES = Path(__file__).parent / "fixtures" / "eures_details"
@@ -54,6 +54,8 @@ def test_live_vacancy_is_returned_filled_from_its_id(httpx_mock) -> None:
     assert result.title == "KAUFMÄNNISCHER MITARBEITER – EINKAUF (M/W/D) (Industriekaufmann/-frau)"
     assert result.company == "Saveway GmbH & Co. KG"
     assert result.location == "DE (DEG0T)"
+    assert result.locations == [JobLocation(label="DEG0T", country_iso="DE")]
+    assert result.country_iso == "DE"
     assert result.employment_type == "FULL_TIME"
     assert result.commitment == "directhire"
     assert result.posted_at == _epoch_ms_to_dt(1796165870876)

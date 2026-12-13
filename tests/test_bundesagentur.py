@@ -3,20 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from collections import Counter
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
 
 from ats_scrapers.exceptions import ScraperError
-from ats_scrapers.models import Job
+from ats_scrapers.models import Job, JobLocation
 from ats_scrapers.scrapers import BundesagenturScraper
 
 _API_RE = re.compile(
     r"^https://rest\.arbeitsagentur\.de/jobboerse/jobsuche-service/pc/v6/jobs"
 )
+FIXTURES = Path(__file__).parent / "fixtures" / "bundesagentur_listing"
 
 
 @pytest.fixture(autouse=True)
@@ -71,6 +74,14 @@ def test_simple_run_under_pagination_cap(httpx_mock) -> None:
     assert jobs[0].description == "Build public services."
     assert jobs[0].company == "ACME"
     assert jobs[0].location == "10115 Berlin, Berlin, Deutschland"
+    assert jobs[0].locations == [
+        JobLocation(
+            label="10115 Berlin, Berlin, Deutschland",
+            city="Berlin",
+            region="Berlin",
+            country_iso="DE",
+        )
+    ]
     assert jobs[0].country_iso == "DE"
     assert jobs[0].region == "Europe"
     assert jobs[0].department == "IT"
@@ -102,10 +113,118 @@ def test_preserves_multiple_locations_without_ambiguous_coordinates() -> None:
         "10115 Berlin, Berlin, Deutschland | "
         "80331 München, Bayern, Deutschland"
     )
+    assert [place.label for place in job.locations or []] == [
+        "10115 Berlin, Berlin, Deutschland",
+        "80331 München, Bayern, Deutschland",
+    ]
     assert job.country_iso == "DE"
     assert job.region == "Europe"
     assert (job.lat, job.lon) == (None, None)
     assert len(job.raw["stellenlokationen"]) == 2
+
+
+def _fixture_jobs() -> dict[str, Job]:
+    payload = json.loads((FIXTURES / "places.json").read_text())
+    scraper = BundesagenturScraper("any")
+    jobs = [scraper._parse(item) for item in payload["ergebnisliste"]]
+    return {job.ats_id: job for job in jobs if job is not None and job.ats_id}
+
+
+def test_places_in_several_countries_keep_each_country() -> None:
+    job = _fixture_jobs()["10001-1004150072-S"]
+
+    assert job.location == (
+        "Sonstiges, Vereinigte Staaten | 85092 Kösching, Bayern, Deutschland"
+    )
+    assert job.locations == [
+        JobLocation(label="Sonstiges, Vereinigte Staaten", country_iso="US"),
+        JobLocation(
+            label="85092 Kösching, Bayern, Deutschland",
+            city="Kösching",
+            region="Bayern",
+            country_iso="DE",
+        ),
+    ]
+    assert job.country_iso == "US"
+    assert job.region is None
+
+
+def test_job_country_is_the_first_one_its_places_name() -> None:
+    item = _job("unknown-abroad", "Monteur")
+    item["stellenlokationen"].insert(
+        0, {"adresse": {"region": "SONSTIGES", "land": "UNBEKANNTES_AUSLAND"}}
+    )
+
+    job = BundesagenturScraper("any")._parse(item)
+
+    assert job is not None
+    assert [(place.label, place.country_iso) for place in job.locations or []] == [
+        ("Sonstiges, Unbekanntes Ausland", None),
+        ("10115 Berlin, Berlin, Deutschland", "DE"),
+    ]
+    assert all(place.is_primary is None for place in job.locations or [])
+    assert job.country_iso == "DE"
+    assert job.region == "Europe"
+
+
+def test_places_abroad_take_their_country() -> None:
+    job = _fixture_jobs()["10001-1003356518-S"]
+
+    assert job.location == (
+        "Sonstiges, Liechtenstein | Ostschweiz Bodensee Bis Graubuenden, Schweiz"
+    )
+    assert job.locations == [
+        JobLocation(label="Sonstiges, Liechtenstein", country_iso="LI"),
+        JobLocation(
+            label="Ostschweiz Bodensee Bis Graubuenden, Schweiz",
+            region="Ostschweiz Bodensee Bis Graubuenden",
+            country_iso="CH",
+        ),
+    ]
+    assert job.country_iso == "LI"
+    assert job.region == "Europe"
+
+
+def test_places_in_several_states() -> None:
+    job = _fixture_jobs()["10001-1004149966-S"]
+
+    assert job.location == (
+        "Neuwied, Rheinland Pfalz, Deutschland | Bonn, Nordrhein Westfalen, Deutschland | "
+        "Andernach, Rheinland Pfalz, Deutschland | Koblenz am Rhein, Rheinland Pfalz, Deutschland"
+    )
+    assert job.locations is not None
+    assert job.location == " | ".join(place.label for place in job.locations)
+    assert [(place.city, place.region, place.country_iso) for place in job.locations] == [
+        ("Neuwied", "Rheinland Pfalz", "DE"),
+        ("Bonn", "Nordrhein Westfalen", "DE"),
+        ("Andernach", "Rheinland Pfalz", "DE"),
+        ("Koblenz am Rhein", "Rheinland Pfalz", "DE"),
+    ]
+    assert job.country_iso == "DE"
+
+
+def test_every_country_of_the_job_search_has_its_code() -> None:
+    """``laender.json`` holds every ``land`` value the job search lists."""
+    from ats_scrapers.scrapers.bundesagentur import _country_iso
+
+    codes = {land: _country_iso(land) for land in json.loads((FIXTURES / "laender.json").read_text())}
+
+    assert {land for land, code in codes.items() if code is None} == {
+        "AKROTIRI_UND_DHEKELIA",
+        "CLIPPERTON",
+        "KOSOVO",
+        "OHNE_ANGABE_GEBIET",
+        "SERBIEN_UMONTENEGRO_BIS02062006",
+        "UNBEKANNTES_AUSLAND",
+        "UNGEKLAERT",
+        "VON_NACH_SEE",
+    }
+    assert codes["TSCHECHISCHE_REPUBLIK"] == "CZ"
+    assert codes["VER_ARAB_EMIRATE"] == "AE"
+    assert codes["GROSSBRITANNIEN"] == "GB"
+    assert codes["NIGER"] == "NE"
+    assert codes["NIGERIA"] == "NG"
+    assert _country_iso("Österreich") == "AT"
 
 
 def test_partition_ignores_non_exhaustive_facets() -> None:

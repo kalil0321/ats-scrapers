@@ -1,0 +1,96 @@
+{
+  "ergebnisliste": [
+    {
+      "referenznummer": "10001-1004150072-S",
+      "stellenangebotsTitel": "IT-Systemadministrator / Frontend-Developer/ Backend-Developer / IT-Spezialist (m/w/d) USA",
+      "firma": "CSG Vermittlung",
+      "stellenlokationen": [
+        {
+          "adresse": {
+            "region": "SONSTIGES",
+            "land": "VEREINIGTE_STAATEN"
+          }
+        },
+        {
+          "adresse": {
+            "plz": "85092",
+            "ort": "Kösching",
+            "region": "BAYERN",
+            "land": "DEUTSCHLAND"
+          },
+          "breite": 48.833639459,
+          "laenge": 11.523793718
+        }
+      ],
+      "hauptberuf": "IT-Systemadministrator/in",
+      "datumErsteVeroeffentlichung": "2026-12-12"
+    },
+    {
+      "referenznummer": "10001-1004149966-S",
+      "stellenangebotsTitel": "Deine Zukunft als Fliesenleger bei uns im Team",
+      "firma": "Castello Ceramico Fliesenservice e.K.",
+      "stellenlokationen": [
+        {
+          "adresse": {
+            "ort": "Neuwied",
+            "region": "RHEINLAND_PFALZ",
+            "land": "DEUTSCHLAND"
+          },
+          "breite": 50.4525116,
+          "laenge": 7.4818613
+        },
+        {
+          "adresse": {
+            "ort": "Bonn",
+            "region": "NORDRHEIN_WESTFALEN",
+            "land": "DEUTSCHLAND"
+          },
+          "breite": 50.7075997,
+          "laenge": 7.1182751
+        },
+        {
+          "adresse": {
+            "ort": "Andernach",
+            "region": "RHEINLAND_PFALZ",
+            "land": "DEUTSCHLAND"
+          },
+          "breite": 50.4312706,
+          "laenge": 7.3719957
+        },
+        {
+          "adresse": {
+            "ort": "Koblenz am Rhein",
+            "region": "RHEINLAND_PFALZ",
+            "land": "DEUTSCHLAND"
+          },
+          "breite": 50.3502383,
+          "laenge": 7.5828582
+        }
+      ],
+      "hauptberuf": "Fliesen-, Platten- und Mosaikleger/in",
+      "datumErsteVeroeffentlichung": "2026-12-12"
+    },
+    {
+      "referenznummer": "10001-1003356518-S",
+      "stellenangebotsTitel": "Küchenmonteur - Möbelmonteur (m/w/d) CODE 03030856C",
+      "firma": "Felgner Personal + Arbeit",
+      "stellenlokationen": [
+        {
+          "adresse": {
+            "region": "SONSTIGES",
+            "land": "LIECHTENSTEIN"
+          }
+        },
+        {
+          "adresse": {
+            "region": "OSTSCHWEIZ_BODENSEE_BIS_GRAUBUENDEN",
+            "land": "SCHWEIZ"
+          }
+        }
+      ],
+      "hauptberuf": "Tischler/in",
+      "datumErsteVeroeffentlichung": "2026-07-09"
+    }
+  ],
+  "maxErgebnisse": 3
+}
