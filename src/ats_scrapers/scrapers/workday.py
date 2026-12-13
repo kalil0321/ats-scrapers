@@ -419,15 +419,14 @@ class WorkdayScraper(BaseScraper):
                 job.company = name.strip()
         if not job.description and (text := _extract_description(info)):
             job.description = text[:25_000]
+        additional = info.get("additionalLocations")
+        written = _source_text(info.get("location"), additional)
+        if written and (not job.location or _LOCATION_ROLLUP_RE.match(job.location) or additional):
+            job.location = written
         if places := _detail_places(info):
             job.locations = places
-            job.location = _places_text(places)
+            job.location = _places_text(job.location, places)
             job.country_iso = places[0].country_iso
-        elif not job.location or _LOCATION_ROLLUP_RE.match(job.location):
-            # A work mode alone ("Remote") is no place but still the posting's text.
-            label = info.get("location")
-            if isinstance(label, str) and label.strip():
-                job.location = label.strip()
         if mode := _attendance(info.get("remoteType")):
             job.workplace_type = mode
         dates = {key: info[key] for key in ("startDate", "endDate") if info.get(key)}
@@ -1120,7 +1119,7 @@ class WorkdayScraper(BaseScraper):
             company=company,
             ats_type=ATSType.WORKDAY,
             ats_id=ats_id,
-            location=_places_text(places) if places else item.get("locationsText"),
+            location=item.get("locationsText"),
             country_iso=places[0].country_iso if places else None,
             locations=places,
             workplace_type=_attendance(remote_type),
@@ -1483,8 +1482,31 @@ def _detail_places(info: dict[str, Any]) -> list[JobLocation] | None:
     return distinct_places(places)
 
 
-def _places_text(places: list[JobLocation]) -> str:
-    return " | ".join(place.label for place in places)
+def _source_text(primary: object, additional: object) -> str | None:
+    """The posting's places as it writes them, joined with " | "."""
+    texts: list[str] = []
+    for value in [primary, *(additional if isinstance(additional, list) else [])]:
+        if isinstance(value, dict):
+            value = value.get("descriptor")
+        if isinstance(value, str) and value.strip() and value.strip() not in texts:
+            texts.append(value.strip())
+    return " | ".join(texts) or None
+
+
+def _places_text(text: str | None, places: list[JobLocation]) -> str | None:
+    """``text`` followed by the label of each place it does not name yet. With
+    one place the text stays as it is; a rollup gives way to the labels."""
+    if text and _LOCATION_ROLLUP_RE.match(text):
+        text = None
+    if text and len(places) <= 1:
+        return text
+    parts = text.split(" | ") if text else []
+    named = {part.strip().casefold() for part in parts}
+    for place in places:
+        if place.label.casefold() not in named:
+            named.add(place.label.casefold())
+            parts.append(place.label)
+    return " | ".join(parts) or None
 
 
 def _stated_country(country: object) -> str | None:

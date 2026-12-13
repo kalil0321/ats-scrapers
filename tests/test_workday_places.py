@@ -148,7 +148,7 @@ def test_the_posting_country_stands_in_for_a_missing_code() -> None:
     ]
 
 
-def test_location_lists_every_place_including_described_ones(httpx_mock) -> None:
+def test_location_keeps_the_source_strings_including_described_ones(httpx_mock) -> None:
     path = "/job/Berlin/Engineer_R1"
     httpx_mock.add_response(url=f"{ACME_API}{path}", json={"jobPostingInfo": {
         "title": "Engineer",
@@ -159,8 +159,47 @@ def test_location_lists_every_place_including_described_ones(httpx_mock) -> None
 
     result = WorkdayScraper(ACME).get_details(_job(ACME, path, location="Berlin, Germany"))
 
-    assert result.location == "Berlin, Germany | Paris, France"
+    assert result.location == "Berlin, Germany | Paris, France | Remote"
     assert _places(result) == [("Berlin, Germany", "DE", True), ("Paris, France", "FR", False)]
+    assert result.country_iso == "DE"
+
+
+def test_a_remote_primary_stays_remote_in_the_text(httpx_mock) -> None:
+    path = "/job/Remote/Engineer_R1"
+    httpx_mock.add_response(url=f"{ACME_API}{path}", json={"jobPostingInfo": {
+        "title": "Engineer",
+        "location": "Remote",
+        "additionalLocations": ["Berlin, Germany"],
+        "jobRequisitionLocation": {"descriptor": "Remote", "country": {"alpha2Code": "US"}},
+    }})
+
+    result = WorkdayScraper(ACME).get_details(_job(ACME, path))
+
+    assert result.location == "Remote | Berlin, Germany | US"
+    assert _places(result) == [("US", "US", True), ("Berlin, Germany", "DE", False)]
+    assert result.country_iso == "US"
+
+
+@pytest.mark.parametrize(
+    "requisition",
+    [
+        {"descriptor": "Berlin, Germany", "country": {"alpha2Code": "DE"}},
+        {"descriptor": "BER01 - Berlin, Germany (BER01)", "country": {"alpha2Code": "DE"}},
+    ],
+)
+def test_a_single_place_leaves_the_listing_text_as_it_is(
+    httpx_mock, requisition: dict[str, Any],
+) -> None:
+    path = "/job/Berlin/Engineer_R1"
+    info: dict[str, Any] = {"title": "Engineer", "jobRequisitionLocation": requisition}
+    if requisition["descriptor"] == "Berlin, Germany":
+        info["location"] = "Berlin, Germany"
+    httpx_mock.add_response(url=f"{ACME_API}{path}", json={"jobPostingInfo": info})
+
+    result = WorkdayScraper(ACME).get_details(_job(ACME, path, location="Berlin, Germany"))
+
+    assert result.location == "Berlin, Germany"
+    assert [place.country_iso for place in result.locations or []] == ["DE"]
     assert result.country_iso == "DE"
 
 
