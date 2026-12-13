@@ -1,9 +1,7 @@
 url,name,company_code,locale,country
 https://jobs.arla.com,Arla Foods,,en_gb,gb
-https://jobs.bnsf.com,BNSF Railway,,en_us,us
 https://jobs.bell.ca,Bell Canada,,en_us,us
 https://careers.birkenstock-group.com,Birkenstock,,en_us,us
-https://careers.bose.com,Bose,,en_us,us
 https://careers.browardhealth.org,Broward Health,,en_us,us
 https://careers.enbw.com,EnBW,,de_de,de
 https://careers.gehealthcare.com,GE HealthCare,,en_us,us
@@ -216,7 +214,6 @@ https://careers.maac.com,MAA,,en_us,us
 https://careers.macegroup.com,Mace,,en_gb,gb
 https://careers.magellanhealth.com,Magellan Health,,en_us,us
 https://careers.majidalfuttaim.com,Majid Al Futtaim,,en_global,global
-https://careers.marriottvacationsworldwide.com,Marriott Vacations Worldwide,,en_us,us
 https://careers.maurices.com,Maurices,,en_us,us
 https://careers.mccain.com,McCain Foods,,en_us,us
 https://careers.merakey.org,Merakey,,en_us,us
@@ -260,7 +257,6 @@ https://careers.qbe.com,QBE,,en_gb,gb
 https://careers.qnityelectronics.com,Qnity Electronics,,en_us,us
 https://careers.qtsdatacenters.com,QTS Data Centers,,en_us,us
 https://careers.quest-global.com,Quest Global,,en_global,global
-https://www.rgarecareers.com,RGA,,en_us,us
 https://careers.rallyhouse.com,Rally House,,en_us,us
 https://jobs.republicservices.com,Republic Services,,en_us,us
 https://careers.rbi.com,Restaurant Brands International,,en_global,global
@@ -276,9 +272,7 @@ https://careers.seattlechildrens.org,Seattle Children's,,en_us,us
 https://jobs.sendiks.com,Sendik's Food Market,,en_us,us
 https://careers.serco.com,Serco,,en_gb,gb
 https://careers.shawinc.com,Shaw,,en_us,us
-https://careers.shutterstock.com,Shutterstock,,en_us,us
 https://careers.siemens-healthineers.com,Siemens Healthineers,,en_global,global
-https://www.careers.signify.com,Signify,,en_global,global
 https://careers.skechers.com,Skechers,,en_us,us
 https://careers.southstatebank.com,SouthState Bank,,en_us,us
 https://careers.spartanburgregional.com,Spartanburg Regional Healthcare System,,en_us,us
