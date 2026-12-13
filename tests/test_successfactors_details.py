@@ -91,6 +91,15 @@ def test_live_posting_is_returned_filled(httpx_mock) -> None:
     assert len(httpx_mock.get_requests()) == 1
 
 
+def test_a_page_whose_address_is_a_lone_code_takes_that_country(httpx_mock) -> None:
+    page = _fixture("site_live.html").replace('content="Zurich, CH"', 'content="IN"', 1)
+    httpx_mock.add_response(url=LIVE_URL, text=page)
+
+    result = SuccessFactorsScraper(SITE).get_details(_job(location=None))
+
+    assert (result.location, result.country_iso) == ("IN", "IN")
+
+
 def test_page_on_a_site_whose_employer_tag_names_its_vendor_keeps_the_company(httpx_mock) -> None:
     url = "https://jobpostings.alberta.ca/job/Edmonton-Intake-Officer/608728417/"
     httpx_mock.add_response(url=url, text=_fixture("site_live.html"))

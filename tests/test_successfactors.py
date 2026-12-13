@@ -488,6 +488,27 @@ def test_legacy_country_is_the_first_one_listed(httpx_mock) -> None:
     }
 
 
+def test_legacy_country_field_may_hold_a_code(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url=LEGACY_FEED_URL,
+        text=_legacy_feed([
+            _legacy_item(
+                filters="""<filter2>
+<label>Country</label>
+<value>DE</value>
+</filter2>
+<filter3>
+<label>City</label>
+<value>Munich</value>
+</filter3>""",
+            )
+        ]),
+    )
+    job = SuccessFactorsScraper(LEGACY_CAREER_URL).fetch()[0]
+    assert job.location == "Munich, DE"
+    assert job.country_iso == "DE"
+
+
 def test_legacy_department_skips_placeholder_for_division(httpx_mock) -> None:
     httpx_mock.add_response(
         url=LEGACY_FEED_URL,
@@ -623,6 +644,11 @@ def test_feed_country_comes_from_the_feed_place(httpx_mock) -> None:
     ("Remote, OR, US 97458", "US"),
     ("Canton, OH, United States, 44706", "US"),
     ("Berlin, Berlin, DE", "DE"),
+    # A lone code is a country, even one a US state shares.
+    ("DE", "DE"),
+    ("CA", "CA"),
+    ("IN", "IN"),
+    ("TN", "TN"),
     # A postcode never names the country.
     ("Amsterdam, NH, NL, 1012 CH", "NL"),
     # US states that share a code or a name with a country.

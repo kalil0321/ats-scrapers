@@ -980,7 +980,11 @@ def _legacy_country(item: ET.Element) -> str | None:
         if "country" not in normalized or "additional" in normalized:
             continue
         first = html.unescape(value).split("|", 1)[0].strip()
-        if code := country_from_name(first) or country_from_name(first.rpartition(" - ")[2]):
+        if code := (
+            _country_code(first)
+            or country_from_name(first)
+            or country_from_name(first.rpartition(" - ")[2])
+        ):
             return code
     return None
 
@@ -999,18 +1003,23 @@ def _site_country(place: str | None) -> str | None:
             break
     if not parts:
         return None
-    # "Atlanta, GA" names a state; "Berlin, Berlin, DE" a country.
-    if len(parts) < 3 and parts[-1] in _US_STATE_CODES:
+    # "Atlanta, GA" names a state; "Berlin, Berlin, DE" and a lone "DE" a country.
+    if len(parts) == 2 and parts[-1] in _US_STATE_CODES:
         return None
     return _country_part(parts[-1])
 
 
 def _country_part(value: str) -> str | None:
-    if re.fullmatch(r"[A-Z]{2}", value):
-        entry = job_location(country_code=_COUNTRY_CODE_ALIASES.get(value, value))
-        return entry.country_iso if entry else None
     # A state name gives none: "Atlanta, Georgia".
-    return label_country(value)
+    return _country_code(value) or label_country(value)
+
+
+def _country_code(value: str) -> str | None:
+    """The country an ISO 3166-1 alpha-2 code names ("CH", and "UK" for GB)."""
+    if not re.fullmatch(r"[A-Z]{2}", value):
+        return None
+    entry = job_location(country_code=_COUNTRY_CODE_ALIASES.get(value, value))
+    return entry.country_iso if entry else None
 
 
 def _legacy_department(item: ET.Element) -> str | None:
