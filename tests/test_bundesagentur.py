@@ -149,6 +149,24 @@ def test_places_in_several_countries_keep_each_country() -> None:
     assert job.region is None
 
 
+def test_job_country_is_the_first_one_its_places_name() -> None:
+    item = _job("unknown-abroad", "Monteur")
+    item["stellenlokationen"].insert(
+        0, {"adresse": {"region": "SONSTIGES", "land": "UNBEKANNTES_AUSLAND"}}
+    )
+
+    job = BundesagenturScraper("any")._parse(item)
+
+    assert job is not None
+    assert [(place.label, place.country_iso) for place in job.locations or []] == [
+        ("Sonstiges, Unbekanntes Ausland", None),
+        ("10115 Berlin, Berlin, Deutschland", "DE"),
+    ]
+    assert all(place.is_primary is None for place in job.locations or [])
+    assert job.country_iso == "DE"
+    assert job.region == "Europe"
+
+
 def test_places_abroad_take_their_country() -> None:
     job = _fixture_jobs()["10001-1003356518-S"]
 

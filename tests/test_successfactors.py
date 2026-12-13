@@ -615,6 +615,29 @@ def test_feed_country_comes_from_the_feed_place(httpx_mock) -> None:
     }
 
 
+@pytest.mark.parametrize(("place", "country"), [
+    ("Zurich, Zurich, CH", "CH"),
+    ("Bratislava, SK", "SK"),
+    ("Clichy, FR, 92611", "FR"),
+    ("Mexico City, MX, CP 53390", "MX"),
+    ("Remote, OR, US 97458", "US"),
+    ("Canton, OH, United States, 44706", "US"),
+    ("Berlin, Berlin, DE", "DE"),
+    # A postcode never names the country.
+    ("Amsterdam, NH, NL, 1012 CH", "NL"),
+    # US states that share a code or a name with a country.
+    ("Indianapolis, IN", None),
+    ("Indianapolis, IN 46204", None),
+    ("Atlanta, GA", None),
+    ("Denver, CO", None),
+    ("Atlanta, Georgia", None),
+])
+def test_feed_place_country(place: str, country: str | None) -> None:
+    from ats_scrapers.scrapers.successfactors import _site_country
+
+    assert _site_country(place) == country
+
+
 def test_keeps_title_intact_when_parens_arent_a_location(httpx_mock) -> None:
     """``(Remote)`` is not a location format we recognize — leave the title
     alone rather than misinterpret it."""

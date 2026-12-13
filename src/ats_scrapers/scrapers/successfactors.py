@@ -120,6 +120,13 @@ _LEGACY_LOCATION_COUNTRIES = {
 # Google Merchant namespace
 _GOOGLE_NS = {"g": "http://base.google.com/ns/1.0"}
 _COUNTRY_CODE_ALIASES = {"UK": "GB"}
+# Many are also country codes: "GA" is Gabon, "IN" India.
+_US_STATE_CODES = frozenset({
+    "AK", "AL", "AR", "AZ", "CA", "CO", "CT", "DC", "DE", "FL", "GA", "HI", "IA", "ID", "IL",
+    "IN", "KS", "KY", "LA", "MA", "MD", "ME", "MI", "MN", "MO", "MS", "MT", "NC", "ND", "NE",
+    "NH", "NJ", "NM", "NV", "NY", "OH", "OK", "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT",
+    "VA", "VT", "WA", "WI", "WV", "WY",
+})
 # Sites whose ``g:employer`` (and job page ``hiringOrganization``) names the
 # vendor or group account that set the site up, on every job: their jobs take
 # the tenant's listed name, else the channel title.
@@ -983,22 +990,27 @@ def _site_country(place: str | None) -> str | None:
     Country, Postcode" with the parts it lacks left out: a code ("Bratislava,
     SK", "Mexico City, MX, CP 53390") or a name ("Canton, OH, United States")."""
     parts = [part.strip() for part in (place or "").split(",") if part.strip()]
-    while parts:
-        part = parts.pop()
-        if not any(char.isdigit() for char in part):
-            return _country_part(part)
-        # A postcode, alone or after the country ("US 97458").
-        words = " ".join(word for word in part.split() if not any(c.isdigit() for c in word))
-        if code := _country_part(words):
-            return code
-    return None
+    # Postcodes come last, alone ("92611", "1012 CH") or after the country ("US 97458").
+    while parts and any(char.isdigit() for char in parts[-1]):
+        chunk = parts.pop()
+        letters = " ".join(word for word in chunk.split() if not any(c.isdigit() for c in word))
+        if not chunk[0].isdigit() and _country_part(letters):
+            parts.append(letters)
+            break
+    if not parts:
+        return None
+    # "Atlanta, GA" names a state; "Berlin, Berlin, DE" a country.
+    if len(parts) < 3 and parts[-1] in _US_STATE_CODES:
+        return None
+    return _country_part(parts[-1])
 
 
 def _country_part(value: str) -> str | None:
     if re.fullmatch(r"[A-Z]{2}", value):
         entry = job_location(country_code=_COUNTRY_CODE_ALIASES.get(value, value))
         return entry.country_iso if entry else None
-    return country_from_name(value, alpha3=False)
+    # A state name gives none: "Atlanta, Georgia".
+    return label_country(value)
 
 
 def _legacy_department(item: ET.Element) -> str | None:

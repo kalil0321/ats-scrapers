@@ -1040,7 +1040,7 @@ class EuresScraper(BaseScraper):
 
         location_map = item.get("locationMap") or {}
         location = _flatten_location(location_map)
-        places = _places(location_map)
+        places = _places(location_map) or []
         posted_at = _epoch_ms_to_dt(item.get("creationDate"))
 
         # EURES ships a freeform-ish ``positionOfferingCode``
@@ -1091,8 +1091,8 @@ class EuresScraper(BaseScraper):
             ats_type=ATSType.EURES,
             ats_id=str(jv_id),
             location=location,
-            locations=places,
-            country_iso=places[0].country_iso if places else None,
+            locations=places or None,
+            country_iso=next((place.country_iso for place in places if place.country_iso), None),
             employment_type=employment_type,
             engagement_type=engagement_from_label(offering),
             commitment=commitment,

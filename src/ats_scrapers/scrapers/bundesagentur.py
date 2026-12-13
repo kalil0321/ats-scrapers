@@ -1198,7 +1198,7 @@ class BundesagenturScraper(BaseScraper):
         location_items = _locations(item)
         location = _format_locations(location_items)
         places = _places(location_items)
-        country_iso = places[0].country_iso if places else None
+        country_iso = next((place.country_iso for place in places or [] if place.country_iso), None)
         coordinate_location = location_items[0] if len(location_items) == 1 else {}
         company = str(
             item.get("firma") or item.get("arbeitgeber") or "Bundesagentur"
