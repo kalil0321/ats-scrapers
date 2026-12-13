@@ -40,7 +40,8 @@ def test_registry_has_pingan() -> None:
 
 
 def test_reads_the_list(httpx_mock) -> None:
-    httpx_mock.add_response(url=module.LIST_URL, method="POST", json=_page(_row()))
+    row = _row()
+    httpx_mock.add_response(url=module.LIST_URL, method="POST", json=_page(row))
 
     (job,) = PingAnScraper("pingan").fetch()
 
@@ -49,7 +50,7 @@ def test_reads_the_list(httpx_mock) -> None:
     assert (job.department, job.team) == ("平安金服", "金服客户服务中心业务管理部")
     assert (job.location, job.country_iso, job.language) == ("上海市, CN", "CN", "zh")
     assert job.description == "岗位职责:\n1. 制定IT战略规划;\n2. 协调跨部门资源\n\n岗位要求:\n1.具备IT系统相关知识;\n\n2.英语沟通能力"
-    assert job.source_updated_at == datetime.strptime(_row()["updatedDate"], "%Y-%m-%d %H:%M:%S").replace(
+    assert job.source_updated_at == datetime.strptime(row["updatedDate"], "%Y-%m-%d %H:%M:%S").replace(
         tzinfo=module._CHINA_TIME,
     )
     (body,) = _bodies(httpx_mock)
@@ -106,6 +107,13 @@ def test_an_error_answer_fails(httpx_mock) -> None:
     httpx_mock.add_response(url=module.LIST_URL, method="POST", json={"responseCode": "60002", "responseMsg": "该微官网不存在或已经关闭"})
 
     with pytest.raises(ScraperError, match="code 60002"):
+        PingAnScraper("pingan").fetch()
+
+
+def test_a_negative_total_fails(httpx_mock) -> None:
+    httpx_mock.add_response(url=module.LIST_URL, method="POST", json=_page(total=-1))
+
+    with pytest.raises(ScraperError, match="was not a list of openings"):
         PingAnScraper("pingan").fetch()
 
 

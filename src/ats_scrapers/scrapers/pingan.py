@@ -1,7 +1,7 @@
 """Ping An (中国平安) careers scraper.
 
-The group publishes the experienced-hire openings of all its companies on
-``https://talent.pingan.com/recruit/social.html``. The page reads them from
+The group publishes the openings of all its companies on its social hiring
+page, ``https://talent.pingan.com/recruit/social.html``. The page reads them from
 one public endpoint that needs no login::
 
     POST https://talent.pingan.com/zztj-recruit-talent-webserver/rctt/candidate/position/getPositionList
@@ -129,7 +129,7 @@ class PingAnScraper(BaseScraper):
         if (
             not isinstance(answer, dict) or answer.get("responseCode") != OK or not isinstance(data, dict)
             or not isinstance(data.get("list"), list) or isinstance(data.get("totalCount"), bool)
-            or not isinstance(data.get("totalCount"), int)
+            or not isinstance(data.get("totalCount"), int) or data["totalCount"] < 0
         ):
             code = answer.get("responseCode") if isinstance(answer, dict) else None
             raise ScraperError(f"Ping An page {page} was not a list of openings (code {code})")
