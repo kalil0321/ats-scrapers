@@ -93,7 +93,9 @@ RETRY_BASE_DELAY = 1.5
 RATE_LIMIT_WAITS = (60.0, 240.0)
 # Seconds before each new render of a listing page under the cap that a cloud
 # browser failed to load. Most failures are timeouts gone at the next render;
-# the long waits outlast the 5 minutes Avature refuses an address.
+# the long waits outlast the 5 minutes Avature refuses an address. A page that
+# fails for good fails its board after them, some 5 minutes on: giving up
+# sooner loses a split read of hundreds of pages to one passing failure.
 BROWSER_RETRY_WAITS = (RETRY_BASE_DELAY, 2 * RETRY_BASE_DELAY, *RATE_LIMIT_WAITS)
 # Seconds a route refused with 406 is passed over while others are free:
 # Avature refuses an address that sent too many requests for about 5 minutes.
