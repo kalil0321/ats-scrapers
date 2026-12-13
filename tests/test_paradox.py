@@ -45,7 +45,10 @@ def _urlset(*urls: str, lastmod: str | None = LASTMOD) -> str:
     )
 
 
-def _page(posting_id: str = "P1-2025610-7", *, apply: str | None = APPLY_A, button: bool = False, **fields: object) -> str:
+def _page(
+    posting_id: str = "P1-2025610-7", *, apply: str | None = APPLY_A, button: bool = False, chat: bool = False,
+    **fields: object,
+) -> str:
     posting = {
         "@context": "https://schema.org",
         "@type": "JobPosting",
@@ -67,15 +70,17 @@ def _page(posting_id: str = "P1-2025610-7", *, apply: str | None = APPLY_A, butt
         **fields,
     }
     if apply is None:
-        link = ""
+        link = '<a target="_blank" class="ApplyButton CustomTop apply-button">Apply Now</a>' if chat else ""
     elif button:
-        link = f'<button data-href="{apply.replace("&", "&amp;")}" target="_blank">Apply Now</button>'
+        link = f'<button data-href="{apply.replace("&", "&amp;")}" class="button ApplyButton">Apply Now</button>'
     else:
-        link = f'<a href="{apply.replace("&", "&amp;")}" class="button apply-button paradox-apply">Apply Now</a>'
+        link = f'<a href="{apply.replace("&", "&amp;")}" aria-label="Apply for this position">Apply Now</a>'
     return (
         "<!DOCTYPE html><html><head><title>Bartender</title>"
         f'<script type="application/ld+json">{json.dumps(posting)}</script></head>'
-        f"<body>{link}<script>window.oliviaChatBaseUrl = 'https://olivia.paradox.ai';</script></body></html>"
+        '<body><a href="https://olivia.paradox.ai/co/AMCTheatres/TalentCommunity">Join our talent community</a>'
+        '<a href="https://www.amctheatres.com/">AMC</a>'
+        f"{link}<script>window.oliviaChatBaseUrl = 'https://olivia.paradox.ai';</script></body></html>"
     )
 
 
@@ -157,12 +162,22 @@ def test_leaves_out_postings_that_apply_through_another_ats(httpx_mock) -> None:
     httpx_mock.add_response(url=PAGE_A, text=_page())
     workday = "https://wd3.myworkdaysite.com/recruiting/gflenv/Careers/job/Delta/Driver_R41853/apply"
     httpx_mock.add_response(url=PAGE_COPY, text=_page("56846E552EC1A7A1D94D5A695CB27A04", apply=workday))
-    # A link that applies for another posting (a "similar jobs" card) does not count.
-    httpx_mock.add_response(url=PAGE_B, text=_page("P1-7839250-1", apply=APPLY_A))
+    # Applying through the chat on the page: the button has no link.
+    httpx_mock.add_response(url=PAGE_B, text=_page("P1-7839250-1", apply=None, chat=True))
 
     jobs = ParadoxScraper(SITE).fetch()
 
-    assert [str(job.url) for job in jobs] == [PAGE_A]
+    assert [str(job.url) for job in jobs] == [PAGE_A, PAGE_B]
+    assert jobs[1].apply_url is None
+
+
+def test_only_a_link_for_the_posting_itself_is_its_apply_url(httpx_mock) -> None:
+    _site(httpx_mock, PAGE_B)
+    httpx_mock.add_response(url=PAGE_B, text=_page("P1-7839250-1", apply=APPLY_A))
+
+    (job,) = ParadoxScraper(SITE).fetch()
+
+    assert job.apply_url is None
 
 
 def test_a_posting_listed_by_two_searches_or_languages_is_read_once(httpx_mock) -> None:
@@ -321,7 +336,7 @@ def test_get_details_reports_a_gone_posting_closed(httpx_mock, status: int) -> N
 def test_get_details_reports_a_posting_now_applying_elsewhere_closed(httpx_mock) -> None:
     httpx_mock.add_response(url=PAGE_A, text=_page(apply="https://boards.greenhouse.io/amc/jobs/1"))
 
-    with pytest.raises(PostingClosedError, match="applies through another ATS"):
+    with pytest.raises(PostingClosedError, match=r"applies through boards\.greenhouse\.io"):
         ParadoxScraper(SITE).get_details(_listed())
 
 

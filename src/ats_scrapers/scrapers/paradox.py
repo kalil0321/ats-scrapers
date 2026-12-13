@@ -12,9 +12,9 @@ the description (left out with ``include_descriptions=False``).
 
 A site also shows postings that Paradox copies from the employer's other ATS
 (Workday, Greenhouse): their apply button leads to that ATS, which is read on
-its own, so they are left out. A posting is Paradox's own when its page applies
-through Paradox for that posting: ``https://{x}.paradox.ai/co/{account}/Job``
-with a ``job_id`` that is the posting's id, or the id and a ``_`` suffix.
+its own, so they are left out. The others apply through Paradox, by a link
+(``https://{x}.paradox.ai/co/{account}/Job?job_id={id}...``, kept as
+``apply_url``) or through its chat on the page, whose button has no link.
 
 ``known`` holds postings read before, by posting URL, as this scraper read
 them, the copies too (``raw["paradox_copy"]``). A posting whose sitemap
@@ -76,10 +76,9 @@ _LASTMOD = re.compile(r"<lastmod>\s*([^<\s]+)\s*</lastmod>")
 # or brand pages (sitemap-group-...).
 _JOB_SITEMAP = re.compile(r"^/sitemap-[0-9a-f]{8}-[a-z]{2}(?:-[a-z]{2})?\.xml$", re.IGNORECASE)
 _POSTING_PATH = re.compile(r"^(?:/[a-z]{2}(?:-[a-z]{2})?)?/[^/]+/job/([^/]+?)/?$", re.IGNORECASE)
-_APPLY_LINK = re.compile(
-    r"""\bhref\s*=\s*["'](https://(?:[a-z0-9-]+\.)+paradox\.ai/co/[^"'/?#]+/job\?[^"']*)["']""",
-    re.IGNORECASE,
-)
+_TAG = re.compile(r"<(?:a|button)\b([^>]*)>", re.IGNORECASE)
+_ATTRIBUTE = re.compile(r"""([a-z][a-z-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.IGNORECASE)
+_APPLY = re.compile(r"apply", re.IGNORECASE)
 # Answers after which a paced request is sent again.
 _AGAIN = frozenset({408, 429}) | frozenset(range(500, 600))
 _INVISIBLE = re.compile(r"[­​-‍⁠﻿]")
@@ -358,14 +357,38 @@ def _retry_after(headers: Mapping[str, str]) -> float | None:
     return float(wait) if isinstance(wait, str) and wait.isdigit() else None
 
 
-def apply_link(page: str, posting_id: str) -> str | None:
-    """The page's link to apply through Paradox for this posting, if any."""
-    for match in _APPLY_LINK.finditer(page):
-        link = html.unescape(match.group(1))
-        job_id = parse_qs(urlsplit(link).query).get("job_id", [""])[0]
-        if job_id == posting_id or job_id.startswith(f"{posting_id}_"):
-            return link
-    return None
+def apply_targets(page: str) -> list[str]:
+    """Where the page's apply buttons lead: the links of its ``a`` and
+    ``button`` tags whose class or label names applying."""
+    targets = []
+    for tag in _TAG.finditer(page):
+        attributes = {
+            name.lower(): html.unescape(double if double is not None else single)
+            for name, double, single in _ATTRIBUTE.findall(tag.group(1))
+        }
+        if not _APPLY.search(f"{attributes.get('class', '')} {attributes.get('aria-label', '')}"):
+            continue
+        target = attributes.get("href") or attributes.get("data-href")
+        if target and target.lower().startswith("https://"):
+            targets.append(target.strip())
+    return targets
+
+
+def _through_paradox(url: str) -> bool:
+    host = (urlsplit(url).hostname or "").lower()
+    return host == "paradox.ai" or host.endswith(".paradox.ai")
+
+
+def _applies_for(url: str, posting_id: str) -> bool:
+    """Whether ``url`` applies through Paradox for this posting: its ``job_id``
+    is the posting's id, or the id and a ``_`` suffix."""
+    parts = urlsplit(url)
+    job_id = parse_qs(parts.query).get("job_id", [""])[0]
+    return (
+        _through_paradox(url)
+        and "/co/" in parts.path
+        and (job_id == posting_id or job_id.startswith(f"{posting_id}_"))
+    )
 
 
 def _apply_posting(job: Job, posting: dict[str, Any], page: str, posting_id: str, company: str | None) -> None:
@@ -375,10 +398,13 @@ def _apply_posting(job: Job, posting: dict[str, Any], page: str, posting_id: str
     if not isinstance(title, str) or not _clean(title):
         raise ValueError("a posting without a title")
     job.title = _clean(title)
-    link = apply_link(page, posting_id)
-    if link is None:
-        raise _CopyError("applies through another ATS")
-    job.apply_url = HttpUrl(link)
+    site = (urlsplit(str(job.url)).hostname or "").lower()
+    targets = apply_targets(page)
+    elsewhere = [t for t in targets if not _through_paradox(t) and (urlsplit(t).hostname or "").lower() != site]
+    if elsewhere:
+        raise _CopyError(f"applies through {urlsplit(elsewhere[0]).hostname}")
+    link = next((t for t in targets if _applies_for(t, posting_id)), None)
+    job.apply_url = HttpUrl(link) if link else None
     # The page gives the whole posting: on a refresh, a field it no longer
     # gives is cleared.
     job.description = body_text(posting.get("description"))[:MAX_DESCRIPTION_LEN] or None

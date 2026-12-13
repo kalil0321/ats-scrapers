@@ -827,12 +827,12 @@ Validation:
 1. Read ``https://{host}/sitemap.xml`` and require at least one job sitemap
    (``sitemap-{8 hex}-{language}.xml``) listing ``/{title}/job/{id}`` pages on
    that host.
-2. Read a sample of posting pages. A posting is Paradox's own when its page
-   applies through Paradox for that posting
-   (``https://{x}.paradox.ai/co/{account}/Job?job_id={id}...``). Many sites
-   mostly show copies of the employer's Workday or Greenhouse postings, whose
-   apply button leads there: such a site is not a row; add that board
-   instead. Require that most postings read are Paradox's own.
+2. Read a sample of posting pages. A posting whose apply button leads to
+   another ATS (Workday, Greenhouse) is a copy of that ATS's posting; the
+   others apply through Paradox (a link to ``{x}.paradox.ai/co/{account}`` or
+   its chat on the page). A site that mostly shows copies is not a row: add
+   the board they come from instead. Require that most postings read are
+   Paradox's own.
 3. A franchise brand's site lists the postings of many franchisees under their
    own names: it is not a row.
 4. Name the row after the employer, as the postings' ``hiringOrganization``
