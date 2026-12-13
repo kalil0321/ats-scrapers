@@ -66,3 +66,26 @@ def test_places_repeated_in_another_culture_are_kept_once(httpx_mock) -> None:
     assert job.language == "en"
     assert job.raw is not None
     assert job.raw["AvailableCultures"] == ["en-US", "fr-CA"]
+
+
+def test_the_text_is_every_rows_own_location(httpx_mock) -> None:
+    rows = json.loads(FIXTURE.read_text())
+    first, second = (row for row in rows if row["ReferenceNumber"] == 2632)
+    second.update(AddressLine1=None, City="Remote", State=None, Country=None, PostalCode=None)
+    httpx_mock.add_response(url=API_URL, json=[first, second])
+
+    [job] = DayforceScraper("GGI/CANDIDATEPORTAL").fetch()
+
+    assert job.location == "1101 Isaac Shelby Drive, Shelbyville, KY, USA; Remote"
+    assert [place.label for place in job.locations or []] == [
+        "1101 Isaac Shelby Drive, Shelbyville, KY, USA"
+    ]
+
+
+def test_a_single_row_keeps_its_text(httpx_mock) -> None:
+    first = next(row for row in json.loads(FIXTURE.read_text()) if row["ReferenceNumber"] == 2632)
+    httpx_mock.add_response(url=API_URL, json=[first])
+
+    [job] = DayforceScraper("GGI/CANDIDATEPORTAL").fetch()
+
+    assert job.location == "1101 Isaac Shelby Drive, Shelbyville, KY, USA"

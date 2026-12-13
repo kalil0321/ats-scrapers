@@ -378,16 +378,20 @@ def _select_job_variant(
     if len(locations) > 1:
         raw["AllLocations"] = locations
     selected_job.raw = raw or None
+    texts: dict[str, str] = {}
+    for location in locations:
+        texts.setdefault(location.casefold(), location)
+    if len(texts) > 1:
+        selected_job.location = "; ".join(texts.values())
     # The feed names no primary place: the job's country is its first row's.
     places: list[JobLocation] = []
     for job, _ in variants:
         for place in job.locations or ():
-            if all(place.label != known.label for known in places):
+            if all(place.label.casefold() != known.label.casefold() for known in places):
                 places.append(place)
     if places:
         country = places[0].country_iso
         selected_job.locations = places
-        selected_job.location = "; ".join(place.label for place in places)
         selected_job.country_iso = country
         selected_job.region = _CONTINENTS.get(country) if country else None
     return selected_job

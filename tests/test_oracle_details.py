@@ -159,7 +159,9 @@ def test_refused_detail_is_a_fetch_error_without_retry(httpx_mock, status) -> No
 
 def test_error_body_is_kept(httpx_mock) -> None:
     body = _fixture("bad_request.txt")
+    # Refused with the places, then without them.
     httpx_mock.add_response(url=DETAIL.format(id=LIVE_ID), status_code=400, text=body)
+    httpx_mock.add_response(url=DESCRIPTION.format(id=LIVE_ID), status_code=400, text=body)
 
     with pytest.raises(DetailFetchError) as caught:
         OracleScraper(SLUG).get_details(_job())
@@ -167,6 +169,39 @@ def test_error_body_is_kept(httpx_mock) -> None:
     assert caught.value.status_code == 400
     assert caught.value.body == body
     assert caught.value.error_code is None
+    assert caught.value.url == DESCRIPTION.format(id=LIVE_ID)
+
+
+# Oracle's answer to an expand naming a child the tenant does not have.
+EXPAND_REFUSED = "URL request parameter expand with value secondaryLocations is not valid."
+
+
+def test_a_tenant_refusing_the_places_is_read_without_them(httpx_mock) -> None:
+    httpx_mock.add_response(url=DETAIL.format(id=LIVE_ID), status_code=400, text=EXPAND_REFUSED)
+    httpx_mock.add_response(url=DESCRIPTION.format(id=LIVE_ID), json=_live(), is_reusable=True)
+    scraper = OracleScraper(SLUG)
+
+    first = scraper.get_details(_job())
+    second = scraper.get_details(_job())
+
+    assert first.location == second.location == "Shanghai, China"
+    assert first.country_iso == "CN"
+    # The second read asks without the places at once.
+    expands = [request.url.params.get("expand") for request in httpx_mock.get_requests()]
+    assert expands == ["secondaryLocations", None, None]
+
+
+def test_a_refusal_without_the_places_too_is_not_remembered(httpx_mock) -> None:
+    body = _fixture("bad_request.txt")
+    httpx_mock.add_response(url=DETAIL.format(id=LIVE_ID), status_code=400, text=body)
+    httpx_mock.add_response(url=DESCRIPTION.format(id=LIVE_ID), status_code=400, text=body)
+    httpx_mock.add_response(url=DETAIL.format(id=LIVE_ID), json=_live())
+    scraper = OracleScraper(SLUG)
+
+    with pytest.raises(DetailFetchError):
+        scraper.get_details(_job())
+
+    assert scraper.get_details(_job()).country_iso == "CN"
 
 
 def test_unreadable_answer_is_a_fetch_error(httpx_mock) -> None:

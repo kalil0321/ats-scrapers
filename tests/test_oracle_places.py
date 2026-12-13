@@ -5,11 +5,14 @@ workplace code."""
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
+import httpx
 import pytest
 
 from ats_scrapers.models import Job, JobLocation
+from ats_scrapers.scrapers import oracle
 from ats_scrapers.scrapers.oracle import OracleScraper
 
 FIXTURE = Path(__file__).parent / "fixtures" / "oracle_listing" / "multi_place.json"
@@ -131,3 +134,69 @@ def test_a_stated_country_without_any_place_is_the_jobs() -> None:
 
     assert job.locations is None
     assert job.country_iso == "RO"
+
+
+def test_a_single_remote_place_keeps_its_text() -> None:
+    job = _parse(
+        PrimaryLocation="Remote", PrimaryLocationCountry="US", WorkplaceTypeCode="ORA_REMOTE"
+    )
+
+    assert job.location == "Remote"
+    assert job.country_iso == "US"
+
+
+def test_the_text_is_the_primary_then_the_other_names() -> None:
+    job = _parse(
+        PrimaryLocation="Remote",
+        PrimaryLocationCountry="US",
+        secondaryLocations=[
+            {"Name": "Kansas City, MO, United States", "CountryCode": "US"},
+            {"Name": "MO, United States", "CountryCode": "US"},
+            {"Name": "REMOTE", "CountryCode": "US"},
+        ],
+    )
+
+    assert job.location == "Remote; Kansas City, MO, United States; MO, United States"
+
+
+def test_a_tenant_refusing_the_places_keeps_its_jobs(httpx_mock, monkeypatch) -> None:
+    monkeypatch.setattr(oracle, "PAGE_LIMIT", 2)
+    rows = json.loads(FIXTURE.read_text())["items"][0]["requisitionList"]
+    for row in rows:
+        row.pop("secondaryLocations", None)
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        if request.url.params["expand"] != "requisitionList":
+            return httpx.Response(
+                400,
+                text=(
+                    "URL request parameter expand with value "
+                    "requisitionList.secondaryLocations is not valid."
+                ),
+            )
+        offset = int(re.search(r"offset=(\d+)", request.url.params["finder"]).group(1))
+        page = rows[offset:offset + 2]
+        return httpx.Response(
+            200, json={"items": [{"TotalJobsCount": len(rows), "requisitionList": page}]}
+        )
+
+    httpx_mock.add_callback(reply, is_reusable=True)
+    scraper = OracleScraper(
+        f"{BASE}/hcmUI/CandidateExperience/en/sites/CX", include_descriptions=False
+    )
+
+    jobs = {(job.ats_id or "").rsplit(":", 1)[-1]: job for job in scraper.fetch()}
+
+    assert len(jobs) == 5
+    assert jobs["19624"].location == "Omaha, NE, United States"
+    assert jobs["19624"].locations == [
+        JobLocation(label="Omaha, NE, United States", country_iso="US", is_primary=True)
+    ]
+    # Refused once: the next pages ask without the places at once.
+    expands = [request.url.params["expand"] for request in httpx_mock.get_requests()]
+    assert expands == [
+        "requisitionList.secondaryLocations",
+        "requisitionList",
+        "requisitionList",
+        "requisitionList",
+    ]
