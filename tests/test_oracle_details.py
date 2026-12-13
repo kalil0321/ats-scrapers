@@ -12,7 +12,7 @@ import httpx
 import pytest
 
 from ats_scrapers.exceptions import DetailFetchError, PostingClosedError
-from ats_scrapers.models import ATSType, Job
+from ats_scrapers.models import ATSType, Job, JobLocation
 from ats_scrapers.scrapers.oracle import OracleScraper
 
 FIXTURES = Path(__file__).parent / "fixtures" / "oracle_details"
@@ -189,6 +189,37 @@ def test_a_tenant_refusing_the_places_is_read_without_them(httpx_mock) -> None:
     # The second read asks without the places at once.
     expands = [request.url.params.get("expand") for request in httpx_mock.get_requests()]
     assert expands == ["secondaryLocations", None, None]
+
+
+def test_another_refusal_is_retried_without_the_places_once(httpx_mock) -> None:
+    body = _fixture("bad_request.txt")
+    httpx_mock.add_response(url=DETAIL.format(id=LIVE_ID), status_code=400, text=body)
+    httpx_mock.add_response(url=DESCRIPTION.format(id=LIVE_ID), json=_live())
+    httpx_mock.add_response(url=DETAIL.format(id=LIVE_ID), json=_live())
+    scraper = OracleScraper(SLUG)
+
+    assert scraper.get_details(_job()).country_iso == "CN"
+    assert scraper.get_details(_job()).country_iso == "CN"
+
+    expands = [request.url.params.get("expand") for request in httpx_mock.get_requests()]
+    assert expands == ["secondaryLocations", None, "secondaryLocations"]
+
+
+def test_a_read_without_the_places_keeps_the_jobs_places(httpx_mock) -> None:
+    httpx_mock.add_response(url=DETAIL.format(id=LIVE_ID), status_code=400, text=EXPAND_REFUSED)
+    httpx_mock.add_response(url=DESCRIPTION.format(id=LIVE_ID), json=_live())
+    places = [
+        JobLocation(label="Shanghai, China", country_iso="CN", is_primary=True),
+        JobLocation(label="Singapore", country_iso="SG", is_primary=False),
+    ]
+    job = _job(location="Shanghai, China; Singapore", locations=places, country_iso="CN")
+
+    result = OracleScraper(SLUG).get_details(job)
+
+    assert result.location == "Shanghai, China; Singapore"
+    assert result.locations == places
+    assert result.country_iso == "CN"
+    assert result.team == "Software Engineering"
 
 
 def test_a_refusal_without_the_places_too_is_not_remembered(httpx_mock) -> None:

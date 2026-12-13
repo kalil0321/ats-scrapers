@@ -126,7 +126,31 @@ def test_without_a_primary_name_the_others_are_the_places() -> None:
 
     assert job.locations == [JobLocation(label="Pune, Maharashtra, India", country_iso="IN")]
     assert job.location == "Pune, Maharashtra, India"
-    assert job.country_iso == "IN"
+    # The primary's country, which the requisition states without its name.
+    assert job.country_iso == "RO"
+
+
+def test_without_a_primary_the_job_has_no_country() -> None:
+    job = _parse(
+        secondaryLocations=[{"Name": "Pune, Maharashtra, India", "CountryCode": "IN"}],
+    )
+
+    assert job.locations == [JobLocation(label="Pune, Maharashtra, India", country_iso="IN")]
+    assert job.country_iso is None
+
+
+def test_one_name_in_two_countries_is_two_places() -> None:
+    job = _parse(
+        PrimaryLocation="London",
+        PrimaryLocationCountry="GB",
+        secondaryLocations=[{"Name": "London", "CountryCode": "CA"}],
+    )
+
+    assert job.locations == [
+        JobLocation(label="London", country_iso="GB", is_primary=True),
+        JobLocation(label="London", country_iso="CA", is_primary=False),
+    ]
+    assert job.country_iso == "GB"
 
 
 def test_a_stated_country_without_any_place_is_the_jobs() -> None:
@@ -200,3 +224,37 @@ def test_a_tenant_refusing_the_places_keeps_its_jobs(httpx_mock, monkeypatch) ->
         "requisitionList",
         "requisitionList",
     ]
+
+
+def test_another_refusal_retries_that_page_without_the_places(httpx_mock, monkeypatch) -> None:
+    monkeypatch.setattr(oracle, "PAGE_LIMIT", 2)
+    rows = json.loads(FIXTURE.read_text())["items"][0]["requisitionList"]
+    refused: list[bool] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        if request.url.params["expand"] != "requisitionList" and not refused:
+            refused.append(True)
+            return httpx.Response(400, text="<html>Bad Request</html>")
+        offset = int(re.search(r"offset=(\d+)", request.url.params["finder"]).group(1))
+        page = rows[offset:offset + 2]
+        return httpx.Response(
+            200, json={"items": [{"TotalJobsCount": len(rows), "requisitionList": page}]}
+        )
+
+    httpx_mock.add_callback(reply, is_reusable=True)
+    scraper = OracleScraper(
+        f"{BASE}/hcmUI/CandidateExperience/en/sites/CX", include_descriptions=False
+    )
+
+    jobs = {(job.ats_id or "").rsplit(":", 1)[-1]: job for job in scraper.fetch()}
+
+    assert len(jobs) == 5
+    expands = [request.url.params["expand"] for request in httpx_mock.get_requests()]
+    assert expands == [
+        "requisitionList.secondaryLocations",
+        "requisitionList",
+        "requisitionList.secondaryLocations",
+        "requisitionList.secondaryLocations",
+    ]
+    # A page read with the places still gives them.
+    assert len(jobs["20535"].locations or []) == 3

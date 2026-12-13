@@ -381,7 +381,7 @@ def _select_job_variant(
     texts: dict[str, str] = {}
     for location in locations:
         texts.setdefault(location.casefold(), location)
-    if len(texts) > 1:
+    if len(texts) > 1 or (texts and not selected_job.location):
         selected_job.location = "; ".join(texts.values())
     # The feed names no primary place: the job's country is its first row's.
     places: list[JobLocation] = []

@@ -74,11 +74,13 @@ DETAIL_ATTEMPTS = 3
 DETAIL_MAX_DELAY = 30.0
 _RETRYABLE_STATUSES = frozenset({408, 429}) | frozenset(range(500, 600))
 # Each requisition's places past the primary are a child the request expands.
-# A client error other than a block or a rate limit may be a tenant refusing
-# that child: the request is sent again without it.
+# A client error other than a block or a rate limit is answered by sending the
+# request again without it; only Oracle's refusal of the expand itself keeps
+# the tenant's later requests without it.
 LISTING_EXPAND = "requisitionList.secondaryLocations"
 LISTING_PLAIN = "requisitionList"
 _REFUSED_STATUSES = frozenset(range(400, 500)) - {403, 406, 408, 429}
+_EXPAND_REFUSED_RE = re.compile(r"parameter expand with value .* is not valid", re.IGNORECASE)
 
 _TAG_RE = re.compile(r"<[^>]+>")
 
@@ -193,15 +195,15 @@ class OracleScraper(BaseScraper):
         url = _detail_request_url(base, source_id, places=places)
         response = self._request_detail(url)
         if places and response.status_code in _REFUSED_STATUSES:
-            plain_url = _detail_request_url(base, source_id)
-            plain = self._request_detail(plain_url)
-            if plain.status_code == 200:
+            if _EXPAND_REFUSED_RE.search(response.text):
                 logger.warning(
                     "Oracle (%s) refused the detail's places (%d): read without them",
                     base, response.status_code,
                 )
                 self._plain_detail_hosts.add(base)
-            url, response = plain_url, plain
+            places = False
+            url = _detail_request_url(base, source_id)
+            response = self._request_detail(url)
         detail = _detail_answer(url, response)
         if detail is None:
             # A requisition no longer posted answers 200 with an empty
@@ -227,8 +229,12 @@ class OracleScraper(BaseScraper):
         filled = job.model_copy(deep=True)
         for name in type(job).model_fields:
             value = getattr(read, name)
-            if name not in _CALLER_FIELDS and value is not None and value != "":
-                setattr(filled, name, value)
+            if name in _CALLER_FIELDS or value is None or value == "":
+                continue
+            if not places and name in _PLACE_FIELDS and getattr(job, name) not in (None, ""):
+                # A read without the places names the primary only.
+                continue
+            setattr(filled, name, value)
         filled.raw = {**(job.raw or {}), **(read.raw or {})}
         if deadline := _parse_iso(detail.get("ExternalPostedEndDate")):
             filled.application_deadline = deadline
@@ -564,7 +570,7 @@ class OracleScraper(BaseScraper):
             plain: dict[str, Any] = await fetch.get_json(
                 api, params={**params, "expand": LISTING_PLAIN}, gone=_subscription_suspended
             )
-            if self._listing_expand != LISTING_PLAIN:
+            if _EXPAND_REFUSED_RE.search(response.text) and self._listing_expand != LISTING_PLAIN:
                 logger.warning(
                     "Oracle (%s, site %s) refused the listing's places (%d): read without them",
                     api, site, response.status_code,
@@ -597,11 +603,10 @@ class OracleScraper(BaseScraper):
         )
         is_remote = _REMOTE_BY_WORKPLACE.get(workplace) if workplace else None
         places = _places(item)
-        # job_location takes a valid code only; without a name it labels the place with it.
+        # The primary's country only: another location's never stands in.
+        # job_location keeps a valid code only.
         stated = job_location(country_code=item.get("PrimaryLocationCountry"))
-        country = (places[0].country_iso if places else None) or (
-            stated.country_iso if stated else None
-        )
+        country = stated.country_iso if stated else None
 
         # Department — Oracle tenants populate one of these three; pick
         # the most specific available.
@@ -723,6 +728,8 @@ def _detail_answer(url: str, response: httpx.Response) -> dict[str, Any] | None:
 _CALLER_FIELDS = frozenset(
     {"global_id", "uuid", "url", "company", "ats_type", "ats_id", "fetched_at", "raw"}
 )
+# Fields the caller's job keeps when known, after a detail read without the places.
+_PLACE_FIELDS = frozenset({"location", "locations", "country_iso"})
 
 
 def _as_listing(detail: dict[str, Any]) -> dict[str, Any]:
@@ -837,7 +844,10 @@ def _places(item: dict[str, Any]) -> list[JobLocation] | None:
         place = _place(
             entry.get("Name"), entry.get("CountryCode"), primary=False if primary else None
         )
-        if place and all(place.label.casefold() != known.label.casefold() for known in places):
+        if place is None:
+            continue
+        key = (place.label.casefold(), place.country_iso)
+        if all((known.label.casefold(), known.country_iso) != key for known in places):
             places.append(place)
     return places or None
 

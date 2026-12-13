@@ -89,3 +89,25 @@ def test_a_single_row_keeps_its_text(httpx_mock) -> None:
     [job] = DayforceScraper("GGI/CANDIDATEPORTAL").fetch()
 
     assert job.location == "1101 Isaac Shelby Drive, Shelbyville, KY, USA"
+
+
+def test_the_text_comes_from_an_addressed_row_when_the_chosen_row_has_none(httpx_mock) -> None:
+    addressed = next(
+        row for row in json.loads(FIXTURE.read_text()) if row["ReferenceNumber"] == 2632
+    )
+    # The row without an address has the description, so it is the one chosen.
+    unaddressed = {
+        key: value
+        for key, value in addressed.items()
+        if key not in {"AddressLine1", "City", "State", "Country", "PostalCode"}
+    }
+    httpx_mock.add_response(url=API_URL, json=[{**addressed, "Description": ""}, unaddressed])
+
+    [job] = DayforceScraper("GGI/CANDIDATEPORTAL").fetch()
+
+    assert job.description == unaddressed["Description"]
+    assert job.location == "1101 Isaac Shelby Drive, Shelbyville, KY, USA"
+    assert job.country_iso == "US"
+    assert [place.label for place in job.locations or []] == [
+        "1101 Isaac Shelby Drive, Shelbyville, KY, USA"
+    ]
