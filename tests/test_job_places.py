@@ -120,5 +120,9 @@ def test_places_text_reads_primary_rollup_and_country_labels() -> None:
     assert places_text("Remote", [place("US", country_iso="US", is_primary=True),
                                   place("United States", country_iso="US", is_primary=False),
                                   place("Canada", country_iso="CA", is_primary=False)]) == "Remote; United States; Canada"
+    # Once a source marks a place primary, an unmarked first place is not.
+    assert places_text("Remote", [place("Germany", country_iso="DE"),
+                                  place("Paris, France", country_iso="FR", is_primary=True)]) == "Remote; Germany; Paris, France"
+    assert places_text("Remote", [place("Germany", country_iso="DE"), place("Paris")]) == "Remote; Paris"
     # A rollup is never a place.
     assert places_text("Berlin", [place("Berlin"), place("3 Locations"), place("Munich")]) == "Berlin; Munich"

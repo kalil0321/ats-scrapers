@@ -272,7 +272,10 @@ def places_text(text: object, places: Iterable[JobLocation] | None, sep: str = "
     The text stays as it is for the primary place alone, and a primary whose
     label is only a country stays out of a text naming a work mode:
     ``job_location`` makes such a label from "Remote" and a country code."""
-    entries = [place for place in places or () if not _ROLLUP.fullmatch(place.label)]
+    places = list(places or ())
+    # As ``primary_country``: once a source marks any place, only a place marked primary is.
+    marked = any(place.is_primary is not None for place in places)
+    entries = [place for place in places if not _ROLLUP.fullmatch(place.label)]
     own = _text(text)
     if own and entries and _ROLLUP.fullmatch(own):
         own = None
@@ -284,7 +287,7 @@ def places_text(text: object, places: Iterable[JobLocation] | None, sep: str = "
     written = (own or "").casefold()
     for place in entries:
         label = place.label.casefold()
-        primary = place.is_primary or (place is entries[0] and place.is_primary is None)
+        primary = place.is_primary or (not marked and place is entries[0])
         if _names(written, label) or (primary and _only_country(place) and _MODE_WORD.search(written)):
             continue
         out.append(place.label)

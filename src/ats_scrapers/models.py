@@ -492,11 +492,12 @@ class Job(BaseModel):
         default=None,
         description=(
             "ISO 3166-1 alpha-2 country code (``US``, ``FR``, ``DE``, "
-            "``BR``, …) of the job's primary place: the ``locations`` "
-            "entry marked primary, else the first, else the country the "
-            "source states for the job. ``UK`` becomes ``GB`` and ``EL`` "
-            "becomes ``GR``; any other value that is not two letters is "
-            "dropped."
+            "``BR``, …). The country the source states for the job; "
+            "else the ``locations`` entry marked primary, none when the "
+            "source marks places but none as primary; else, when no place "
+            "is marked, the first country the places name. ``UK`` becomes "
+            "``GB`` and ``EL`` becomes ``GR``; any other value that is not "
+            "two letters is dropped."
         ),
     )
     region: str | None = Field(
@@ -774,8 +775,8 @@ class Job(BaseModel):
 
     @model_validator(mode="after")
     def _place_from_locations(self) -> Self:
-        """The job's country is its primary place's (the first place's when none
-        is named primary), and ``location`` names every place."""
+        """A job without a stated country takes ``primary_country`` of its places,
+        and a blank ``location`` names every place."""
         if not self.locations:
             return self
         if self.country_iso is None:
