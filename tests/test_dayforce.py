@@ -181,7 +181,8 @@ def test_ip_restricted_feed_is_read_from_the_career_site(httpx_mock) -> None:
     assert job.title == "Technologist 3612"
     assert job.company == "Mayfair"
     assert str(job.url) == f"{SITE}/en-US/mayfair/CANDIDATEPORTAL/jobs/3612"
-    assert job.location == "Calgary, AB, CA"
+    assert job.location == "Calgary, AB, CA; Edmonton, AB, CA"
+    assert [place.label for place in job.locations or []] == ["Calgary, AB, CA", "Edmonton, AB, CA"]
     assert job.country_iso == "CA"
     assert job.is_remote is False
     assert job.description == "Read scans & reports."
@@ -363,6 +364,13 @@ def test_multi_location_duplicate_preserves_all_locations(httpx_mock) -> None:
     assert jobs[0].raw["AllLocations"] == [
         "132, 6707 Elbow Drive SW, Calgary, AB, CAN",
         "100 Main Street, Edmonton, AB, CAN",
+    ]
+    assert jobs[0].location == (
+        "132, 6707 Elbow Drive SW, Calgary, AB, CAN; 100 Main Street, Edmonton, AB, CAN"
+    )
+    assert [(place.city, place.region, place.country_iso) for place in jobs[0].locations or []] == [
+        ("Calgary", "AB", "CA"),
+        ("Edmonton", "AB", "CA"),
     ]
 
 

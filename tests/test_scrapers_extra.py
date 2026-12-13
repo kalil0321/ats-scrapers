@@ -1146,7 +1146,7 @@ def test_oracle_with_default_site(httpx_mock) -> None:
         url=(
             f"{api}?onlyData=true"
             f"&finder=findReqs%3BsiteNumber%3DCX_1%2Climit%3D200%2Coffset%3D0"
-            f"&expand=requisitionList"
+            f"&expand=requisitionList.secondaryLocations"
         ),
         json={
             "items": [{
@@ -1218,7 +1218,7 @@ def test_oracle_enriches_single_page_job_with_raw_source_id(httpx_mock) -> None:
         url=(
             f"{listing_api}?onlyData=true"
             f"&finder=findReqs%3BsiteNumber%3DCX_1%2Climit%3D200%2Coffset%3D0"
-            f"&expand=requisitionList"
+            f"&expand=requisitionList.secondaryLocations"
         ),
         json={
             "items": [{
@@ -1259,7 +1259,7 @@ def test_oracle_detail_replaces_listing_short_description(httpx_mock) -> None:
         url=(
             f"{listing_api}?onlyData=true"
             f"&finder=findReqs%3BsiteNumber%3DCX_1%2Climit%3D200%2Coffset%3D0"
-            f"&expand=requisitionList"
+            f"&expand=requisitionList.secondaryLocations"
         ),
         json={
             "items": [{
@@ -1334,7 +1334,7 @@ def test_oracle_listing_summary_survives_an_unusable_detail(
         url=(
             f"{listing_api}?onlyData=true"
             f"&finder=findReqs%3BsiteNumber%3DCX_1%2Climit%3D200%2Coffset%3D0"
-            f"&expand=requisitionList"
+            f"&expand=requisitionList.secondaryLocations"
         ),
         json={
             "items": [{
@@ -1362,7 +1362,7 @@ def _oracle_single_job(httpx_mock, listing_item: dict, detail_item: dict) -> Non
         url=(
             f"{base}/recruitingCEJobRequisitions?onlyData=true"
             f"&finder=findReqs%3BsiteNumber%3DCX_1%2Climit%3D200%2Coffset%3D0"
-            f"&expand=requisitionList"
+            f"&expand=requisitionList.secondaryLocations"
         ),
         json={"items": [{"TotalJobsCount": 1, "requisitionList": [listing_item]}]},
     )
@@ -1693,7 +1693,7 @@ def test_oracle_keeps_short_description_without_enrichment(httpx_mock) -> None:
         url=(
             f"{api}?onlyData=true"
             f"&finder=findReqs%3BsiteNumber%3DCX_1%2Climit%3D200%2Coffset%3D0"
-            f"&expand=requisitionList"
+            f"&expand=requisitionList.secondaryLocations"
         ),
         json={
             "items": [{
@@ -1719,7 +1719,7 @@ def test_oracle_job_url_is_the_job_page(httpx_mock) -> None:
         url=(
             f"{api}?onlyData=true"
             f"&finder=findReqs%3BsiteNumber%3DCX_45002%2Climit%3D200%2Coffset%3D0"
-            f"&expand=requisitionList"
+            f"&expand=requisitionList.secondaryLocations"
         ),
         json={
             "items": [{
@@ -1753,7 +1753,7 @@ def test_oracle_extracts_site_number_from_query(httpx_mock) -> None:
         url=(
             f"{api}?onlyData=true"
             f"&finder=findReqs%3BsiteNumber%3DCX_45002%2Climit%3D200%2Coffset%3D0"
-            f"&expand=requisitionList"
+            f"&expand=requisitionList.secondaryLocations"
         ),
         json={"items": [{"TotalJobsCount": 0, "requisitionList": []}]},
     )
@@ -1767,7 +1767,7 @@ def test_oracle_accepts_candidate_experience_site_url(httpx_mock) -> None:
         url=(
             f"{api}?onlyData=true"
             f"&finder=findReqs%3BsiteNumber%3DCX_45002%2Climit%3D200%2Coffset%3D0"
-            f"&expand=requisitionList"
+            f"&expand=requisitionList.secondaryLocations"
         ),
         json={"items": [{"TotalJobsCount": 0, "requisitionList": []}]},
     )

@@ -44,9 +44,10 @@ import httpx
 
 from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
 from ats_scrapers.fetch import borrowed_transport, proxy_url_from_env
-from ats_scrapers.models import ATSType, Job
+from ats_scrapers.models import ATSType, Job, JobLocation, WorkplaceType
 from ats_scrapers.scrapers._details import response_error, transport_error
 from ats_scrapers.scrapers._engagement import engagement_from_label
+from ats_scrapers.scrapers._job_places import job_location
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -72,20 +73,30 @@ DETAIL_ATTEMPTS = 3
 # A detail read holds a thread of the caller while it waits.
 DETAIL_MAX_DELAY = 30.0
 _RETRYABLE_STATUSES = frozenset({408, 429}) | frozenset(range(500, 600))
+# Each requisition's places past the primary are a child the request expands.
+# A client error other than a block or a rate limit is answered by sending the
+# request again without it; only Oracle's refusal of the expand itself keeps
+# the tenant's later requests without it.
+LISTING_EXPAND = "requisitionList.secondaryLocations"
+LISTING_PLAIN = "requisitionList"
+_REFUSED_STATUSES = frozenset(range(400, 500)) - {403, 406, 408, 429}
+_EXPAND_REFUSED_RE = re.compile(r"parameter expand with value .* is not valid", re.IGNORECASE)
 
 _TAG_RE = re.compile(r"<[^>]+>")
 
 logger = logging.getLogger(__name__)
 
-# Oracle's ``WorkplaceTypeCode`` is a stable enum string — map to the
-# canonical remote flag. ``ORA_HYBRID`` stays None (neither purely
-# remote nor onsite).
-_REMOTE_BY_CODE = {
-    "ORA_REMOTE": True,
-    "ORA_FULL_TIME_REMOTE": True,
-    "ORA_ON_SITE": False,
-    "ORA_ONSITE": False,
+# ``WorkplaceTypeCode`` is a stable code; the ``WorkplaceType`` label is
+# translated. A requisition without a code states no arrangement, although
+# the site's facet counts it as on-site.
+_WORKPLACE_BY_CODE: dict[str, WorkplaceType] = {
+    "ORA_ON_SITE": "onsite",
+    "ORA_ONSITE": "onsite",
+    "ORA_HYBRID": "hybrid",
+    "ORA_REMOTE": "remote",
+    "ORA_FULL_TIME_REMOTE": "remote",
 }
+_REMOTE_BY_WORKPLACE = {"onsite": False, "remote": True}
 
 # WorkerType / JobType / JobSchedule labels → canonical employment-type
 # enum. Oracle tenants pick from a freeform-ish vocabulary; match against
@@ -162,6 +173,9 @@ class OracleScraper(BaseScraper):
         self._detail_finalizer: weakref.finalize[[], OracleScraper] | None = None
         self._detail_lock = threading.Lock()
         self._listing_gate = asyncio.Semaphore(LISTING_CONCURRENCY)
+        self._listing_expand = LISTING_EXPAND
+        # Hosts whose detail answers only without the places.
+        self._plain_detail_hosts: set[str] = set()
 
     def get_details(self, job: Job) -> Job:
         """Read the posting's detail once and return a filled copy of ``job``:
@@ -177,8 +191,19 @@ class OracleScraper(BaseScraper):
             raise DetailFetchError(
                 "Oracle job has no requisition id", status_code=None, url=str(job.url)
             )
-        url = _detail_request_url(base, source_id)
+        places = base not in self._plain_detail_hosts
+        url = _detail_request_url(base, source_id, places=places)
         response = self._request_detail(url)
+        if places and response.status_code in _REFUSED_STATUSES:
+            if _EXPAND_REFUSED_RE.search(response.text):
+                logger.warning(
+                    "Oracle (%s) refused the detail's places (%d): read without them",
+                    base, response.status_code,
+                )
+                self._plain_detail_hosts.add(base)
+            places = False
+            url = _detail_request_url(base, source_id)
+            response = self._request_detail(url)
         detail = _detail_answer(url, response)
         if detail is None:
             # A requisition no longer posted answers 200 with an empty
@@ -204,8 +229,12 @@ class OracleScraper(BaseScraper):
         filled = job.model_copy(deep=True)
         for name in type(job).model_fields:
             value = getattr(read, name)
-            if name not in _CALLER_FIELDS and value is not None and value != "":
-                setattr(filled, name, value)
+            if name in _CALLER_FIELDS or value is None or value == "":
+                continue
+            if not places and name in _PLACE_FIELDS and getattr(job, name) not in (None, ""):
+                # A read without the places names the primary only.
+                continue
+            setattr(filled, name, value)
         filled.raw = {**(job.raw or {}), **(read.raw or {})}
         if deadline := _parse_iso(detail.get("ExternalPostedEndDate")):
             filled.application_deadline = deadline
@@ -338,6 +367,7 @@ class OracleScraper(BaseScraper):
         jobs: dict[str, Job] = {}
         # Made in the loop that reads: a semaphore keeps the first loop it waits in.
         self._listing_gate = asyncio.Semaphore(LISTING_CONCURRENCY)
+        self._listing_expand = LISTING_EXPAND
         async with self.make_fetcher(missing_host_not_found=True) as fetch:
             total = await self._collect(fetch, api, base, site, jobs)
             if isinstance(total, int) and len(jobs) < total:
@@ -526,10 +556,27 @@ class OracleScraper(BaseScraper):
             "finder": finder,
             # Without `expand=requisitionList`, the response only contains
             # search-context metadata (facets, totalCount), not actual jobs.
-            "expand": "requisitionList",
+            "expand": self._listing_expand,
         }
         async with self._listing_gate:
-            return await fetch.get_json(api, params=params, gone=_subscription_suspended)
+            if params["expand"] == LISTING_PLAIN:
+                return await fetch.get_json(api, params=params, gone=_subscription_suspended)
+            response = await fetch.request(
+                "GET", api, params=params, handled=_REFUSED_STATUSES, gone=_subscription_suspended
+            )
+            if response.status_code not in _REFUSED_STATUSES:
+                page: dict[str, Any] = response.json()
+                return page
+            plain: dict[str, Any] = await fetch.get_json(
+                api, params={**params, "expand": LISTING_PLAIN}, gone=_subscription_suspended
+            )
+            if _EXPAND_REFUSED_RE.search(response.text) and self._listing_expand != LISTING_PLAIN:
+                logger.warning(
+                    "Oracle (%s, site %s) refused the listing's places (%d): read without them",
+                    api, site, response.status_code,
+                )
+                self._listing_expand = LISTING_PLAIN
+            return plain
 
     def _parse_job(self, item: dict[str, Any], base: str, site: str) -> Job:
         source_id = str(item.get("Id") or item.get("RequisitionNumber") or "")
@@ -548,13 +595,18 @@ class OracleScraper(BaseScraper):
             else None
         )
 
-        # ``WorkplaceTypeCode`` is a stable enum (``ORA_REMOTE`` /
-        # ``ORA_ON_SITE`` / ``ORA_HYBRID``); the textual ``WorkplaceType``
-        # field is locale-dependent. Use the code.
         workplace_code = item.get("WorkplaceTypeCode")
-        is_remote: bool | None = None
-        if isinstance(workplace_code, str):
-            is_remote = _REMOTE_BY_CODE.get(workplace_code.strip().upper())
+        workplace = (
+            _WORKPLACE_BY_CODE.get(workplace_code.strip().upper())
+            if isinstance(workplace_code, str)
+            else None
+        )
+        is_remote = _REMOTE_BY_WORKPLACE.get(workplace) if workplace else None
+        places = _places(item)
+        # The primary's country only: another location's never stands in.
+        # job_location keeps a valid code only.
+        stated = job_location(country_code=item.get("PrimaryLocationCountry"))
+        country = stated.country_iso if stated else None
 
         # Department — Oracle tenants populate one of these three; pick
         # the most specific available.
@@ -617,7 +669,10 @@ class OracleScraper(BaseScraper):
             company=company,
             ats_type=ATSType.ORACLE,
             ats_id=ats_id,
-            location=item.get("PrimaryLocation"),
+            location=_location_text(item),
+            country_iso=country,
+            locations=places,
+            workplace_type=workplace,
             is_remote=is_remote,
             department=department,
             team=team,
@@ -636,12 +691,15 @@ def _detail_url(base: str) -> str:
     return f"{base}/hcmRestApi/resources/latest/recruitingCEJobRequisitionDetails"
 
 
-def _detail_params(source_id: str) -> dict[str, str]:
-    return {"finder": f"ById;Id={source_id}", "onlyData": "true"}
+def _detail_params(source_id: str, *, places: bool = False) -> dict[str, str]:
+    params = {"finder": f"ById;Id={source_id}", "onlyData": "true"}
+    if places:
+        params["expand"] = "secondaryLocations"
+    return params
 
 
-def _detail_request_url(base: str, source_id: str) -> str:
-    return str(httpx.URL(_detail_url(base), params=_detail_params(source_id)))
+def _detail_request_url(base: str, source_id: str, *, places: bool = False) -> str:
+    return str(httpx.URL(_detail_url(base), params=_detail_params(source_id, places=places)))
 
 
 def _detail_record(data: Any) -> dict[str, Any] | None:
@@ -670,6 +728,8 @@ def _detail_answer(url: str, response: httpx.Response) -> dict[str, Any] | None:
 _CALLER_FIELDS = frozenset(
     {"global_id", "uuid", "url", "company", "ats_type", "ats_id", "fetched_at", "raw"}
 )
+# Fields the caller's job keeps when known, after a detail read without the places.
+_PLACE_FIELDS = frozenset({"location", "locations", "country_iso"})
 
 
 def _as_listing(detail: dict[str, Any]) -> dict[str, Any]:
@@ -751,6 +811,51 @@ def _unwrap(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], int | None]:
     if not isinstance(reqs, list):
         return [], item0.get("TotalJobsCount")
     return reqs, item0.get("TotalJobsCount")
+
+
+def _secondaries(item: dict[str, Any]) -> list[dict[str, Any]]:
+    others = item.get("secondaryLocations")
+    return [entry for entry in others if isinstance(entry, dict)] if isinstance(others, list) else []
+
+
+def _location_text(item: dict[str, Any]) -> Any:
+    """``PrimaryLocation``, then each other location's name it does not hold yet.
+
+    Names are compared whole: "MO, United States" is a place of its own next
+    to "Kansas City, MO, United States"."""
+    primary = item.get("PrimaryLocation")
+    parts = [primary.strip()] if isinstance(primary, str) and primary.strip() else []
+    known = {part.casefold() for part in parts}
+    added = False
+    for entry in _secondaries(item):
+        name = entry.get("Name")
+        if isinstance(name, str) and name.strip() and name.strip().casefold() not in known:
+            known.add(name.strip().casefold())
+            parts.append(name.strip())
+            added = True
+    return "; ".join(parts) if added else primary
+
+
+def _places(item: dict[str, Any]) -> list[JobLocation] | None:
+    """The primary location, then the requisition's other locations. Those are
+    never primary, so a requisition without a primary has no country from its places."""
+    primary = _place(item.get("PrimaryLocation"), item.get("PrimaryLocationCountry"), primary=True)
+    places = [primary] if primary else []
+    for entry in _secondaries(item):
+        place = _place(entry.get("Name"), entry.get("CountryCode"), primary=False)
+        if place is None:
+            continue
+        key = (place.label.casefold(), place.country_iso)
+        if all((known.label.casefold(), known.country_iso) != key for known in places):
+            places.append(place)
+    return places or None
+
+
+def _place(name: object, country: object, *, primary: bool | None) -> JobLocation | None:
+    # Without a name, job_location would name the place after its country code.
+    if not isinstance(name, str) or not name.strip():
+        return None
+    return job_location(name, country_code=country, primary=primary)
 
 
 def _primary_locations(items: list[dict[str, Any]]) -> set[str]:
