@@ -62,7 +62,10 @@ def _url(slug: str, offset: int) -> str:
 
 
 # A listing page past the last job.
-EMPTY_LISTING = "<html><body><p>Powered by Avature</p></body></html>"
+EMPTY_LISTING = (
+    '<html><head><meta name="avature.portal.id" content="1"></head>'
+    "<body><p>0 results</p></body></html>"
+)
 
 
 # --- Registry ---------------------------------------------------------------
@@ -382,7 +385,10 @@ def test_full_page_followed_by_empty_terminates(httpx_mock) -> None:
 
 def test_page_without_jobs_that_is_not_a_listing_fails_the_board(httpx_mock) -> None:
     httpx_mock.add_response(url=_url("acme", 0), text=_rows(range(12)))
-    httpx_mock.add_response(url=_url("acme", 12), text="<html><script>challenge()</script></html>")
+    # Not a portal page, though it names the site.
+    httpx_mock.add_response(
+        url=_url("acme", 12), text="<html><body>Could not reach acme.avature.net</body></html>",
+    )
 
     with pytest.raises(ScraperError, match=r"not an Avature listing at offset=12 after 12 jobs"):
         AvatureScraper("acme").fetch()
@@ -843,14 +849,19 @@ def challenged(httpx_mock) -> None:
     )
 
 
-def _two_listing_pages() -> dict[str, RenderedPage]:
-    return {
-        _url("acme", 0): RenderedPage(
-            html=_rows(range(12)) + '<a href="?jobOffset=12&amp;jobRecordsPerPage=12">Next</a>',
-            url=_url("acme", 0),
-        ),
-        _url("acme", 12): RenderedPage(html=_rows(range(12, 15)), url=_url("acme", 12)),
-    }
+def _listing_pages(total: int) -> dict[str, RenderedPage]:
+    """Pages of 12 jobs, each linking to the next."""
+    pages = {}
+    for offset in range(0, total, 12):
+        following = offset + 12
+        link = (
+            f'<a href="?jobOffset={following}&amp;jobRecordsPerPage=12">Next</a>'
+            if following < total else ""
+        )
+        pages[_url("acme", offset)] = RenderedPage(
+            html=_rows(range(offset, min(following, total))) + link, url=_url("acme", offset),
+        )
+    return pages
 
 
 def test_a_listing_page_the_browser_failed_to_load_is_rendered_again(
@@ -858,7 +869,7 @@ def test_a_listing_page_the_browser_failed_to_load_is_rendered_again(
 ) -> None:
     import ats_scrapers.scrapers.avature as av
     monkeypatch.setattr(av, "MAX_RETRIES", 3)
-    browser = FlakyBrowser(_two_listing_pages(), _url("acme", 12), failures=2)
+    browser = FlakyBrowser(_listing_pages(15), _url("acme", 12), failures=2)
 
     jobs = AvatureScraper("acme", cloud_browser=browser, include_descriptions=False).fetch()
 
@@ -866,10 +877,22 @@ def test_a_listing_page_the_browser_failed_to_load_is_rendered_again(
     assert browser.requested.count(_url("acme", 12)) == 3
 
 
+def test_a_browser_failure_at_the_cap_is_rendered_again_before_it_counts_as_the_cap(
+    challenged, monkeypatch, offset_cap,
+) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setattr(av, "MAX_RETRIES", 3)
+    browser = FlakyBrowser(_listing_pages(30), _url("acme", offset_cap), failures=1)
+
+    jobs = AvatureScraper("acme", cloud_browser=browser, include_descriptions=False).fetch()
+
+    assert _ids(jobs) == {str(i) for i in range(30)}
+
+
 def test_a_board_whose_browser_listing_stops_partway_fails(challenged, monkeypatch) -> None:
     import ats_scrapers.scrapers.avature as av
     monkeypatch.setattr(av, "MAX_RETRIES", 3)
-    browser = FlakyBrowser(_two_listing_pages(), _url("acme", 12), failures=3)
+    browser = FlakyBrowser(_listing_pages(15), _url("acme", 12), failures=3)
 
     # Its first page alone would pass for all of its jobs.
     with pytest.raises(

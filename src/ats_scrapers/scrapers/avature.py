@@ -114,6 +114,8 @@ COVERAGE_SLACK = 0.01
 # names the order's parameter ``jobSort`` or ``pipelineSort``.
 _SORT_KEY = "postedDate"
 _SORT_PARAM_RE = re.compile(r'\bname="((?:job|pipeline|project|folder)Sort)"')
+# Every portal page names itself in ``<meta name="avature.portal.id">`` and the like.
+_PORTAL_META_RE = re.compile(r"""name=["']avature\.portal\.""", re.IGNORECASE)
 # Serves the values of a search filter that the form loads as you type.
 _OPTIONS_API = "_wizardPortalDatasetSingleColumnOptionsSearchApi"
 
@@ -821,13 +823,13 @@ class AvatureScraper(BaseScraper):
                         rendered = await browser.render(url)
                         return rendered.html, rendered.url or url
                     except Exception as exc:
-                        # The bundled browsers raise on the 406 refusal.
-                        if offset >= OFFSET_CAP:
-                            raise _OffsetCapError() from None
                         if attempt == MAX_RETRIES:
+                            # The bundled browsers raise on the 406 refusal.
+                            if offset >= OFFSET_CAP:
+                                raise _OffsetCapError() from None
                             if offset == 0:
                                 raise
-                            raise _ListingStoppedError(f"the cloud browser failed: {exc}") from exc
+                            raise _ListingStoppedError(f"{type(exc).__name__}: {exc}") from exc
                     # A session the provider ended is replaced at the next render.
                     await asyncio.sleep(RETRY_BASE_DELAY * attempt)
 
@@ -1149,7 +1151,7 @@ class AvatureScraper(BaseScraper):
                     # A browser shows the 406 refusal as a page without jobs.
                     listing.capped = True
                     return listing
-                elif not page_jobs and "avature" not in html_text.lower():
+                elif not page_jobs and not _PORTAL_META_RE.search(html_text):
                     # A challenge a browser did not get past, or a page from
                     # in front of the site: not the end of the listing.
                     raise ScraperError(
