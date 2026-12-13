@@ -124,7 +124,9 @@ def test_without_a_primary_name_the_others_are_the_places() -> None:
         secondaryLocations=[{"Name": "Pune, Maharashtra, India", "CountryCode": "IN"}],
     )
 
-    assert job.locations == [JobLocation(label="Pune, Maharashtra, India", country_iso="IN")]
+    assert job.locations == [
+        JobLocation(label="Pune, Maharashtra, India", country_iso="IN", is_primary=False)
+    ]
     assert job.location == "Pune, Maharashtra, India"
     # The primary's country, which the requisition states without its name.
     assert job.country_iso == "RO"
@@ -135,7 +137,9 @@ def test_without_a_primary_the_job_has_no_country() -> None:
         secondaryLocations=[{"Name": "Pune, Maharashtra, India", "CountryCode": "IN"}],
     )
 
-    assert job.locations == [JobLocation(label="Pune, Maharashtra, India", country_iso="IN")]
+    assert job.locations == [
+        JobLocation(label="Pune, Maharashtra, India", country_iso="IN", is_primary=False)
+    ]
     assert job.country_iso is None
 
 

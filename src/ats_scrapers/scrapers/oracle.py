@@ -837,13 +837,12 @@ def _location_text(item: dict[str, Any]) -> Any:
 
 
 def _places(item: dict[str, Any]) -> list[JobLocation] | None:
-    """The primary location, then the requisition's other locations."""
+    """The primary location, then the requisition's other locations. Those are
+    never primary, so a requisition without a primary has no country from its places."""
     primary = _place(item.get("PrimaryLocation"), item.get("PrimaryLocationCountry"), primary=True)
     places = [primary] if primary else []
     for entry in _secondaries(item):
-        place = _place(
-            entry.get("Name"), entry.get("CountryCode"), primary=False if primary else None
-        )
+        place = _place(entry.get("Name"), entry.get("CountryCode"), primary=False)
         if place is None:
             continue
         key = (place.label.casefold(), place.country_iso)
