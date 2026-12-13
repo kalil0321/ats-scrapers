@@ -818,6 +818,38 @@ def test_aws_waf_challenge_is_read_through_the_cloud_browser(
     assert browser.requested[0] == _url("acme", 0)
 
 
+_UNVERIFIED = (
+    "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: "
+    "unable to get local issuer certificate (_ssl.c:1001)"
+)
+
+
+def test_board_whose_certificate_cannot_be_verified_is_read_in_the_cloud_browser(
+    monkeypatch, httpx_mock,
+) -> None:
+    import ats_scrapers.scrapers.avature as av
+
+    async def never(self, base: str, company: str) -> list:
+        raise AssertionError("httpcloak verifies the certificate as well")
+
+    monkeypatch.setattr(av.AvatureScraper, "_fetch_via_httpcloak", never)
+    httpx_mock.add_exception(httpx.ConnectError(_UNVERIFIED), url=_url("acme", 0))
+    browser = FakeBrowser({
+        _url("acme", 0): RenderedPage(html=_rows(range(3)), url=_url("acme", 0)),
+    })
+
+    jobs = AvatureScraper("acme", cloud_browser=browser, include_descriptions=False).fetch()
+
+    assert _ids(jobs) == {"0", "1", "2"}
+
+
+def test_board_whose_certificate_cannot_be_verified_without_a_browser_raises(httpx_mock) -> None:
+    httpx_mock.add_exception(httpx.ConnectError(_UNVERIFIED), url=_url("acme", 0))
+
+    with pytest.raises(ScraperError, match="certificate that could not be verified"):
+        AvatureScraper("acme").fetch()
+
+
 def test_refused_board_whose_cloud_browser_fails_raises(refused_to_httpcloak) -> None:
     browser = FakeBrowser({})
 

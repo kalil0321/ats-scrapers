@@ -27,6 +27,10 @@ order of cost:
    :mod:`ats_scrapers.cloud_browser`), for the few tenants ``httpcloak``
    still can't pass. Without one, such a tenant raises.
 
+A tenant behind an AWS WAF challenge, or whose certificate cannot be verified
+(a custom domain that leaves out its intermediate certificate, which browsers
+fetch themselves), goes to the cloud browser directly.
+
 Some tenants refuse any ``jobOffset`` past 2,000 and state only "999+
 results": with 406 (Koch), or with a 500 error page (DHL, NVA, Booz Allen).
 A board that reaches that offset is read again in slices, one per value of a
@@ -64,7 +68,7 @@ import httpx
 
 from ats_scrapers.cloud_browser import CloudBrowser
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
-from ats_scrapers.fetch import HostPacer
+from ats_scrapers.fetch import HostPacer, certificate_error
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._posting_detail import body_text, job_posting
 from ats_scrapers.scrapers._slug import require_host_label, require_http_url
@@ -232,6 +236,10 @@ class _BlockedTenantError(Exception):
 class _ChallengedTenantError(Exception):
     """The tenant answered with an AWS WAF JavaScript challenge, which only a
     browser passes."""
+
+
+class _UntrustedTenantError(Exception):
+    """The tenant's certificate could not be verified."""
 
 
 class _OffsetCapError(Exception):
@@ -489,6 +497,12 @@ class AvatureScraper(BaseScraper):
             return await self._fetch_refused_board(
                 base, company,
                 f"Avature ({base}) answered with an AWS WAF JavaScript challenge",
+            )
+        except _UntrustedTenantError:
+            # A browser fetches a missing intermediate certificate itself.
+            return await self._fetch_refused_board(
+                base, company,
+                f"Avature ({base}) sent a certificate that could not be verified",
             )
 
         # Cheap fallback: httpcloak's TLS+h2 fingerprint passes the LB on
@@ -921,6 +935,8 @@ class AvatureScraper(BaseScraper):
                     raise CompanyNotFoundError(
                         f"Avature site not found: {base} (host does not resolve)"
                     ) from exc
+                if first and _certificate_unverified(exc):
+                    raise _UntrustedTenantError(base) from exc
                 if (
                     first
                     and attempt == 1
@@ -1985,6 +2001,12 @@ def _is_error_page(status: int, text: str) -> bool:
 
 
 _NO_ADDRESS = frozenset({socket.EAI_NONAME, getattr(socket, "EAI_NODATA", socket.EAI_NONAME)})
+
+
+def _certificate_unverified(exc: BaseException) -> bool:
+    """True when TLS failed on a certificate that could not be verified."""
+    # An error can carry the failure as its message alone.
+    return certificate_error(exc) is not None or "CERTIFICATE_VERIFY_FAILED" in str(exc)
 
 
 def _host_does_not_resolve(exc: BaseException) -> bool:
