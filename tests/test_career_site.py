@@ -183,6 +183,19 @@ def test_a_known_posting_whose_lastmod_date_changes_is_read_again(httpx_mock) ->
     assert [str(r.url) for r in httpx_mock.get_requests()].count(PAGE_A) == 2
 
 
+def test_a_prefix_outside_ascii_matches_its_pages_however_encoded(httpx_mock) -> None:
+    encoded, plain = f"{HOST}/carri%C3%A8res/cuisinier-123", f"{HOST}/carrières/plongeur-456"
+    httpx_mock.add_response(url=SITEMAP, text=_urlset(encoded, plain))
+    httpx_mock.add_response(url=encoded, text=_page())
+    httpx_mock.add_response(url=f"{HOST}/carri%C3%A8res/plongeur-456", text=_page("Plongeur"), is_reusable=True)
+    scraper = CareerSiteScraper(f"{HOST}/carrières/", sitemap=SITEMAP)
+
+    jobs = scraper.fetch()
+
+    assert [job.title for job in jobs] == ["Commis de cuisine (m/f/d)", "Plongeur"]
+    assert scraper.get_details(jobs[1]).title == "Plongeur"
+
+
 def test_reads_pages_listed_with_the_default_port(httpx_mock) -> None:
     listed = PAGE_A.replace("careers.example.com", "careers.example.com:443")
     httpx_mock.add_response(url=SITEMAP, text=_urlset(listed))

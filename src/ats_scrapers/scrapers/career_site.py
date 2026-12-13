@@ -25,6 +25,7 @@ from pydantic import HttpUrl
 
 from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._robots import canonical
 from ats_scrapers.scrapers._sitemap_postings import (
     SitemapPostingScraper,
     https_host,
@@ -70,8 +71,10 @@ class CareerSiteScraper(SitemapPostingScraper):
         # A path prefix ends a segment: ``/jobs`` would also take ``/jobs-archive/``.
         if not parts.query and not parts.path.endswith("/"):
             raise ScraperError(f"CareerSiteScraper needs a prefix ending in '/' or a query, got {company_slug!r}")
-        # The prefix may hold a query: ``/index.php?ac=jobad&id=``.
-        self.path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+        # The prefix may hold a query: ``/index.php?ac=jobad&id=``. Prefix and
+        # pages are compared percent-encoded alike (``/carrières/`` as
+        # ``/carri%C3%A8res/``).
+        self.path = canonical((parts.path or "/") + (f"?{parts.query}" if parts.query else ""))
         self.prefix = f"https://{self.host}{self.path}"
         self.sitemap = (sitemap or "").strip() or f"https://{self.host}/sitemap.xml"
         self.sitemap_host = https_host(self.sitemap, "CareerSiteScraper")
@@ -116,7 +119,7 @@ class CareerSiteScraper(SitemapPostingScraper):
         parts = urlsplit(url)
         if parts.scheme != "https" or _host(parts) != self.host:
             return None
-        target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+        target = canonical((parts.path or "/") + (f"?{parts.query}" if parts.query else ""))
         if not target.startswith(self.path) or target == self.path:
             return None
         return target
