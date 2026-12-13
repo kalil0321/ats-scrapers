@@ -749,7 +749,7 @@ class EightfoldScraper(BaseScraper):
             locations=_posting_places(item),
             workplace_type=next((mode for key in _WORKPLACE_KEYS if (mode := workplace_type(item.get(key)))), None),
             is_remote=_extract_remote(item),
-            department=item.get("department"),
+            department=_department(item.get("department")),
             requisition_id=str(requisition_id) if requisition_id else None,
             description=_strip_html(item.get("job_description") or "") or None,
             posted_at=_parse_ts(
@@ -939,6 +939,13 @@ def _html_unescape_for_desc(value: object, *, cap: int = 25_000) -> str | None:
     if not out:
         return None
     return out[:cap]
+
+
+def _department(value: Any) -> str | None:
+    """SmartApply names a job's departments as a list on some tenants (Fluor)."""
+    if isinstance(value, list):
+        value = ", ".join(dict.fromkeys(v.strip() for v in value if isinstance(v, str) and v.strip()))
+    return value if isinstance(value, str) and value else None
 
 
 def _strip_html(text: str) -> str:
