@@ -291,6 +291,13 @@ class JobLocation(BaseModel):
     _read_country = field_validator("country_iso", mode="before")(_country_code)
 
 
+def primary_country(places: list[JobLocation] | None) -> str | None:
+    """The country of the place marked primary, else of the first place."""
+    if not places:
+        return None
+    return next((p for p in places if p.is_primary), places[0]).country_iso
+
+
 WorkplaceType = Literal["onsite", "hybrid", "remote", "onsite_or_remote"]
 WorkloadPercentage = Annotated[float, Field(strict=True, ge=0, le=100)]
 
@@ -769,9 +776,8 @@ class Job(BaseModel):
         if not self.locations:
             return self
         if self.country_iso is None:
-            primary = next((p for p in self.locations if p.is_primary), self.locations[0])
-            object.__setattr__(self, "country_iso", primary.country_iso)
-        if self.location is None:
+            object.__setattr__(self, "country_iso", primary_country(self.locations))
+        if not (self.location or "").strip():
             object.__setattr__(self, "location", "; ".join(dict.fromkeys(p.label for p in self.locations)))
         return self
 

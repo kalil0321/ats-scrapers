@@ -430,7 +430,7 @@ def test_reads_every_place_and_a_country_given_as_a_country(httpx_mock) -> None:
     assert [(p.city, p.region, p.country_iso) for p in job.locations or []] == [
         ("Ulm", "Baden-Württemberg", "DE"), ("Wien", None, "AT"),
     ]
-    assert (job.location, job.country_iso, job.lat, job.lon) == ("Ulm, Baden-Württemberg, DE; Wien, AT", None, None, None)
+    assert (job.location, job.country_iso, job.lat, job.lon) == ("Ulm, Baden-Württemberg, DE; Wien, AT", "DE", None, None)
     assert "postal_code" not in (job.raw or {})
 
 
@@ -519,7 +519,7 @@ def test_get_details_keeps_nothing_of_a_previous_place(httpx_mock) -> None:
 
     assert (job.country_iso, job.raw) == ("DE", {"postal_code": "81539"})
     assert (detail.location, detail.country_iso, detail.lat, detail.lon, detail.raw) == (
-        "Ulm, DE; Wien, AT", None, None, None, None,
+        "Ulm, DE; Wien, AT", "DE", None, None, None,
     )
 
 

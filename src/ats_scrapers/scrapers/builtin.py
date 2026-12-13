@@ -49,7 +49,7 @@ import httpx
 
 from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.fetch import HostPacer, borrowed_transport, proxy_url_from_env
-from ats_scrapers.models import ATSType, Job, normalize_compensation_period
+from ats_scrapers.models import ATSType, Job, normalize_compensation_period, primary_country
 from ats_scrapers.scrapers._job_places import (
     country_from_name,
     distinct_places,
@@ -814,8 +814,7 @@ def _drop_fully(job: Job) -> None:
     if len(kept) == len(job.locations or []):
         return
     job.locations = kept or None
-    countries = {place.country_iso for place in kept}
-    job.country_iso = countries.pop() if len(countries) == 1 and None not in countries else None
+    job.country_iso = primary_country(kept)
     job.location = "; ".join(place.label for place in kept) or None
 
 
@@ -824,8 +823,7 @@ def _set_places(job: Job, places: list[JobLocation | None]) -> None:
     if not kept:
         return
     job.locations = kept
-    countries = {place.country_iso for place in kept}
-    job.country_iso = countries.pop() if len(countries) == 1 and None not in countries else None
+    job.country_iso = primary_country(kept)
 
 
 def _apply_posting(job: Job, posting: dict[str, Any]) -> None:

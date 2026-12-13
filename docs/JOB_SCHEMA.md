@@ -131,8 +131,9 @@ Three fields describe where a job is:
 - `country_iso` is the country of the job's primary place.
 
 When a posting lists several places, `location` names each of them, so a
-text search finds every place. Use `locations` to read the places one by
-one, and `location` when `locations` is null.
+text search finds every place; the one exception is the Workable widget,
+which names only the first place of each row it lists. Use `locations` to
+read the places one by one, and `location` when `locations` is null.
 
 ### `location` &nbsp;`str | None`
 
@@ -163,11 +164,12 @@ EURES only. The NUTS region codes the source gave, joined with `, `
 
 ISO 3166-1 alpha-2 country code, always two upper-case letters: `US`,
 `FR`, `DE`, `BR`, `JP`, `IN`. `UK` is written `GB` and `EL` is written
-`GR`. It is the country of the job's primary place: the place `locations`
-marks with `is_primary`, else its first place, else the country the source
-states for the whole job. A posting in several countries carries the other
-countries in `locations`. Null when no place has a country; the published
-files then read it from the `location` text when they can.
+`GR`. A scraper that reads a country for the whole job sets it; otherwise it
+is the country of the job's primary place, the place `locations` marks with
+`is_primary`, else its first place. A posting in several countries carries
+the other countries in `locations`. Null when that place has no country, even
+if another place has one; the enrichment pass may then read it from the
+`location` text.
 
 ### `region` &nbsp;`str | None`
 

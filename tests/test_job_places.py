@@ -101,3 +101,20 @@ def test_a_structured_country_field_reads_aliases() -> None:
 def test_places_text_names_every_place(text, labels, expected) -> None:
     places = [JobLocation(label=label) for label in labels]
     assert places_text(text, places) == expected
+
+
+def test_places_text_reads_primary_rollup_and_country_labels() -> None:
+    def place(label: str, **fields: object) -> JobLocation:
+        return JobLocation(label=label, **fields)
+
+    # The text names a place it only completes; a part inside another is a place of its own.
+    assert places_text("Berlin", [place("Berlin, Germany"), place("Paris")]) == "Berlin; Paris"
+    assert places_text("Kansas City, MO, United States", [place("Kansas City, MO, United States"),
+                       place("MO, United States")]) == "Kansas City, MO, United States; MO, United States"
+    # A dropped "Remote" primary leaves one other place: it is named.
+    assert places_text("Remote", [place("London", is_primary=False)]) == "Remote; London"
+    # A country-only label made from "Remote" stays out of a text naming the mode.
+    assert places_text("Remote", [place("US", country_iso="US", is_primary=True),
+                                  place("London", is_primary=False)]) == "Remote; London"
+    # A rollup is never a place.
+    assert places_text("Berlin", [place("Berlin"), place("3 Locations"), place("Munich")]) == "Berlin; Munich"

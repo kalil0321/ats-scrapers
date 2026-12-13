@@ -46,7 +46,7 @@ from ats_scrapers.exceptions import (
     ScraperError,
 )
 from ats_scrapers.fetch import RetryExhaustedError
-from ats_scrapers.models import ATSType, EmploymentType, Job, SalaryPeriod
+from ats_scrapers.models import ATSType, EmploymentType, Job, SalaryPeriod, primary_country
 from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
 from ats_scrapers.scrapers._job_places import country_from_name, distinct_places, job_location
 from ats_scrapers.scrapers._posting_detail import body_text, job_posting
@@ -454,8 +454,7 @@ def _apply_places(job: Job, found: object) -> None:
     if not located:
         job.location = job.country_iso = None
         return
-    countries = {place.country_iso for place in located}
-    job.country_iso = countries.pop() if len(countries) == 1 and None not in countries else None
+    job.country_iso = primary_country(located)
     job.location = "; ".join(place.label for place in located)
     postal = [a["postalCode"].strip() for a in addresses if isinstance(a.get("postalCode"), str) and a["postalCode"].strip()]
     if len(addresses) == 1 and len(postal) == 1:
