@@ -184,6 +184,9 @@ class ATSType(StrEnum):
     # Radancy TalentBrew career sites on the employer's own domain.
     TALENTBREW = "talentbrew"
     TEAMTAILOR = "teamtailor"
+    # Employers' own career sites whose sitemaps list job pages that carry
+    # schema.org JobPosting data.
+    CAREER_SITE = "career_site"
     CUSTOM = "custom"
 
 

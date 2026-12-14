@@ -26,6 +26,14 @@ PAGE_B = f"{SITE}/analyst-paid-media/job/P1-7839250-1"
 PAGE_COPY = f"{SITE}/environmental-driver/job/56846E552EC1A7A1D94D5A695CB27A04"
 APPLY_A = "https://olivia.paradox.ai/co/AMCTheatres/Job?job_id=P1-2025610-7&posting_type=1"
 LASTMOD = "2026-12-12T15:12:43.016834+00:00"
+ROBOTS = f"{SITE}/robots.txt"
+
+
+@pytest.fixture(autouse=True)
+def _robots(request, httpx_mock) -> None:
+    # Tests about robots.txt serve their own.
+    if "robots" not in request.node.name:
+        httpx_mock.add_response(url=ROBOTS, text="User-agent: *\nDisallow: /api/\n", is_optional=True, is_reusable=True)
 
 
 def _index(*sitemaps: str) -> str:
@@ -282,7 +290,7 @@ def test_known_postings_are_not_read_again_until_they_change(httpx_mock) -> None
     httpx_mock.add_response(url=JOBS_EN, text=_urlset(PAGE_A, PAGE_COPY))
     (again,) = ParadoxScraper(SITE, known=known).fetch()
     assert again.title == first.title
-    assert len(httpx_mock.get_requests()) == 6
+    assert [str(r.url) for r in httpx_mock.get_requests() if r.url.path != "/robots.txt"][4:] == [INDEX, JOBS_EN]
 
     httpx_mock.add_response(url=INDEX, text=_index(JOBS_EN))
     httpx_mock.add_response(url=JOBS_EN, text=_urlset(PAGE_A, lastmod="2026-12-13T02:37:10+00:00"))
@@ -351,7 +359,7 @@ def test_a_pacer_spaces_every_request_and_try(httpx_mock) -> None:
     (job,) = ParadoxScraper(SITE, pacer=pacer).fetch()  # type: ignore[arg-type]
 
     assert job.title == "Bartender"
-    assert pacer.urls == [INDEX, JOBS_EN, PAGE_A, PAGE_A]
+    assert pacer.urls == [ROBOTS, INDEX, JOBS_EN, PAGE_A, PAGE_A]
     assert pacer.held == [(PAGE_A, 5.0)]
 
 
@@ -404,3 +412,19 @@ def test_get_details_refuses_an_address_of_another_site() -> None:
 
     with pytest.raises(DetailFetchError):
         ParadoxScraper(SITE).get_details(job)
+
+
+def test_robots_txt_keeping_the_job_pages_closed_fails_the_read(httpx_mock) -> None:
+    httpx_mock.add_response(url=ROBOTS, text="User-agent: ats-scrapers\nDisallow: /*/job/\n\nUser-agent: *\nAllow: /\n")
+    _site(httpx_mock, PAGE_A)
+
+    with pytest.raises(ScraperError, match=r"robots\.txt keeps"):
+        ParadoxScraper(SITE).fetch()
+
+
+def test_a_robots_txt_answering_a_server_error_closes_the_site(httpx_mock) -> None:
+    httpx_mock.add_response(url=ROBOTS, status_code=503, is_reusable=True)
+
+    with pytest.raises(ScraperError):
+        ParadoxScraper(SITE).fetch()
+

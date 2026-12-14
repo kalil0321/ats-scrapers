@@ -71,6 +71,9 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 - Paradox career sites, on employers' own hosts (`paradox`). Postings Paradox
   copies from the employer's other ATS are left out.
 - Schema.org posting data with raw line breaks inside its strings is read.
+- Employers' own career sites whose sitemaps list job pages carrying
+  schema.org JobPosting data (`career_site`). robots.txt is read for each
+  host, and a posting past its `validThrough` day is left out.
 - onlyfy career pages (`onlyfy`).
 - Pandapé career pages (`pandape`).
 - CareerPlug hiring sites (`careerplug`).
