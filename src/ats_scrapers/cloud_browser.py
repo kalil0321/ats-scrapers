@@ -26,6 +26,14 @@ from ats_scrapers.exceptions import ScraperError
 T = TypeVar("T")
 
 
+class PageStatusError(ScraperError):
+    """A page the browser loaded answered with the HTTP error ``status``."""
+
+    def __init__(self, message: str, *, status: int | None = None) -> None:
+        self.status = status
+        super().__init__(message)
+
+
 class RenderedPage(NamedTuple):
     """A page as a browser rendered it."""
 
@@ -202,7 +210,11 @@ class CDPCloudBrowser(CloudBrowser):
                 url, wait_until="domcontentloaded", timeout=self.timeout * 1000,
             )
             if response is not None and response.status >= 400:
-                raise ScraperError(f"{self.provider}: {url} answered {response.status}")
+                # The status first: a long address cut from a log keeps it.
+                raise PageStatusError(
+                    f"{self.provider}: answered {response.status} for {url}",
+                    status=response.status,
+                )
             if response is not None and response.headers.get("x-amzn-waf-action") == "challenge":
                 # The AWS WAF challenge solves itself, then reloads the real page.
                 with contextlib.suppress(Exception):

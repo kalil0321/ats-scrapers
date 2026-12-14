@@ -18,11 +18,14 @@ These tests pin:
 
 from __future__ import annotations
 
+import asyncio
 import html
+import itertools
 import json
 import logging
 import socket
 import sys
+import time
 from datetime import datetime
 from types import SimpleNamespace
 from urllib.parse import parse_qsl, urlencode
@@ -31,6 +34,7 @@ import httpx
 import pytest
 
 from ats_scrapers import CloudBrowser, RenderedPage, get_scraper_for_url
+from ats_scrapers.cloud_browser import PageStatusError
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType
 from ats_scrapers.scrapers import AvatureScraper, ScraperRegistry, get_scraper
@@ -44,6 +48,7 @@ def _fast_retries(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(av, "RETRY_BASE_DELAY", 0.0)
     monkeypatch.setattr(av, "RATE_LIMIT_WAITS", (0.0, 0.0))
     monkeypatch.setattr(av, "BROWSER_RETRY_WAITS", ())
+    monkeypatch.setattr(av, "BROWSER_PAGE_INTERVAL", 0.0)
 
 
 # Avature now enriches each job with a per-job ``/careers/JobDetail/...``
@@ -908,6 +913,175 @@ def test_a_listing_page_the_browser_failed_to_load_is_rendered_again(
 
     assert _ids(jobs) == {str(i) for i in range(15)}
     assert browser.requested.count(_url("acme", 12)) == 5
+
+
+_WAF_CHALLENGE_PAGE = (
+    '<html><head><script src="https://x.token.awswaf.com/x/challenge.js"></script>'
+    "<script>window.awsWafCookieDomainList = []; window.gokuProps = {};</script></head></html>"
+)
+
+
+class ChallengedBrowser(FakeBrowser):
+    """:class:`FakeBrowser` returning the AWS WAF challenge page for the first
+    ``challenges`` renders of ``url``."""
+
+    def __init__(self, pages: dict[str, RenderedPage], url: str, challenges: int) -> None:
+        super().__init__(pages)
+        self.url, self.challenges = url, challenges
+
+    async def render(self, url: str) -> RenderedPage:
+        if url == self.url and self.challenges:
+            self.challenges -= 1
+            self.requested.append(url)
+            return RenderedPage(html=_WAF_CHALLENGE_PAGE, url=url)
+        return await super().render(url)
+
+
+@pytest.mark.parametrize("offset", [0, 12])
+def test_a_challenge_page_the_browser_returned_is_rendered_again(
+    challenged, monkeypatch, offset,
+) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setattr(av, "BROWSER_RETRY_WAITS", (0.0,))
+    browser = ChallengedBrowser(_listing_pages(15), _url("acme", offset), challenges=1)
+
+    jobs = AvatureScraper("acme", cloud_browser=browser, include_descriptions=False).fetch()
+
+    assert _ids(jobs) == {str(i) for i in range(15)}
+    assert browser.requested.count(_url("acme", offset)) == 2
+
+
+def test_a_board_whose_challenge_does_not_pass_in_the_browser_fails(
+    challenged, monkeypatch,
+) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setattr(av, "BROWSER_RETRY_WAITS", (0.0,))
+    browser = ChallengedBrowser(_listing_pages(15), _url("acme", 12), challenges=2)
+
+    with pytest.raises(
+        ScraperError, match=r"offset=12 could not be loaded after 12 jobs: .*challenge did not pass",
+    ):
+        AvatureScraper("acme", cloud_browser=browser, include_descriptions=False).fetch()
+
+
+def test_a_portal_page_that_loads_the_challenge_script_is_read_once(challenged) -> None:
+    script = "<script>window.gokuProps = {};</script>"
+    pages = {
+        url: RenderedPage(
+            html=f'<meta name="avature.portal.id" content="1">{script}{page.html}', url=page.url,
+        )
+        for url, page in _listing_pages(15).items()
+    }
+    browser = FakeBrowser(pages)
+
+    jobs = AvatureScraper("acme", cloud_browser=browser, include_descriptions=False).fetch()
+
+    assert _ids(jobs) == {str(i) for i in range(15)}
+    assert browser.requested.count(_url("acme", 12)) == 1
+
+
+class RefusingBrowser(FakeBrowser):
+    """:class:`FakeBrowser` refusing (406) the first ``refusals`` renders of ``url``."""
+
+    def __init__(self, pages: dict[str, RenderedPage], url: str, refusals: int) -> None:
+        super().__init__(pages)
+        self.url, self.refusals = url, refusals
+        self.starts: list[tuple[str, float]] = []
+
+    async def render(self, url: str) -> RenderedPage:
+        self.starts.append((url, time.monotonic()))
+        if url == self.url and self.refusals:
+            self.refusals -= 1
+            self.requested.append(url)
+            raise PageStatusError(f"Browser: answered 406 for {url}", status=406)
+        return await super().render(url)
+
+
+def test_a_refused_page_is_loaded_again_once_the_board_has_rested(
+    challenged, monkeypatch,
+) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setattr(av, "BROWSER_RETRY_WAITS", (0.0,))
+    monkeypatch.setattr(av, "ROUTE_REST_SECONDS", 0.3)
+    browser = RefusingBrowser(_listing_pages(15), _url("acme", 12), refusals=1)
+
+    jobs = AvatureScraper("acme", cloud_browser=browser, include_descriptions=False).fetch()
+
+    assert _ids(jobs) == {str(i) for i in range(15)}
+    refused, again = [at for url, at in browser.starts if url == _url("acme", 12)]
+    assert again - refused >= 0.3
+
+
+@pytest.mark.parametrize(("offset", "rests"), [(12, 1), (24, 0)])
+def test_only_a_refusal_under_the_cap_rests_the_board(
+    challenged, monkeypatch, offset_cap, offset, rests,
+) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setattr(av, "MAX_RETRIES", 3)
+    monkeypatch.setattr(av, "BROWSER_RETRY_WAITS", (0.0,))
+    monkeypatch.setattr(av, "ROUTE_REST_SECONDS", 0.0)
+    calls = []
+    rest = av._BrowserPace.rest
+
+    def counted(self) -> None:
+        calls.append(self)
+        rest(self)
+
+    monkeypatch.setattr(av._BrowserPace, "rest", counted)
+    browser = RefusingBrowser(_listing_pages(30), _url("acme", offset), refusals=1)
+
+    jobs = AvatureScraper("acme", cloud_browser=browser, include_descriptions=False).fetch()
+
+    assert _ids(jobs) == {str(i) for i in range(30)}
+    assert len(calls) == rests
+
+
+def test_pages_of_a_board_start_the_interval_apart(monkeypatch) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setattr(av, "BROWSER_PAGE_INTERVAL", 0.05)
+    pace = av._BrowserPace()
+    starts: list[float] = []
+
+    async def take() -> None:
+        await pace.turn()
+        starts.append(time.monotonic())
+
+    async def main() -> None:
+        await asyncio.gather(*(take() for _ in range(4)))
+
+    asyncio.run(main())
+
+    assert min(later - earlier for earlier, later in itertools.pairwise(starts)) >= 0.04
+
+
+def test_boards_read_on_one_loop_share_the_browser_pace() -> None:
+    import ats_scrapers.scrapers.avature as av
+
+    async def twice() -> tuple[object, object]:
+        return av._browser_pace(), av._browser_pace()
+
+    first, second = asyncio.run(twice())
+
+    assert first is second
+    assert asyncio.run(twice())[0] is not first
+
+
+def test_a_refusal_holds_a_page_already_waiting_for_its_turn(monkeypatch) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setattr(av, "BROWSER_PAGE_INTERVAL", 0.1)
+    monkeypatch.setattr(av, "ROUTE_REST_SECONDS", 0.3)
+    pace = av._BrowserPace()
+
+    async def main() -> float:
+        await pace.turn()
+        start = time.monotonic()
+        waiting = asyncio.ensure_future(pace.turn())
+        await asyncio.sleep(0.02)
+        pace.rest()
+        await waiting
+        return time.monotonic() - start
+
+    assert asyncio.run(main()) >= 0.3
 
 
 def test_a_browser_failure_at_the_cap_is_rendered_again_before_it_counts_as_the_cap(
