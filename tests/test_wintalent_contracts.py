@@ -13,7 +13,7 @@ def test_wintalent_catalog_contains_only_selected_unique_portals() -> None:
     ) as handle:
         rows = list(csv.DictReader(handle))
 
-    assert len(rows) == 33
+    assert len(rows) == 36
     assert len({row["slug"] for row in rows}) == len(rows)
     assert len({row["url"] for row in rows}) == len(rows)
     assert all(row["name"].strip() for row in rows)
