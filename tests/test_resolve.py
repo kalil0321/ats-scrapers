@@ -296,6 +296,7 @@ RESOLVES = [
     ),
     ("https://werkenbijbosveld.homerun.co/medewerker-incasso", ATSType.HOMERUN, "werkenbijbosveld"),
     ("https://feed.homerun.co/volkshotel", ATSType.HOMERUN, "volkshotel"),
+    ("https://www.comeet.com/jobs/enlightenergy/99.006", ATSType.COMEET, "enlightenergy/99.006"),
     (
         "https://www.wantedly.com/companies/Acme_Japan/projects",
         ATSType.WANTEDLY,
@@ -479,6 +480,8 @@ def test_icims_nonstandard_prefix_keeps_full_url() -> None:
         "https://feed.homerun.co/",
         "https://feed.homerun.co/proxy",
         "https://feed.homerun.co/bad_key_atom_0a1b.xml",
+        "https://www.comeet.com/jobs/enlightenergy",
+        "https://www.comeet.com/jobs/enlightenergy/not-a-uid",
         "https://evil.career.softgarden.de.attacker.io/jobs/1",
         "https://bad_slug.darwinbox.in/ms/candidate/careers",
         f"https://{'a' * 64}.darwinbox.com/ms/candidate/careers",

@@ -7,6 +7,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- Comeet careers pages, read from the positions data each company's hosted
+  page carries (`comeet`).
 - Ping An careers scraper: the openings of the whole group on the social
   hiring page of `talent.pingan.com`, with their text, city and last
   change. Openings of Ping An Bank, Lufax and OneConnect carry those names.

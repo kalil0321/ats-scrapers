@@ -44,6 +44,9 @@ _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._\-]*$", re.IGNORECASE)
 _LEVER_SLUG_RE = re.compile(r"[a-z0-9][a-z0-9._&\-]*", re.IGNORECASE)
 _LEVER_REGIONS = {"jobs.lever.co": "us", "jobs.eu.lever.co": "eu"}
 _DNS_LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.IGNORECASE)
+_COMEET_HOSTS = frozenset({"www.comeet.com", "comeet.com", "www.comeet.co", "comeet.co"})
+_COMEET_COMPANY_RE = re.compile(r"[a-z0-9](?:[a-z0-9_-]{0,98}[a-z0-9])?")
+_COMEET_UID_RE = re.compile(r"[0-9A-F]{2}\.[0-9A-F]{3}")
 # A CATS portal page: /careers/{portal number}, then "-Name" or "/jobs/...".
 _CATSONE_PORTAL_PATH_RE = re.compile(r"^/careers/(\d{1,12})(?:[-/]|$)")
 _DAYFORCE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
@@ -615,6 +618,15 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
         if site and _FEISHU_HIRE_SITE_RE.fullmatch(site):
             return ResolvedCareersUrl(ATSType.FEISHU_HIRE, f"https://{host}/{site}")
         return ResolvedCareersUrl(ATSType.FEISHU_HIRE, tenant)
+
+    if host in _COMEET_HOSTS:
+        # A Comeet company page, or one of its positions: /jobs/{company}/{uid}[/...].
+        segments = [s for s in parsed.path.split("/") if s]
+        if len(segments) >= 3 and segments[0] == "jobs":
+            company, uid = segments[1].lower(), segments[2].upper()
+            if _COMEET_COMPANY_RE.fullmatch(company) and _COMEET_UID_RE.fullmatch(uid):
+                return ResolvedCareersUrl(ATSType.COMEET, f"{company}/{uid}")
+        return None
 
     if host == "feed.homerun.co":
         # A Homerun company's feed: the path is its Homerun name.

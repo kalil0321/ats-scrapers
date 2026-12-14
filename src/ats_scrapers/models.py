@@ -62,6 +62,8 @@ class ATSType(StrEnum):
     CATSONE = "catsone"
     # ClearCompany hosted career sites (apply.clearcompany.com/{site}).
     CLEARCOMPANY = "clearcompany"
+    # Comeet hosted careers pages (www.comeet.com/jobs/{company}/{uid}).
+    COMEET = "comeet"
     CORNERSTONE = "cornerstone"
     # coveto career portals ({portal}.coveto.de).
     COVETO = "coveto"

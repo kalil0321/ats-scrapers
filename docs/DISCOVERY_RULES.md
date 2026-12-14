@@ -843,6 +843,21 @@ Validation:
    wall (Imperva) that refuses a reader sending faster. A site that answers
    403 is not a row.
 
+### Comeet
+
+Rows use ``{company}/{uid}`` as ``slug``: the two path segments of the
+company's hosted page, ``https://www.comeet.com/jobs/{company}/{uid}``, which
+is the row's ``url``. A position's page starts with the same two segments.
+
+Validation:
+
+1. Read the page. Comeet sends an unknown company to its home page. Require
+   the page's ``COMPANY_POSITIONS_DATA`` to list at least one position not
+   reserved for employees.
+2. A company answers under more than one name with the same uid: list the uid
+   once, under the ``slug`` of the page's ``COMPANY_DATA``.
+3. Name the row from ``COMPANY_DATA``'s ``name``.
+
 ### Career sites
 
 A row is one employer's own career site: ``slug`` is the address prefix its

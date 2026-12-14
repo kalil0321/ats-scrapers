@@ -39,6 +39,7 @@ Acme Corp,acme,https://acme.greenhouse.io
 | bizneo | `<slug>/jobs`, where the slug is the site's address (`https://{host}`, on `bizneo.cloud` or the employer's domain) |
 | breezy | `https://<slug>.breezy.hr` |
 | careerplug | `https://<slug>.careerplug.com/jobs` |
+| comeet | `https://www.comeet.com/jobs/<slug>`, where the slug is `{company}/{uid}` |
 | cornerstone | `https://<slug>.csod.com` |
 | coveto | `https://<slug>.coveto.de/public/jobs/` |
 | darwinbox | `https://<slug>.darwinbox.{in,com}/ms/candidate/careers` |
