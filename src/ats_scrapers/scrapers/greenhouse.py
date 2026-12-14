@@ -26,6 +26,7 @@ import httpx
 
 from ats_scrapers.exceptions import DetailFetchError
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._conditional import conditional_get, response_validators
 from ats_scrapers.scrapers._details import (
     detail_request,
     json_text,
@@ -63,6 +64,7 @@ def _posting_company(item: dict[str, Any]) -> str | None:
 @ScraperRegistry.register(ATSType.GREENHOUSE)
 class GreenhouseScraper(BaseScraper):
     ats = ATSType.GREENHOUSE
+    conditional_reads = True
 
     def __init__(self, company_slug: str, *, company_name: str | None = None, **kwargs: Any) -> None:
         super().__init__(company_slug, **kwargs)
@@ -73,7 +75,9 @@ class GreenhouseScraper(BaseScraper):
     async def afetch(self) -> list[Job]:
         url = API_TEMPLATE.format(slug=self.company_slug)
         async with self.make_fetcher() as fetch:
-            payload = await fetch.get_json(url)
+            response = await conditional_get(fetch, url, self.validators)
+            payload = response.json()
+            self.validators = response_validators(response)
             items = payload.get("jobs", [])
             if items and not self.company_name:
                 self.company_name = await self._board_name(fetch)

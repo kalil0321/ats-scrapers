@@ -23,6 +23,11 @@ class CompanyNotFoundError(ScraperError):
     """Raised when a company is not present on the requested ATS."""
 
 
+class NotModifiedError(ScraperError):
+    """Raised when a board answers a conditional read with 304 Not Modified:
+    its listing is still the one read when the given validators were sent."""
+
+
 class PostingClosedError(ScraperError):
     """Raised when a posting's own page or detail answer says it is closed,
     whether or not its board still lists it."""

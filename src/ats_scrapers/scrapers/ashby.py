@@ -40,6 +40,7 @@ from urllib.parse import quote
 from ats_scrapers.exceptions import CompanyNotFoundError, DetailFetchError, ScraperError
 from ats_scrapers.models import ATSType, CompensationComponent, Job, normalize_compensation_period
 from ats_scrapers.scrapers._company_website import with_company_website
+from ats_scrapers.scrapers._conditional import conditional_get, response_validators
 from ats_scrapers.scrapers._details import response_error, transport_error, with_known
 from ats_scrapers.scrapers._job_places import (
     distinct_places,
@@ -105,6 +106,9 @@ _EMPLOYMENT_TYPE_MAP = {
 @ScraperRegistry.register(ATSType.ASHBY)
 class AshbyScraper(BaseScraper):
     ats = ATSType.ASHBY
+    # Only the API read is conditional: a board read from its embed view
+    # carries no validators.
+    conditional_reads = True
 
     async def afetch(self) -> list[Job]:
         url = API_TEMPLATE.format(slug=self.company_slug)
@@ -112,11 +116,14 @@ class AshbyScraper(BaseScraper):
         async with self.make_fetcher() as fetch:
             organization: dict[str, Any] | None = None
             try:
-                payload = await fetch.get_json(url)
+                response = await conditional_get(fetch, url, self.validators)
+                payload = response.json()
+                self.validators = response_validators(response)
             except CompanyNotFoundError:
                 # The API is off for this board, or the board is gone. The
                 # embed view tells which: it answers 404 for a board that no
                 # longer exists.
+                self.validators = None
                 data = _app_data(await fetch.get_text(board_url + EMBED_QUERY), board_url)
                 organization = data.get("organization")
                 items = await self._hosted_board_items(fetch, board_url, data.get("jobBoard"))

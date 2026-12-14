@@ -72,6 +72,12 @@ class BaseScraper(ABC):
     #: Scrapers whose constructor does not take it accept it as an attribute.
     transport: httpx.AsyncBaseTransport | None = None
 
+    #: The listing read honours ``validators``: given those of the last read
+    #: (``etag``, ``last_modified``), it raises
+    #: :class:`~ats_scrapers.exceptions.NotModifiedError` while the listing is
+    #: unchanged, and after a full read ``validators`` holds the board's new ones.
+    conditional_reads: ClassVar[bool] = False
+
     def __init__(
         self,
         company_slug: str,
@@ -80,12 +86,14 @@ class BaseScraper(ABC):
         include_descriptions: bool = True,
         proxy: str | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
+        validators: dict[str, str] | None = None,
     ) -> None:
         self.company_slug = company_slug
         self.timeout = timeout
         self.include_descriptions = include_descriptions
         self.proxy = proxy
         self.transport = transport
+        self.validators = validators
 
     @abstractmethod
     async def afetch(self) -> list[Job]:
