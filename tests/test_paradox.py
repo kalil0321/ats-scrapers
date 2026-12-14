@@ -343,6 +343,9 @@ class _CountingPacer:
     def hold(self, url: str, seconds: float) -> None:
         self.held.append((url, seconds))
 
+    def slow(self, url: str) -> None:
+        return None
+
     async def wait(self, url: str, *, timeout: float | None = None) -> None:
         self.urls.append(url)
 

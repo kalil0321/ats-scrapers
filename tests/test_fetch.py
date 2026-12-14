@@ -763,6 +763,44 @@ def test_host_pacer_spaces_starts_per_host(monkeypatch: pytest.MonkeyPatch) -> N
     assert starts == [("a.test", 100.0), ("a.test", 100.5), ("a.test", 101.0), ("b.test", 101.0)]
 
 
+def test_host_pacer_spaces_a_group_a_site_refused_further_apart(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ats_scrapers.fetch import HostPacer
+
+    now = _fake_clock(monkeypatch)
+    pacer = HostPacer(2.0)
+    starts: list[tuple[str, float]] = []
+
+    async def main() -> None:
+        await pacer.wait("https://a.test/jobs")
+        pacer.slow("https://a.test/jobs")
+        for host in ("a.test", "a.test", "b.test", "b.test"):
+            await pacer.wait(f"https://{host}/jobs")
+            starts.append((host, now[0]))
+
+    asyncio.run(main())
+
+    assert starts == [("a.test", 100.5), ("a.test", 101.5), ("b.test", 101.5), ("b.test", 102.0)]
+
+
+def test_host_pacer_slows_a_group_at_most_eight_times(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ats_scrapers.fetch import HostPacer
+
+    now = _fake_clock(monkeypatch)
+    pacer = HostPacer(2.0)
+    for _ in range(6):
+        pacer.slow("https://a.test/jobs")
+    starts: list[float] = []
+
+    async def main() -> None:
+        for _ in range(3):
+            await pacer.wait("https://a.test/jobs")
+            starts.append(now[0])
+
+    asyncio.run(main())
+
+    assert starts == [100.0, 104.0, 108.0]
+
+
 def test_host_pacer_groups_hosts_by_key(monkeypatch: pytest.MonkeyPatch) -> None:
     from ats_scrapers.fetch import HostPacer
 

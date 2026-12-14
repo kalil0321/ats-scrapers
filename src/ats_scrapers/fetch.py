@@ -613,6 +613,8 @@ class HostPacer:
         if per_second <= 0:
             raise ValueError("per_second must be positive")
         self._interval = 1.0 / per_second
+        # Groups a site asked to slow down, with their own interval.
+        self._intervals: dict[str, float] = {}
         self._key = key or (lambda host: host)
         self._lock = threading.Lock()
         self._next_start: dict[str, float] = {}
@@ -630,7 +632,7 @@ class HostPacer:
         with self._lock:
             now = time.monotonic()
             free = max(0.0, self._next_start.get(group, now) - now)
-            return free + self._waiting.get(group, 0) * self._interval
+            return free + self._waiting.get(group, 0) * self._intervals.get(group, self._interval)
 
     def hold(self, url: str, seconds: float) -> None:
         """Start no request of ``url``'s group for ``seconds``, as when the
@@ -640,6 +642,14 @@ class HostPacer:
             until = time.monotonic() + seconds
             if self._next_start.get(group, 0.0) < until:
                 self._next_start[group] = until
+
+    def slow(self, url: str, *, most: float = 8.0) -> None:
+        """Space ``url``'s group twice as far apart, up to ``most`` times the
+        pacer's interval, as a site that refused a request at this pace asks."""
+        group = self._group(url)
+        with self._lock:
+            current = self._intervals.get(group, self._interval)
+            self._intervals[group] = min(current * 2, self._interval * most)
 
     def _queue(self, url: str, change: int) -> None:
         group = self._group(url)
@@ -657,7 +667,7 @@ class HostPacer:
             now = time.monotonic()
             next_start = self._next_start.get(group, now)
             if now >= next_start:
-                self._next_start[group] = now + self._interval
+                self._next_start[group] = now + self._intervals.get(group, self._interval)
                 return 0.0
             return next_start - now
 
