@@ -7,6 +7,11 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- Ping An careers scraper: the openings of the whole group on the social
+  hiring page of `talent.pingan.com`, with their text, city and last
+  change. Openings of Ping An Bank, Lufax and OneConnect carry those names.
+  The list keeps openings nobody closed (2018 intern programmes among them):
+  those unchanged for a year are left out unless `max_age_days` says otherwise.
 - Shopify careers scraper: every role listed on `shopify.com/careers`, with
   each place as an entry (country of "Remote - Ireland" and the like), and the
   text, posting date and employment type from each role's page. A role whose
@@ -68,6 +73,12 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 - Jobtoolz career sites, on employers' own domains and on `jobtoolz.com`
   (`jobtoolz`).
 - BITE career sites, on employers' own hosts (`bite`).
+- Paradox career sites, on employers' own hosts (`paradox`). Postings Paradox
+  copies from the employer's other ATS are left out.
+- Schema.org posting data with raw line breaks inside its strings is read.
+- Employers' own career sites whose sitemaps list job pages carrying
+  schema.org JobPosting data (`career_site`). robots.txt is read for each
+  host, and a posting past its `validThrough` day is left out.
 - onlyfy career pages (`onlyfy`).
 - Pandapé career pages (`pandape`).
 - CareerPlug hiring sites (`careerplug`).

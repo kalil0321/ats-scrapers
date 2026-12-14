@@ -31,8 +31,8 @@ SourceKind = Literal["ats", "company_site", "gov_board", "job_board"]
 HEADLINE_KINDS: Final[frozenset[str]] = frozenset({"ats", "company_site"})
 
 COMPANY_SITES: Final[frozenset[str]] = frozenset({
-    "amazon", "apple", "bending_spoons", "bytedance", "google", "jd", "meta",
-    "shopify", "tesla", "tiktok", "uber",
+    "amazon", "apple", "bending_spoons", "bytedance", "career_site", "google", "jd",
+    "meta", "pingan", "shopify", "tesla", "tiktok", "uber",
 })
 
 GOV_BOARDS: Final[frozenset[str]] = frozenset({

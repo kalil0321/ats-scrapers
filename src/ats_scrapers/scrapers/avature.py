@@ -66,7 +66,7 @@ from urllib.parse import parse_qs, parse_qsl, urlencode, urljoin, urlparse, urlu
 
 import httpx
 
-from ats_scrapers.cloud_browser import CloudBrowser
+from ats_scrapers.cloud_browser import CloudBrowser, PageStatusError, RenderedPage
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.fetch import HostPacer, certificate_error
 from ats_scrapers.models import ATSType, Job
@@ -77,11 +77,12 @@ from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 PAGE_SIZE = 12  # Avature's default page size.
 MAP_PAGE_SIZE = 30  # SearchJobsMaps pages use a different offset scheme.
 MAX_PAGES = 1_000  # Runaway guard; a walk also stops on a page with no new jobs.
-# Job pages of a board read in the cloud browser go through it one at a time:
-# the browser has one address, which Avature refuses (406) or challenges once
-# its pages overlap. At most this many per scraper, so a board's backlog of
-# pages without a description is read over several runs.
-BROWSER_DETAIL_PAGES = 600
+# Job pages of a board read in the cloud browser load one at a time in each
+# session, at the turns of the pace every browser page keeps (see
+# BROWSER_PAGE_INTERVAL). ``detail_browsers`` add sessions, so a page loads
+# while the next one waits for its turn. At most this many per scraper: a
+# guard against a runaway board, not a budget.
+BROWSER_DETAIL_PAGES = 20_000
 # Pages a walk asks for ahead of the one it reads, once two pages showed how
 # the search pages: a board of thousands of jobs is otherwise read one page at
 # a time, a page every few seconds. Pages past the end are not read.
@@ -108,6 +109,10 @@ ROUTE_REST_SECONDS = 300.0
 DETAIL_CONCURRENCY = 6
 # Listing pages a cloud browser renders at once.
 BROWSER_DETAIL_CONCURRENCY = 4
+# Seconds between the starts of page loads in cloud browsers, all boards
+# together. Avature refused an address after a minute of some 80 pages, and
+# took 55 a minute for half an hour.
+BROWSER_PAGE_INTERVAL = 1.5
 # Listing pages requested at once; slices of a large board are read in parallel.
 LISTING_CONCURRENCY = 4
 # Tenants that cap the listing answer 406 to an offset at or past this, or
@@ -128,6 +133,9 @@ _SORT_KEY = "postedDate"
 _SORT_PARAM_RE = re.compile(r'\bname="((?:job|pipeline|project|folder)Sort)"')
 # Every portal page names itself in ``<meta name="avature.portal.id">`` and the like.
 _PORTAL_META_RE = re.compile(r"""name=["']avature\.portal\.""", re.IGNORECASE)
+# The AWS WAF challenge page, which reloads itself as the page asked for once
+# its script has run.
+_WAF_CHALLENGE_RE = re.compile(r"\b(?:gokuProps|awsWafCookieDomainList)\b")
 # Serves the values of a search filter that the form loads as you type.
 _OPTIONS_API = "_wizardPortalDatasetSingleColumnOptionsSearchApi"
 
@@ -250,6 +258,55 @@ class _UntrustedTenantError(Exception):
     """The tenant's certificate could not be verified."""
 
 
+class _BrowserPace:
+    """Spaces page loads in cloud browsers, and holds them all while Avature
+    refuses the browsers' address: pages retried one by one through the
+    refusal keep the address refused."""
+
+    def __init__(self) -> None:
+        self._next = 0.0
+        self._rest_until = 0.0
+        # Job pages take their turns from get_description threads, each on a
+        # loop of its own.
+        self._lock = threading.Lock()
+
+    def rest(self) -> None:
+        self._rest_until = time.monotonic() + ROUTE_REST_SECONDS
+
+    async def turn(self) -> None:
+        while True:
+            with self._lock:
+                now = time.monotonic()
+                resting = self._rest_until - now
+                if resting <= 0:
+                    start = max(now, self._next)
+                    self._next = start + BROWSER_PAGE_INTERVAL
+            if resting > 0:
+                await asyncio.sleep(resting)
+                continue
+            await asyncio.sleep(start - now)
+            # A refusal while this page waited for its turn holds it too.
+            if self._rest_until <= time.monotonic():
+                return
+
+
+# Sessions of a browser provider leave through shared addresses, picked by
+# destination: boards read in separate sessions still load their pages from
+# one address, which Avature counts and refuses for all of them.
+_BROWSER_PACES: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _BrowserPace] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _browser_pace() -> _BrowserPace:
+    """The pace of every board read in a cloud browser on the running loop."""
+    loop = asyncio.get_running_loop()
+    pace = _BROWSER_PACES.get(loop)
+    if pace is None:
+        pace = _BROWSER_PACES[loop] = _BrowserPace()
+    return pace
+
+
 class _OffsetCapError(Exception):
     """The listing refused an offset at or past ``OFFSET_CAP``."""
 
@@ -357,6 +414,8 @@ class AvatureScraper(BaseScraper):
     for tenants on custom domains (``"https://careers.ibm.com/en_US"``).
 
     ``cloud_browser`` loads the boards that refuse both httpx and httpcloak.
+    ``detail_browsers`` are more sessions for the job pages of a board read in
+    it: each loads one page at a time, at the turns of the browser pace.
     ``pacer`` spaces the requests sent through httpx and httpcloak, shared with
     any other scraper given the same pacer: Avature refuses an address that
     sends too many, on every tenant.
@@ -380,6 +439,7 @@ class AvatureScraper(BaseScraper):
         pacer: HostPacer | None = None,
         proxies: Sequence[str | None] | None = None,
         pacers: Sequence[HostPacer | None] | None = None,
+        detail_browsers: Sequence[CloudBrowser] = (),
     ) -> None:
         routes = list(proxies) if proxies else [proxy]
         if pacers is not None and len(pacers) != len(routes):
@@ -396,6 +456,13 @@ class AvatureScraper(BaseScraper):
                 f"not {type(cloud_browser).__name__}"
             )
         self.cloud_browser = cloud_browser
+        for browser in detail_browsers:
+            if not isinstance(browser, CloudBrowser):
+                raise TypeError(
+                    "detail_browsers must hold CloudBrowser instances, "
+                    f"not {type(browser).__name__}"
+                )
+        self.detail_browsers = tuple(detail_browsers)
         self.pacer = pacer
         self._routes = [
             _Route(
@@ -411,6 +478,15 @@ class AvatureScraper(BaseScraper):
         self._detail_finalizers: list[weakref.finalize] = []
         self._browser_detail_lock = threading.Lock()
         self._browser_details = 0
+        # Sessions free to load a job page: get_description runs in threads.
+        self._detail_pool = threading.Condition()
+        self._idle_browsers: list[CloudBrowser] | None = None
+        self._warm_browsers: set[int] = set()
+        # The board's first search page, which a new detail session loads first.
+        self._board_url: str | None = None
+        # The pace of the board's listing: its job pages load from the same
+        # addresses, so they take turns with every browser page.
+        self._page_pace: _BrowserPace | None = None
         slug = company_slug.strip()
         if slug.startswith(("http://", "https://")):
             self.company_slug = require_http_url(slug, provider="AvatureScraper")
@@ -434,19 +510,70 @@ class AvatureScraper(BaseScraper):
             self._read_detail_sync(job, self._get_page_via_httpcloak_sync)
         browser = self.cloud_browser
         if not job.description and browser is not None and reader in (None, "browser"):
+            self._read_detail_in_pool(browser, job)
+        return job.description
 
-            async def run() -> None:
-                await self._read_detail(job, lambda url: self._get_detail_via_browser(browser, url))
-
-            with self._browser_detail_lock:
-                if self._browser_details >= BROWSER_DETAIL_PAGES:
+    def _read_detail_in_pool(self, main: CloudBrowser, job: Job) -> None:
+        """Read ``job``'s page in a session no other job page is loading in. A
+        detail session that cannot load the board leaves the pool; ``main``
+        never does, so the read always finds one."""
+        while True:
+            with self._detail_pool:
+                if self._idle_browsers is None:
+                    # The last is taken first: the main session, already past
+                    # the challenge, then new sessions only as reads overlap.
+                    self._idle_browsers = [*reversed(self.detail_browsers), main]
+                while not self._idle_browsers:
+                    self._detail_pool.wait()
+                browser = self._idle_browsers.pop()
+            usable = False
+            try:
+                with self._browser_detail_lock:
+                    capped = self._browser_details >= BROWSER_DETAIL_PAGES
+                if capped:
+                    usable = True
                     # A failed read: the caller keeps a cached text.
                     raise ScraperError(
                         f"Avature ({self.company_slug}): {BROWSER_DETAIL_PAGES} job pages "
                         "already read in the cloud browser"
                     )
-                self._run_sync(run())
-        return job.description
+                usable = self._run_sync(self._read_in_session(browser, job))
+                if usable:
+                    return
+            finally:
+                with self._detail_pool:
+                    if usable or browser is main:
+                        self._idle_browsers.append(browser)
+                    self._detail_pool.notify()
+
+    async def _read_in_session(self, browser: CloudBrowser, job: Job) -> bool:
+        """Read ``job``'s page in ``browser``; False when it cannot load the board."""
+        if not await self._warm_up(browser, self._board_url or str(job.url)):
+            return False
+        await self._read_detail(job, lambda url: self._get_detail_via_browser(browser, url))
+        return True
+
+    async def _warm_up(self, browser: CloudBrowser, url: str) -> bool:
+        """Whether ``browser`` can load the board's job pages. A new session's
+        first page can come back as the AWS WAF challenge, so a detail session
+        loads ``url`` first, once more if the challenge had not passed; False
+        when it fails or the challenge stays."""
+        if browser is self.cloud_browser or id(browser) in self._warm_browsers:
+            return True
+        try:
+            for _ in range(2):
+                if not _is_waf_challenge((await self._render_paced(browser, url)).html):
+                    break
+            else:
+                raise ScraperError(f"Avature ({self.company_slug}): the AWS WAF challenge did not pass")
+        except Exception as exc:
+            logger.warning(
+                "Avature (%s): a detail session could not load the board: %s: %s",
+                self.company_slug, type(exc).__name__, exc,
+            )
+            return False
+        self._warm_browsers.add(id(browser))
+        return True
 
     def close(self) -> None:
         """Release the connections ``get_description`` keeps open."""
@@ -839,6 +966,7 @@ class AvatureScraper(BaseScraper):
         lists can split a capped board.
         """
         sem = asyncio.Semaphore(BROWSER_DETAIL_CONCURRENCY)
+        pace = self._page_pace = _browser_pace()
 
         async def page(url: str, offset: int) -> tuple[str, str]:
             at_cap = offset >= OFFSET_CAP
@@ -849,9 +977,17 @@ class AvatureScraper(BaseScraper):
             while True:
                 try:
                     async with sem:
+                        await pace.turn()
                         rendered = await browser.render(url)
+                    if not at_cap and _is_waf_challenge(rendered.html):
+                        # The render ended before the challenge reloaded the
+                        # page, as the first one in a new session can.
+                        raise ScraperError(f"Avature ({base}): the AWS WAF challenge did not pass")
                     return rendered.html, rendered.url or url
                 except Exception as exc:
+                    # Past the cap, 406 is the cap's answer.
+                    if not at_cap and isinstance(exc, PageStatusError) and exc.status == 406:
+                        pace.rest()
                     wait = next(waits, None)
                     if wait is None:
                         # The bundled browsers raise on the 406 refusal.
@@ -864,43 +1000,55 @@ class AvatureScraper(BaseScraper):
                     # render. The wait leaves the browser to other pages.
                     await asyncio.sleep(wait)
 
-        options = _options_in_browser(browser, _paginated_search_url(base, 0), self.timeout)
+        options = _paced(
+            _options_in_browser(browser, _paginated_search_url(base, 0), self.timeout), pace,
+        )
         all_jobs = await self._read_board(page, options, base, company)
         self._reader = "browser"
+        self._board_url = board_url = _paginated_search_url(base, 0)
 
         if self.include_descriptions:
-            # Job pages go one at a time: see BROWSER_DETAIL_PAGES.
-            sem = asyncio.Semaphore(1)
-            await asyncio.gather(*(
-                self._enrich_with_detail_via_browser(browser, sem, job)
-                for job in all_jobs
-            ))
-        return all_jobs
+            pending = iter(all_jobs)
 
-    async def _enrich_with_detail_via_browser(
-        self, browser: CloudBrowser, sem: asyncio.Semaphore, job: Job,
-    ) -> None:
-        # The whole read holds the semaphore: a job's widget renders before the
-        # next job's page, so pages alone cannot spend the cap.
-        async with sem:
-            if self._browser_details < BROWSER_DETAIL_PAGES:
-                await self._read_detail(
-                    job, lambda url: self._get_detail_via_browser(browser, url),
-                )
+            async def read_with(session: CloudBrowser) -> None:
+                # One job at a time, its widget included: see BROWSER_DETAIL_PAGES.
+                if not await self._warm_up(session, board_url):
+                    return
+                for job in pending:
+                    if self._browser_details >= BROWSER_DETAIL_PAGES:
+                        return
+                    await self._read_detail(
+                        job, lambda url: self._get_detail_via_browser(session, url),
+                    )
+
+            await asyncio.gather(*(read_with(s) for s in (browser, *self.detail_browsers)))
+        return all_jobs
 
     async def _get_detail_via_browser(self, browser: CloudBrowser, url: str) -> str | None:
         """A job page, or the widget it loads its body from, rendered in the
         browser and counted against ``BROWSER_DETAIL_PAGES``; None past it."""
-        if self._browser_details >= BROWSER_DETAIL_PAGES:
-            return None
-        self._browser_details += 1
-        return await self._get_page_via_browser(browser, url)
-
-    async def _get_page_via_browser(self, browser: CloudBrowser, url: str) -> str | None:
+        with self._browser_detail_lock:
+            if self._browser_details >= BROWSER_DETAIL_PAGES:
+                return None
+            self._browser_details += 1
         try:
-            return (await browser.render(url)).html
+            return (await self._render_paced(browser, url)).html
         except Exception:
             return None  # Detail enrichment is best-effort; keep the search row.
+
+    async def _render_paced(self, browser: CloudBrowser, url: str) -> RenderedPage:
+        """``url`` rendered at its turn of the board's pace; a 406 rests every
+        browser page."""
+        pace = self._page_pace
+        if pace is None:
+            pace = self._page_pace = _browser_pace()
+        await pace.turn()
+        try:
+            return await browser.render(url)
+        except PageStatusError as exc:
+            if exc.status == 406:
+                pace.rest()
+            raise
 
     async def _read_detail(
         self, job: Job, get: Callable[[str], Awaitable[str | None]],
@@ -1559,6 +1707,8 @@ def _options_in_browser(
     async def options(endpoint: str, body: dict[str, Any]) -> Any:
         async def post(page: Any) -> Any:
             response = await page.goto(start, wait_until="domcontentloaded", timeout=ms)
+            if getattr(response, "status", None) == 406:
+                raise PageStatusError(f"Avature: answered 406 for {start}", status=406)
             if response is not None and response.headers.get("x-amzn-waf-action") == "challenge":
                 # The challenge solves itself, then reloads the page. A page
                 # that never goes quiet is asked all the same.
@@ -1567,11 +1717,39 @@ def _options_in_browser(
             return await page.evaluate(_POST_JSON_IN_PAGE, [endpoint, body, ms])
 
         answer = await run_page(post)
+        if isinstance(answer, dict) and answer.get("status") == 406:
+            raise PageStatusError(f"Avature: answered 406 for {endpoint}", status=406)
         if not isinstance(answer, dict) or answer.get("status") != 200:
             return None
         return json.loads(str(answer.get("text") or ""))
 
     return options
+
+
+def _paced(options: _OptionsFetch | None, pace: _BrowserPace) -> _OptionsFetch | None:
+    """``options`` taking turns with the board's pages: each call loads one.
+    A call refused (406) is asked again once the pace has rested: a filter
+    whose values never come is left out of the split."""
+    if options is None:
+        return None
+    fetch = options
+
+    async def paced(endpoint: str, body: dict[str, Any]) -> Any:
+        waits = iter(BROWSER_RETRY_WAITS)
+        while True:
+            await pace.turn()
+            try:
+                return await fetch(endpoint, body)
+            except PageStatusError as exc:
+                if exc.status != 406:
+                    raise
+                pace.rest()
+                wait = next(waits, None)
+                if wait is None:
+                    raise
+            await asyncio.sleep(wait)
+
+    return paced
 
 
 def _datasources(soup: Any) -> dict[str, dict[str, Any]]:
@@ -1692,6 +1870,10 @@ def _is_detail_href(href: str) -> bool:
         return False
     path = f"{parsed.path}/"
     return any(f"/{page}/" in path for page in _DETAIL_PAGES)
+
+
+def _is_waf_challenge(html_text: str) -> bool:
+    return bool(_WAF_CHALLENGE_RE.search(html_text)) and not _PORTAL_META_RE.search(html_text)
 
 
 def _check_empty_listing(html_text: str, page_url: str, base: str) -> None:

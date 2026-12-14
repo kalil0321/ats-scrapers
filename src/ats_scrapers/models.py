@@ -101,6 +101,8 @@ class ATSType(StrEnum):
     ONLYFY = "onlyfy"
     ORACLE = "oracle"
     PAGEUP = "pageup"
+    # Paradox career sites, on employers' own hosts (careers.example.com).
+    PARADOX = "paradox"
     # Pandapé career pages ({company}.pandape.infojobs.com.br).
     PANDAPE = "pandape"
     PAYCOM = "paycom"
@@ -133,6 +135,7 @@ class ATSType(StrEnum):
     GOOGLE = "google"
     JD = "jd"
     META = "meta"
+    PINGAN = "pingan"
     SHOPIFY = "shopify"
     TESLA = "tesla"
     TIKTOK = "tiktok"
@@ -182,6 +185,9 @@ class ATSType(StrEnum):
     # Radancy TalentBrew career sites on the employer's own domain.
     TALENTBREW = "talentbrew"
     TEAMTAILOR = "teamtailor"
+    # Employers' own career sites whose sitemaps list job pages that carry
+    # schema.org JobPosting data.
+    CAREER_SITE = "career_site"
     CUSTOM = "custom"
 
 

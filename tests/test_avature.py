@@ -18,11 +18,14 @@ These tests pin:
 
 from __future__ import annotations
 
+import asyncio
 import html
+import itertools
 import json
 import logging
 import socket
 import sys
+import time
 from datetime import datetime
 from types import SimpleNamespace
 from urllib.parse import parse_qsl, urlencode
@@ -31,6 +34,7 @@ import httpx
 import pytest
 
 from ats_scrapers import CloudBrowser, RenderedPage, get_scraper_for_url
+from ats_scrapers.cloud_browser import PageStatusError
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType
 from ats_scrapers.scrapers import AvatureScraper, ScraperRegistry, get_scraper
@@ -44,6 +48,7 @@ def _fast_retries(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(av, "RETRY_BASE_DELAY", 0.0)
     monkeypatch.setattr(av, "RATE_LIMIT_WAITS", (0.0, 0.0))
     monkeypatch.setattr(av, "BROWSER_RETRY_WAITS", ())
+    monkeypatch.setattr(av, "BROWSER_PAGE_INTERVAL", 0.0)
 
 
 # Avature now enriches each job with a per-job ``/careers/JobDetail/...``
@@ -910,6 +915,175 @@ def test_a_listing_page_the_browser_failed_to_load_is_rendered_again(
     assert browser.requested.count(_url("acme", 12)) == 5
 
 
+_WAF_CHALLENGE_PAGE = (
+    '<html><head><script src="https://x.token.awswaf.com/x/challenge.js"></script>'
+    "<script>window.awsWafCookieDomainList = []; window.gokuProps = {};</script></head></html>"
+)
+
+
+class ChallengedBrowser(FakeBrowser):
+    """:class:`FakeBrowser` returning the AWS WAF challenge page for the first
+    ``challenges`` renders of ``url``."""
+
+    def __init__(self, pages: dict[str, RenderedPage], url: str, challenges: int) -> None:
+        super().__init__(pages)
+        self.url, self.challenges = url, challenges
+
+    async def render(self, url: str) -> RenderedPage:
+        if url == self.url and self.challenges:
+            self.challenges -= 1
+            self.requested.append(url)
+            return RenderedPage(html=_WAF_CHALLENGE_PAGE, url=url)
+        return await super().render(url)
+
+
+@pytest.mark.parametrize("offset", [0, 12])
+def test_a_challenge_page_the_browser_returned_is_rendered_again(
+    challenged, monkeypatch, offset,
+) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setattr(av, "BROWSER_RETRY_WAITS", (0.0,))
+    browser = ChallengedBrowser(_listing_pages(15), _url("acme", offset), challenges=1)
+
+    jobs = AvatureScraper("acme", cloud_browser=browser, include_descriptions=False).fetch()
+
+    assert _ids(jobs) == {str(i) for i in range(15)}
+    assert browser.requested.count(_url("acme", offset)) == 2
+
+
+def test_a_board_whose_challenge_does_not_pass_in_the_browser_fails(
+    challenged, monkeypatch,
+) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setattr(av, "BROWSER_RETRY_WAITS", (0.0,))
+    browser = ChallengedBrowser(_listing_pages(15), _url("acme", 12), challenges=2)
+
+    with pytest.raises(
+        ScraperError, match=r"offset=12 could not be loaded after 12 jobs: .*challenge did not pass",
+    ):
+        AvatureScraper("acme", cloud_browser=browser, include_descriptions=False).fetch()
+
+
+def test_a_portal_page_that_loads_the_challenge_script_is_read_once(challenged) -> None:
+    script = "<script>window.gokuProps = {};</script>"
+    pages = {
+        url: RenderedPage(
+            html=f'<meta name="avature.portal.id" content="1">{script}{page.html}', url=page.url,
+        )
+        for url, page in _listing_pages(15).items()
+    }
+    browser = FakeBrowser(pages)
+
+    jobs = AvatureScraper("acme", cloud_browser=browser, include_descriptions=False).fetch()
+
+    assert _ids(jobs) == {str(i) for i in range(15)}
+    assert browser.requested.count(_url("acme", 12)) == 1
+
+
+class RefusingBrowser(FakeBrowser):
+    """:class:`FakeBrowser` refusing (406) the first ``refusals`` renders of ``url``."""
+
+    def __init__(self, pages: dict[str, RenderedPage], url: str, refusals: int) -> None:
+        super().__init__(pages)
+        self.url, self.refusals = url, refusals
+        self.starts: list[tuple[str, float]] = []
+
+    async def render(self, url: str) -> RenderedPage:
+        self.starts.append((url, time.monotonic()))
+        if url == self.url and self.refusals:
+            self.refusals -= 1
+            self.requested.append(url)
+            raise PageStatusError(f"Browser: answered 406 for {url}", status=406)
+        return await super().render(url)
+
+
+def test_a_refused_page_is_loaded_again_once_the_board_has_rested(
+    challenged, monkeypatch,
+) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setattr(av, "BROWSER_RETRY_WAITS", (0.0,))
+    monkeypatch.setattr(av, "ROUTE_REST_SECONDS", 0.3)
+    browser = RefusingBrowser(_listing_pages(15), _url("acme", 12), refusals=1)
+
+    jobs = AvatureScraper("acme", cloud_browser=browser, include_descriptions=False).fetch()
+
+    assert _ids(jobs) == {str(i) for i in range(15)}
+    refused, again = [at for url, at in browser.starts if url == _url("acme", 12)]
+    assert again - refused >= 0.3
+
+
+@pytest.mark.parametrize(("offset", "rests"), [(12, 1), (24, 0)])
+def test_only_a_refusal_under_the_cap_rests_the_board(
+    challenged, monkeypatch, offset_cap, offset, rests,
+) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setattr(av, "MAX_RETRIES", 3)
+    monkeypatch.setattr(av, "BROWSER_RETRY_WAITS", (0.0,))
+    monkeypatch.setattr(av, "ROUTE_REST_SECONDS", 0.0)
+    calls = []
+    rest = av._BrowserPace.rest
+
+    def counted(self) -> None:
+        calls.append(self)
+        rest(self)
+
+    monkeypatch.setattr(av._BrowserPace, "rest", counted)
+    browser = RefusingBrowser(_listing_pages(30), _url("acme", offset), refusals=1)
+
+    jobs = AvatureScraper("acme", cloud_browser=browser, include_descriptions=False).fetch()
+
+    assert _ids(jobs) == {str(i) for i in range(30)}
+    assert len(calls) == rests
+
+
+def test_pages_of_a_board_start_the_interval_apart(monkeypatch) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setattr(av, "BROWSER_PAGE_INTERVAL", 0.05)
+    pace = av._BrowserPace()
+    starts: list[float] = []
+
+    async def take() -> None:
+        await pace.turn()
+        starts.append(time.monotonic())
+
+    async def main() -> None:
+        await asyncio.gather(*(take() for _ in range(4)))
+
+    asyncio.run(main())
+
+    assert min(later - earlier for earlier, later in itertools.pairwise(starts)) >= 0.04
+
+
+def test_boards_read_on_one_loop_share_the_browser_pace() -> None:
+    import ats_scrapers.scrapers.avature as av
+
+    async def twice() -> tuple[object, object]:
+        return av._browser_pace(), av._browser_pace()
+
+    first, second = asyncio.run(twice())
+
+    assert first is second
+    assert asyncio.run(twice())[0] is not first
+
+
+def test_a_refusal_holds_a_page_already_waiting_for_its_turn(monkeypatch) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setattr(av, "BROWSER_PAGE_INTERVAL", 0.1)
+    monkeypatch.setattr(av, "ROUTE_REST_SECONDS", 0.3)
+    pace = av._BrowserPace()
+
+    async def main() -> float:
+        await pace.turn()
+        start = time.monotonic()
+        waiting = asyncio.ensure_future(pace.turn())
+        await asyncio.sleep(0.02)
+        pace.rest()
+        await waiting
+        return time.monotonic() - start
+
+    assert asyncio.run(main()) >= 0.3
+
+
 def test_a_browser_failure_at_the_cap_is_rendered_again_before_it_counts_as_the_cap(
     challenged, monkeypatch, offset_cap,
 ) -> None:
@@ -1105,6 +1279,187 @@ def test_a_browser_fetch_counts_widget_renders_against_the_cap(
     assert len(read) == 4
     assert len([url for url in browser.requested if url != listing]) == 5
     assert sum(1 for job in read if job.description) == 2
+
+
+class _SharedLoad:
+    """Pages loading at once across several browsers."""
+
+    def __init__(self) -> None:
+        self.now = 0
+        self.most = 0
+
+
+class _CountedBrowser(_OneAtATimeBrowser):
+    """One page at a time, counting with the other browsers of ``load``."""
+
+    def __init__(self, pages: dict[str, RenderedPage], load: _SharedLoad) -> None:
+        super().__init__(pages)
+        self.load = load
+
+    async def render(self, url: str) -> RenderedPage:
+        self.load.now += 1
+        self.load.most = max(self.load.most, self.load.now)
+        try:
+            return await super().render(url)
+        finally:
+            self.load.now -= 1
+
+
+def test_job_pages_spread_over_the_detail_sessions_one_at_a_time_each() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    urls = [f"https://acme.avature.net/careers/JobDetail/Engineer/{i}" for i in range(9)]
+    pages = {url: RenderedPage(html=_detail_page(f"Posting {i}."), url=url) for i, url in enumerate(urls)}
+    load = _SharedLoad()
+    main, *extra = [_CountedBrowser(pages, load) for _ in range(3)]
+    scraper = AvatureScraper("acme", cloud_browser=main, detail_browsers=extra)
+    scraper._reader = "browser"
+    jobs = scraper._parse_page(
+        "".join(f'<a href="{url}">Engineer {i}</a>' for i, url in enumerate(urls)),
+        "https://acme.avature.net", "acme",
+    )
+
+    with ThreadPoolExecutor(3) as pool:
+        texts = list(pool.map(scraper.get_description, jobs))
+
+    assert texts == [f"Posting {i}." for i in range(9)]
+    assert load.most > 1
+    assert all(browser.requested for browser in (main, *extra))
+
+
+def test_a_detail_session_that_cannot_load_the_board_leaves_the_pool() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    urls = [f"https://acme.avature.net/careers/JobDetail/Engineer/{i}" for i in range(4)]
+    main = _OneAtATimeBrowser(
+        {url: RenderedPage(html=_detail_page(f"Posting {i}."), url=url) for i, url in enumerate(urls)}
+    )
+    broken = FakeBrowser({})
+    scraper = AvatureScraper("acme", cloud_browser=main, detail_browsers=[broken])
+    scraper._reader = "browser"
+    jobs = scraper._parse_page(
+        "".join(f'<a href="{url}">Engineer {i}</a>' for i, url in enumerate(urls)),
+        "https://acme.avature.net", "acme",
+    )
+
+    with ThreadPoolExecutor(2) as pool:
+        texts = list(pool.map(scraper.get_description, jobs))
+
+    assert texts == [f"Posting {i}." for i in range(4)]
+    assert len(broken.requested) == 1
+
+
+def test_a_detail_session_left_on_the_challenge_leaves_the_pool() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    urls = [f"https://acme.avature.net/careers/JobDetail/Engineer/{i}" for i in range(4)]
+    pages = {url: RenderedPage(html=_detail_page(f"Posting {i}."), url=url) for i, url in enumerate(urls)}
+    main = _OneAtATimeBrowser(pages)
+
+    class Challenged(FakeBrowser):
+        async def render(self, url: str) -> RenderedPage:
+            self.requested.append(url)
+            return RenderedPage(html=_WAF_CHALLENGE_PAGE, url=url)
+
+    challenged = Challenged({})
+    scraper = AvatureScraper("acme", cloud_browser=main, detail_browsers=[challenged])
+    scraper._reader = "browser"
+    jobs = scraper._parse_page(
+        "".join(f'<a href="{url}">Engineer {i}</a>' for i, url in enumerate(urls)),
+        "https://acme.avature.net", "acme",
+    )
+
+    with ThreadPoolExecutor(2) as pool:
+        texts = list(pool.map(scraper.get_description, jobs))
+
+    assert texts == [f"Posting {i}." for i in range(4)]
+    # Loaded twice to let the challenge pass, then left out.
+    assert len(challenged.requested) == 2
+
+
+def test_a_board_read_in_the_browser_reads_its_job_pages_in_every_detail_session(
+    refused_to_httpcloak,
+) -> None:
+    listing = "https://acme.avature.net/careers/SearchJobs/?jobOffset=0&jobRecordsPerPage=12"
+    urls = [f"https://acme.avature.net/careers/JobDetail/Engineer/{i}" for i in range(8)]
+    pages = {
+        listing: RenderedPage(
+            html="".join(f'<a href="{url}">Engineer {i}</a>' for i, url in enumerate(urls)),
+            url=listing,
+        ),
+        **{url: RenderedPage(html=_detail_page(f"Posting {i}."), url=url) for i, url in enumerate(urls)},
+    }
+    load = _SharedLoad()
+    main, *extra = [_CountedBrowser(pages, load) for _ in range(3)]
+
+    read = AvatureScraper("acme", cloud_browser=main, detail_browsers=extra).fetch()
+
+    assert sorted(job.description for job in read) == sorted(f"Posting {i}." for i in range(8))
+    assert load.most > 1
+    # A detail session loads the board before its first job page.
+    assert all(browser.requested[0] == listing for browser in extra)
+
+
+def test_job_pages_take_turns_with_every_browser_page(monkeypatch) -> None:
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    import ats_scrapers.scrapers.avature as av
+
+    monkeypatch.setattr(av, "BROWSER_PAGE_INTERVAL", 0.05)
+    starts: list[float] = []
+
+    class TimedBrowser(FakeBrowser):
+        async def render(self, url: str) -> RenderedPage:
+            starts.append(time.monotonic())
+            return await super().render(url)
+
+    urls = [f"https://acme.avature.net/careers/JobDetail/Engineer/{i}" for i in range(6)]
+    pages = {url: RenderedPage(html=_detail_page(f"Posting {i}."), url=url) for i, url in enumerate(urls)}
+    main, *extra = [TimedBrowser(pages) for _ in range(3)]
+    scraper = AvatureScraper("acme", cloud_browser=main, detail_browsers=extra)
+    scraper._reader = "browser"
+    # The listing's pace, which the board's job pages share.
+    scraper._page_pace = av._BrowserPace()
+    jobs = scraper._parse_page(
+        "".join(f'<a href="{url}">Engineer {i}</a>' for i, url in enumerate(urls)),
+        "https://acme.avature.net", "acme",
+    )
+
+    with ThreadPoolExecutor(3) as pool:
+        texts = list(pool.map(scraper.get_description, jobs))
+
+    assert texts == [f"Posting {i}." for i in range(6)]
+    starts.sort()
+    assert all(later - earlier >= 0.04 for earlier, later in itertools.pairwise(starts))
+
+
+def test_a_job_page_refused_with_406_rests_every_browser_page(monkeypatch) -> None:
+    import time
+
+    import ats_scrapers.scrapers.avature as av
+    from ats_scrapers.cloud_browser import PageStatusError
+
+    monkeypatch.setattr(av, "ROUTE_REST_SECONDS", 60.0)
+
+    class RefusingBrowser(FakeBrowser):
+        async def render(self, url: str) -> RenderedPage:
+            raise PageStatusError(f"answered 406 for {url}", status=406)
+
+    scraper = AvatureScraper("acme", cloud_browser=RefusingBrowser({}))
+    scraper._reader = "browser"
+    scraper._page_pace = pace = av._BrowserPace()
+    [job] = scraper._parse_page(
+        '<a href="/careers/JobDetail/Engineer/1">Engineer</a>', "https://acme.avature.net", "acme",
+    )
+
+    assert scraper.get_description(job) is None
+    assert pace._rest_until > time.monotonic() + 30
+
+
+def test_detail_browsers_must_be_cloud_browsers() -> None:
+    with pytest.raises(TypeError, match="CloudBrowser"):
+        AvatureScraper("acme", detail_browsers=["wss://browser.example"])  # type: ignore[list-item]
 
 
 def test_cloud_browser_must_be_a_cloud_browser() -> None:
@@ -1953,6 +2308,50 @@ def test_browser_splits_a_capped_board_by_values_it_asks_the_board_for(
     assert board.value_requests == ["731"]
     # Asked from a page of the board, which holds the challenge's cookies.
     assert browser.opened == [_url("acme", 0)]
+
+
+@pytest.mark.parametrize("refused", ["page", "api"])
+def test_a_values_call_refused_in_the_browser_is_asked_again_after_the_rest(
+    challenged, offset_cap, monkeypatch, refused: str,
+) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setattr(av, "BROWSER_RETRY_WAITS", (0.0,))
+    monkeypatch.setattr(av, "ROUTE_REST_SECONDS", 0.0)
+    rests = []
+    rest = av._BrowserPace.rest
+
+    def counted(self) -> None:
+        rests.append(self)
+        rest(self)
+
+    monkeypatch.setattr(av._BrowserPace, "rest", counted)
+    jobs = [{"id": str(i), "731[]": "6040" if i % 2 else "6041"} for i in range(40)]
+    board = CappedBoard(jobs, {"731[]": ["6040", "6041"]}, cap=offset_cap, typed=("731[]",))
+
+    class RefusedOnce(PageBrowser):
+        refusals = 1
+
+        async def run_page(self, action):
+            if not self.refusals:
+                return await super().run_page(action)
+            self.refusals -= 1
+
+            class Refused:
+                async def goto(self, url: str, **kwargs):
+                    return SimpleNamespace(status=406 if refused == "page" else 200, headers={})
+
+                async def evaluate(self, script: str, arg):
+                    return {"status": 406, "text": ""}
+
+            return await action(Refused())
+
+    read = AvatureScraper(
+        "acme", cloud_browser=RefusedOnce(board), include_descriptions=False,
+    ).fetch()
+
+    assert _ids(read) == {str(i) for i in range(40)}
+    assert board.value_requests == ["731"]
+    assert len(rests) == 1
 
 
 def test_browser_that_runs_no_page_code_keeps_to_the_values_the_form_lists(

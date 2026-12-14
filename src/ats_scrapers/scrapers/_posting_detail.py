@@ -23,12 +23,13 @@ _LD_SCRIPT = re.compile(
 
 def job_posting(page: str) -> dict[str, Any]:
     for block in _LD_SCRIPT.finditer(page):
+        # Some templates leave raw line breaks inside strings (Paradox).
         try:
-            data = json.loads(block[1])
+            data = json.loads(block[1], strict=False)
         except ValueError:
             # Some posting templates also entity-encode the JSON quotes.
             try:
-                data = json.loads(html.unescape(block[1]))
+                data = json.loads(html.unescape(block[1]), strict=False)
             except ValueError:
                 continue
         entries = data if isinstance(data, list) else [data]

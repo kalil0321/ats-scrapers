@@ -28,6 +28,7 @@ from ats_scrapers.scrapers.brightermonday import BrighterMondayScraper
 from ats_scrapers.scrapers.builtin import BuiltInScraper
 from ats_scrapers.scrapers.bundesagentur import BundesagenturScraper
 from ats_scrapers.scrapers.bytedance import BytedanceScraper
+from ats_scrapers.scrapers.career_site import CareerSiteScraper
 from ats_scrapers.scrapers.careerplug import CareerPlugScraper
 from ats_scrapers.scrapers.catsone import CatsOneScraper
 from ats_scrapers.scrapers.clearcompany import ClearCompanyScraper
@@ -77,11 +78,13 @@ from ats_scrapers.scrapers.onlyfy import OnlyfyScraper
 from ats_scrapers.scrapers.oracle import OracleScraper
 from ats_scrapers.scrapers.pageup import PageUpScraper
 from ats_scrapers.scrapers.pandape import PandapeScraper
+from ats_scrapers.scrapers.paradox import ParadoxScraper
 from ats_scrapers.scrapers.paycom import PaycomScraper
 from ats_scrapers.scrapers.paylocity import PaylocityScraper
 from ats_scrapers.scrapers.peopleadmin import PeopleAdminScraper
 from ats_scrapers.scrapers.personio import PersonioScraper
 from ats_scrapers.scrapers.phenom import PhenomScraper
+from ats_scrapers.scrapers.pingan import PingAnScraper
 from ats_scrapers.scrapers.pinpoint import PinpointScraper
 from ats_scrapers.scrapers.programathor import ProgramathorScraper
 from ats_scrapers.scrapers.reachmee import ReachMeeScraper
@@ -142,6 +145,7 @@ __all__ = [
     "BundesagenturScraper",
     "BytedanceScraper",
     "CareerPlugScraper",
+    "CareerSiteScraper",
     "CatsOneScraper",
     "ClearCompanyScraper",
     "CornerstoneScraper",
@@ -189,11 +193,13 @@ __all__ = [
     "OracleScraper",
     "PageUpScraper",
     "PandapeScraper",
+    "ParadoxScraper",
     "PaycomScraper",
     "PaylocityScraper",
     "PeopleAdminScraper",
     "PersonioScraper",
     "PhenomScraper",
+    "PingAnScraper",
     "PinpointScraper",
     "ProgramathorScraper",
     "ReachMeeScraper",
