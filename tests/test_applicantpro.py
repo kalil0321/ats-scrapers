@@ -146,6 +146,7 @@ def test_fetches_structured_public_jobs(httpx_mock) -> None:
     assert job.country_iso == "US"
     assert job.region == "North America"
     assert job.is_remote is False
+    assert job.workplace_type == "onsite"
     assert job.salary_currency == "USD"
     assert job.salary_period == "YEAR"
     assert job.salary_min == 110_000
@@ -207,6 +208,7 @@ def test_remote_canadian_job_maps_geography_and_salary(httpx_mock) -> None:
     assert job.country_iso == "CA"
     assert job.region == "North America"
     assert job.is_remote is True
+    assert job.workplace_type == "remote"
     assert job.salary_currency == "CAD"
     assert job.salary_period == "HOUR"
     assert job.employment_type == "CONTRACT"

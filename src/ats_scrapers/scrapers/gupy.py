@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, ClassVar
 from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._engagement import engagement_from_label
+from ats_scrapers.scrapers._job_places import workplace_type as workplace_mode
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -189,6 +190,7 @@ class GupyScraper(BaseScraper):
             country_iso=country_iso,
             region="South America" if country_iso == "BR" else None,
             is_remote=_extract_is_remote(workplace_type),
+            workplace_type=workplace_mode(workplace_type),
             department=department,
             employment_type=employment_type,
             engagement_type=engagement_from_label(vacancy_type.removeprefix("vacancy_type_"))

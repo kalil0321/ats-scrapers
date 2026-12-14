@@ -51,7 +51,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import urlparse
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
-from ats_scrapers.models import ATSType, Job
+from ats_scrapers.models import ATSType, Job, WorkplaceType
 from ats_scrapers.scrapers._htmltree import parse_html
 from ats_scrapers.scrapers._source_timestamp import source_timestamp
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -80,6 +80,8 @@ _JOB_ROUTE = "portals/cats-careers/job"
 # part time, so it maps to no employment type.
 _CONTRACT_TYPES = frozenset({"contract", "contract-to-hire"})
 _FULLY_REMOTE = "fully remote"
+# ``remoteType`` values that name the arrangement; ``COVID-19`` does not.
+_WORKPLACES: dict[str, WorkplaceType] = {_FULLY_REMOTE: "remote", "hybrid remote": "hybrid"}
 
 
 @ScraperRegistry.register(ATSType.CATSONE)
@@ -200,6 +202,7 @@ class CatsOneScraper(BaseScraper):
             ats_id=number,
             location=_location(row, fields),
             is_remote=True if remote and remote.casefold() == _FULLY_REMOTE else None,
+            workplace_type=_WORKPLACES.get(remote.casefold()) if remote else None,
             salary_summary=_text(fields.get("salary")),
             employment_type=(
                 "CONTRACT" if kind and kind.casefold() in _CONTRACT_TYPES else None

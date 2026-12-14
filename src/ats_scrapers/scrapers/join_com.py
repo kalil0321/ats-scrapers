@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._company_website import with_company_website
+from ats_scrapers.scrapers._job_places import workplace_type
 from ats_scrapers.scrapers._source_timestamp import source_timestamp
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -322,6 +323,7 @@ class JoinComScraper(BaseScraper):
         # and anything else stay None.
         is_remote = None
         wp = item.get("workplaceType")
+        workplace = workplace_type(wp)
         if isinstance(wp, str):
             wp = wp.strip().upper()
             if wp == "REMOTE":
@@ -345,6 +347,7 @@ class JoinComScraper(BaseScraper):
             ats_id=str(item["id"]),
             location=location,
             is_remote=is_remote,
+            workplace_type=workplace,
             commitment=employment_type,
             posted_at=_parse_iso(item.get("publishedAt") or item.get("createdAt")),
             source_created_at=source_timestamp(item.get("createdAt")),

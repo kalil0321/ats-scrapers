@@ -285,17 +285,18 @@ def test_kind_of_hire(
 
 
 @pytest.mark.parametrize(
-    ("remote_type", "is_remote"),
-    [("Fully remote", True), ("Hybrid Remote", None), ("COVID-19", None), (None, None)],
+    ("remote_type", "is_remote", "workplace"),
+    [("Fully remote", True, "remote"), ("Hybrid Remote", None, "hybrid"), ("COVID-19", None, None), (None, None, None)],
 )
 def test_only_a_fully_remote_job_is_remote(
-    httpx_mock, remote_type: str | None, is_remote: bool | None
+    httpx_mock, remote_type: str | None, is_remote: bool | None, workplace: str | None
 ) -> None:
     _serve(httpx_mock, [_row(1, fields={"remoteType": remote_type})])
 
     job = _scraper().fetch()[0]
 
     assert job.is_remote is is_remote
+    assert job.workplace_type == workplace
     assert job.raw.get("remote_type") == remote_type
 
 

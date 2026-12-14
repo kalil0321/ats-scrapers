@@ -12,7 +12,7 @@ from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType, EmploymentType, Job, SalaryPeriod
 from ats_scrapers.scrapers._bs4 import bs4_soup
 from ats_scrapers.scrapers._htmltree import parse_html
-from ats_scrapers.scrapers._job_places import ISO3_TO_ISO2
+from ats_scrapers.scrapers._job_places import ISO3_TO_ISO2, workplace_type
 from ats_scrapers.scrapers._posting_detail import decode_references
 from ats_scrapers.scrapers._slug import require_host_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -376,6 +376,7 @@ class ApplicantProScraper(BaseScraper):
             country_iso=country_iso,
             region=_region(country_iso),
             is_remote=_is_remote(workplace),
+            workplace_type=workplace_type(workplace),
             salary_currency=salary_currency,
             salary_period=salary_period,
             salary_summary=salary_summary,

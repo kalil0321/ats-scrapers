@@ -110,6 +110,7 @@ def test_fetches_all_pages_and_enriches_details(
     assert jobs[0].lat == 40.0
     assert jobs[0].lon == -75.0
     assert jobs[0].is_remote is True
+    assert jobs[0].workplace_type == "remote"
     assert jobs[0].employment_type == "FULL_TIME"
     assert jobs[0].department == "Engineering"
     assert jobs[0].description == "Build systems."
@@ -346,3 +347,17 @@ def test_normalizes_supported_hosts() -> None:
         "https://recruiting2.ultipro.com/ACM1000/JobBoard/"
         "11111111-2222-3333-4444-555555555555"
     )
+
+
+@pytest.mark.parametrize(("code", "workplace"), [(0, "hybrid"), (1, "onsite"), (2, "remote"), (7, None), (None, None)])
+def test_job_location_type_names_the_workplace(httpx_mock, code: object, workplace: str | None) -> None:
+    job_id = "6f1c2c0e-1d2b-4c3d-8e4f-5a6b7c8d9e0f"
+    httpx_mock.add_response(url=BOARD, text=_board_page())
+    httpx_mock.add_response(method="POST", url=LOAD_URL,
+                            json={"opportunities": [{**_listing(job_id), "JobLocationType": code}], "totalCount": 1})
+    httpx_mock.add_response(url=f"{INTERNAL_BASE}/OpportunityDetail?opportunityId={job_id}",
+                            text=_detail(job_id).replace('"JobLocationType": 2', f'"JobLocationType": {json.dumps(code)}'))
+
+    [job] = UKGProScraper(BOARD, company_name="Acme").fetch()
+
+    assert job.workplace_type == workplace
