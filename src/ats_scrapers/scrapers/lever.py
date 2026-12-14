@@ -37,6 +37,7 @@ from ats_scrapers.exceptions import (
     ScraperError,
 )
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._conditional import conditional_get, response_validators
 from ats_scrapers.scrapers._details import (
     detail_request,
     json_text,
@@ -114,6 +115,7 @@ class LeverScraper(BaseScraper):
     left out, it is read from a board URL, else it is the US region."""
 
     ats = ATSType.LEVER
+    conditional_reads = True
 
     def __init__(
         self,
@@ -123,12 +125,14 @@ class LeverScraper(BaseScraper):
         timeout: float = 30.0,
         include_descriptions: bool = True,
         proxy: str | None = None,
+        validators: dict[str, str] | None = None,
     ) -> None:
         super().__init__(
             company_slug,
             timeout=timeout,
             include_descriptions=include_descriptions,
             proxy=proxy,
+            validators=validators,
         )
         try:
             self.tenant, self.region = _parse_slug(company_slug, region)
@@ -141,7 +145,7 @@ class LeverScraper(BaseScraper):
         )
         async with self.make_fetcher() as fetch:
             try:
-                payload = await fetch.get_json(url)
+                response = await conditional_get(fetch, url, self.validators)
             except CompanyNotFoundError as exc:
                 if self.region != DEFAULT_REGION:
                     raise
@@ -151,12 +155,15 @@ class LeverScraper(BaseScraper):
                     f"{exc} (no such board in Lever's US region; a board on "
                     f"jobs.eu.lever.co needs region='eu')"
                 ) from exc
+            payload = response.json()
         if payload and await self._board_page_is_gone():
             raise CompanyNotFoundError(
                 f"Lever still lists postings for {self.tenant!r}, "
                 f"but its board page is closed"
             )
-        return [self._parse_job(item) for item in payload]
+        jobs = [self._parse_job(item) for item in payload]
+        self.validators = response_validators(response)
+        return jobs
 
     async def _board_page_is_gone(self) -> bool:
         async with self.make_fetcher(retries=PAGE_CHECK_ATTEMPTS) as probe:
