@@ -140,6 +140,14 @@ _EMPLOYER_TAG_IGNORED = frozenset({
     "lavoraconnoi.finiper.it",  # Northgate Information Solutions Holdings
     "workforindiana.in.gov",  # INDIANAOFFICEOFTECHNOLOGY
 })
+# Many sites tag ``g:employer`` with the account id ("lidlstiftup2",
+# "novonord"): one lower-case word. Such a job takes the tenant's listed name.
+_ACCOUNT_ID_RE = re.compile(r"[a-z0-9][a-z0-9._-]*")
+
+
+def _employer_name(value: str | None) -> str | None:
+    """``value`` when it names an employer, not an account id."""
+    return None if value is None or _ACCOUNT_ID_RE.fullmatch(value) else value
 
 _PAGE_HEADERS = {
     "User-Agent": "Mozilla/5.0",
@@ -492,9 +500,8 @@ class SuccessFactorsScraper(BaseScraper):
                 host=host,
                 employer_tagged=employer_tagged,
             )
-            has_employer = employer_tagged and bool(
-                _first_text(element.findtext("g:employer", namespaces=_GOOGLE_NS))
-            )
+            tag = _first_text(element.findtext("g:employer", namespaces=_GOOGLE_NS))
+            has_employer = employer_tagged and bool(_employer_name(tag) or (tag and listed))
             if parent is not None:
                 parent.remove(element)
             if job is None or job.ats_id in seen:
@@ -557,7 +564,7 @@ class SuccessFactorsScraper(BaseScraper):
         # marketing channel title is typically the parent brand).
         employer = _first_text(item.findtext("g:employer", namespaces=_GOOGLE_NS))
         if employer and employer_tagged:
-            company = employer
+            company = _employer_name(employer) or (self.company_name or "").strip() or company
 
         # ``g:job_function`` is the closest analog to a ``department``
         # facet (categories like ``Professionals`` / ``Engineering`` /
@@ -753,7 +760,7 @@ def _apply_site_page(job: Job, url: str, response: httpx.Response) -> None:
     if location := title_location or address:
         job.location = location
     job.country_iso = _site_country(address) or job.country_iso
-    company = _meta_content(page, "hiringOrganization")
+    company = _employer_name(_meta_content(page, "hiringOrganization"))
     if company and (urlparse(url).hostname or "") not in _EMPLOYER_TAG_IGNORED:
         job.company = company
     if description := _page_text(_element_html(page, _DESCRIPTION_START_RE)):

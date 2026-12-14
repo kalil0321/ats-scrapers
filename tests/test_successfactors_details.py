@@ -108,6 +108,13 @@ def test_page_on_a_site_whose_employer_tag_names_its_vendor_keeps_the_company(ht
     assert (result.title, result.company) == ("IAM Engineer (a)", "Government of Alberta")
 
 
+def test_page_naming_the_account_id_keeps_the_company(httpx_mock) -> None:
+    page = _fixture("site_live.html").replace('content="Adnovum AG"', 'content="adnovumag"', 1)
+    httpx_mock.add_response(url=LIVE_URL, text=page)
+    result = SuccessFactorsScraper(SITE).get_details(_job(company="Adnovum"))
+    assert result.company == "Adnovum"
+
+
 def test_live_posting_without_an_id_gets_the_url_one(httpx_mock) -> None:
     httpx_mock.add_response(url=LIVE_URL, text=_fixture("site_live.html"))
 

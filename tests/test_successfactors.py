@@ -734,12 +734,28 @@ def test_channel_title_after_the_items_still_names_the_company(httpx_mock) -> No
 
 
 def test_channel_title_after_the_items_leaves_an_employer_alone(httpx_mock) -> None:
-    item = _item().replace("</item>", "<g:employer>acme</g:employer></item>")
+    item = _item().replace("</item>", "<g:employer>Acme Robotics</g:employer></item>")
     feed = _rss([item], company="Acme Group").replace("<title>Acme Group</title>", "")
     feed = feed.replace("</channel>", "<title>Acme Group</title></channel>")
     httpx_mock.add_response(url=FEED_URL, text=feed)
     job, = SuccessFactorsScraper("acme").fetch()
-    assert job.company == "acme"
+    assert job.company == "Acme Robotics"
+
+
+@pytest.mark.parametrize("tag", ["lidlstiftup2", "novonord", "jobs.citeo"])
+def test_employer_tag_holding_the_account_id_gives_the_listed_name(httpx_mock, tag) -> None:
+    httpx_mock.add_response(url=FEED_URL, text=_rss([_item(employer=tag)], company="Jobs at Acme"))
+    jobs = SuccessFactorsScraper("job.acme.com", company_name="Acme").fetch()
+    assert [j.company for j in jobs] == ["Acme"]
+
+
+def test_employer_tag_holding_the_account_id_falls_back_to_the_channel(httpx_mock) -> None:
+    item = _item().replace("</item>", "<g:employer>acmeprod1</g:employer></item>")
+    feed = _rss([item], company="Acme Group").replace("<title>Acme Group</title>", "")
+    feed = feed.replace("</channel>", "<title>Acme Group</title></channel>")
+    httpx_mock.add_response(url=FEED_URL, text=feed)
+    job, = SuccessFactorsScraper("acme").fetch()
+    assert job.company == "Acme Group"
 
 
 def test_truncated_feed_raises_clean_error(httpx_mock) -> None:
