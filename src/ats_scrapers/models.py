@@ -101,6 +101,8 @@ class ATSType(StrEnum):
     ONLYFY = "onlyfy"
     ORACLE = "oracle"
     PAGEUP = "pageup"
+    # Paradox career sites, on employers' own hosts (careers.example.com).
+    PARADOX = "paradox"
     # Pandapé career pages ({company}.pandape.infojobs.com.br).
     PANDAPE = "pandape"
     PAYCOM = "paycom"

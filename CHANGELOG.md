@@ -68,6 +68,9 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 - Jobtoolz career sites, on employers' own domains and on `jobtoolz.com`
   (`jobtoolz`).
 - BITE career sites, on employers' own hosts (`bite`).
+- Paradox career sites, on employers' own hosts (`paradox`). Postings Paradox
+  copies from the employer's other ATS are left out.
+- Schema.org posting data with raw line breaks inside its strings is read.
 - onlyfy career pages (`onlyfy`).
 - Pandapé career pages (`pandape`).
 - CareerPlug hiring sites (`careerplug`).

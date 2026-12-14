@@ -815,6 +815,34 @@ Validation:
 6. Send one request at a time, about a second apart, sitemaps and posting
    pages alike: all hosts share BITE's servers.
 
+### Paradox
+
+Rows use the career site's own host (``https://careers.example.com``) as both
+``slug`` and ``url``. The site loads its scripts from ``cdn.sites.paradox.ai``.
+Paradox's own hosts (``olivia.paradox.ai``, the apply chat) are not rows, nor
+is an employer whose page only embeds the chat beside another ATS.
+
+Validation:
+
+1. Read ``https://{host}/sitemap.xml`` and require at least one job sitemap
+   (``sitemap-{8 hex}-{language}.xml`` or ``sitemap-{8 hex}-{language}-{region}.xml``)
+   listing ``/{title}/job/{id}`` or ``/{language}/{title}/job/{id}`` pages on
+   that host.
+2. Read a sample of posting pages. A posting whose apply button leads to
+   another ATS (Workday, Greenhouse) is a copy of that ATS's posting; the
+   others apply through Paradox (a link to ``{x}.paradox.ai/co/{account}`` or
+   its chat on the page). A site that mostly shows copies is not a row: add
+   the board they come from instead. Require that most postings read are
+   Paradox's own.
+3. A franchise brand's site lists the postings of many franchisees under their
+   own names: it is not a row.
+4. Name the row after the employer, as the postings' ``hiringOrganization``
+   or the career site names it.
+5. Read gently, with a pacer of about two requests a second
+   (``ParadoxScraper(..., pacer=HostPacer(2.0))``): some sites sit behind a bot
+   wall (Imperva) that refuses a reader sending faster. A site that answers
+   403 is not a row.
+
 ## Automation Hints
 
 An automated discovery agent should keep separate stages:
