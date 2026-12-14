@@ -2310,6 +2310,50 @@ def test_browser_splits_a_capped_board_by_values_it_asks_the_board_for(
     assert browser.opened == [_url("acme", 0)]
 
 
+@pytest.mark.parametrize("refused", ["page", "api"])
+def test_a_values_call_refused_in_the_browser_is_asked_again_after_the_rest(
+    challenged, offset_cap, monkeypatch, refused: str,
+) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setattr(av, "BROWSER_RETRY_WAITS", (0.0,))
+    monkeypatch.setattr(av, "ROUTE_REST_SECONDS", 0.0)
+    rests = []
+    rest = av._BrowserPace.rest
+
+    def counted(self) -> None:
+        rests.append(self)
+        rest(self)
+
+    monkeypatch.setattr(av._BrowserPace, "rest", counted)
+    jobs = [{"id": str(i), "731[]": "6040" if i % 2 else "6041"} for i in range(40)]
+    board = CappedBoard(jobs, {"731[]": ["6040", "6041"]}, cap=offset_cap, typed=("731[]",))
+
+    class RefusedOnce(PageBrowser):
+        refusals = 1
+
+        async def run_page(self, action):
+            if not self.refusals:
+                return await super().run_page(action)
+            self.refusals -= 1
+
+            class Refused:
+                async def goto(self, url: str, **kwargs):
+                    return SimpleNamespace(status=406 if refused == "page" else 200, headers={})
+
+                async def evaluate(self, script: str, arg):
+                    return {"status": 406, "text": ""}
+
+            return await action(Refused())
+
+    read = AvatureScraper(
+        "acme", cloud_browser=RefusedOnce(board), include_descriptions=False,
+    ).fetch()
+
+    assert _ids(read) == {str(i) for i in range(40)}
+    assert board.value_requests == ["731"]
+    assert len(rests) == 1
+
+
 def test_browser_that_runs_no_page_code_keeps_to_the_values_the_form_lists(
     challenged, offset_cap, caplog,
 ) -> None:
