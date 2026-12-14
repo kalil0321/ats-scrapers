@@ -131,8 +131,13 @@ _US_STATE_CODES = frozenset({
 # vendor or group account that set the site up, on every job: their jobs take
 # the tenant's listed name, else the channel title.
 _EMPLOYER_TAG_IGNORED = frozenset({
+    "careers.burckhardtcompression.com",  # Gaius HR AG
     "careers.faurecia.com",  # ADP LLC
+    "careers.gpt.com.au",  # Careers at GPT Group
+    "careers.syensqo.com",  # syensqo
     "jobpostings.alberta.ca",  # Accenture Inc.
+    "jobs.aegeanair.com",  # aegeanairl
+    "jobs.efw.aero",  # stengineer
     "jobs.prezero.com",  # Schwarz IT KG
     "jobs.scania.com",  # Volkswagen AG
     "jobs.vibrantm.com",  # SUSONITY
