@@ -2567,6 +2567,45 @@ def test_a_values_call_that_fails_in_one_browser_is_asked_in_another(
     assert routed.opened == [_url("acme", 0)]
 
 
+def test_a_page_at_the_cap_that_fails_in_one_browser_loads_in_another(
+    challenged, offset_cap,
+) -> None:
+    board = CappedBoard([{"id": str(i)} for i in range(30)], {}, cap=10_000)
+
+    class OnRoute(PageBrowser):
+        proxy = "http://route-1"
+
+    class Stalling(PageBrowser):
+        proxy = "http://route-2"
+
+        async def render(self, url: str) -> RenderedPage:
+            if f"jobOffset={offset_cap}&" in url:
+                raise TimeoutError("page timed out")
+            return await super().render(url)
+
+    read = AvatureScraper(
+        "acme", cloud_browser=OnRoute(board), include_descriptions=False,
+        proxies=["http://route-1", "http://route-2"],
+        pacers=[_BusyPacer(), _RecordingPacer()], detail_browsers=[Stalling(board)],
+    ).fetch()
+
+    assert _ids(read) == {str(i) for i in range(30)}
+
+
+def test_a_resting_browser_counts_its_rest_in_its_next_turn() -> None:
+    import ats_scrapers.scrapers.avature as av
+
+    class FreeInASecond:
+        def next_turn(self) -> tuple[bool, float]:
+            return True, 1.0
+
+    hosted = av._BrowserPace()
+    hosted.rest()
+
+    assert hosted.next_turn()[1] > av.ROUTE_REST_SECONDS - 5
+    assert av._first_turn([hosted, FreeInASecond()], set(), 0) == 1
+
+
 def test_browser_that_runs_no_page_code_keeps_to_the_values_the_form_lists(
     challenged, offset_cap, caplog,
 ) -> None:

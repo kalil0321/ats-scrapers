@@ -121,6 +121,7 @@ LISTING_CONCURRENCY = 4
 # Tenants that cap the listing answer 406 to an offset at or past this, or
 # Avature's own 500 error page on every try.
 OFFSET_CAP = 2_000
+_CAP_STATUSES = frozenset({406, 500})
 # The image of that error page ("Oops… Something went wrong"). A proxy, a load
 # balancer or a gateway that fails shows a page of its own.
 _ERROR_PAGE_IMAGE = "/jscore/images/http/fatal.png"
@@ -279,7 +280,7 @@ class _BrowserPace:
     def next_turn(self) -> tuple[bool, float]:
         """Whether the pace rests, and the seconds to its next free turn."""
         now = time.monotonic()
-        return self._rest_until > now, max(0.0, self._next - now)
+        return self._rest_until > now, max(0.0, self._rest_until - now, self._next - now)
 
     async def turn(self) -> None:
         while True:
@@ -1032,14 +1033,16 @@ class AvatureScraper(BaseScraper):
                         raise ScraperError(f"Avature ({base}): the AWS WAF challenge did not pass")
                     return rendered.html, rendered.url or url
                 except Exception as exc:
-                    # Past the cap, 406 is the cap's answer.
-                    if not at_cap:
-                        if isinstance(exc, PageStatusError) and exc.status in _REFUSED_STATUSES:
-                            pace.rest()
-                        failed.add(place)
-                        if len(failed) < len(browsers):
-                            # Another browser loads it from another address now.
-                            continue
+                    status = exc.status if isinstance(exc, PageStatusError) else None
+                    # Past the cap, 406 is the cap's answer: it is asked again
+                    # after a wait, in another browser.
+                    if not at_cap and status in _REFUSED_STATUSES:
+                        pace.rest()
+                    failed.add(place)
+                    if len(failed) < len(browsers) and not (at_cap and status in _CAP_STATUSES):
+                        # Another browser loads it from another address now.
+                        continue
+                    if len(failed) == len(browsers):
                         failed.clear()
                     wait = next(waits, None)
                     if wait is None:
