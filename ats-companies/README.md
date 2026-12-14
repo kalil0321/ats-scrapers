@@ -27,7 +27,7 @@ carry (`locale` and `country` for Phenom, `domain` for Eightfold).
 > **Schema migration in flight.** A few files still use the legacy
 > two-column shape (`name,url`) where `url` is the bare slug. The
 > publisher tolerates both: legacy files get an empty `slug` in the
-> aggregated R2 output so the published schema (`ats,name,slug,url`)
+> aggregated R2 output so the published schema (`ats,name,slug,url,options`)
 > stays uniform.
 
 ## URL formats by ATS

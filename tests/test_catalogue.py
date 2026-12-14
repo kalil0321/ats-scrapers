@@ -72,7 +72,7 @@ def test_lever_board_in_the_eu_region():
     ("url", "expected"),
     [
         ("https://careers-acme.icims.com/jobs/search", "acme"),
-        ("https://uscareers-acme.icims.com/jobs?ss=1", "https://uscareers-acme.icims.com/jobs"),
+        ("https://uscareers-acme.icims.com/jobs/search?ss=1", "https://uscareers-acme.icims.com"),
     ],
 )
 def test_icims_slug_only_for_a_careers_host(url, expected):
@@ -154,3 +154,28 @@ def test_catalogue_rows_build_a_scraper(path):
 
     for row in rows:
         assert scraper_for(row, ats=path.stem).company_slug
+
+
+def test_a_hosted_directory_row_passes_its_options():
+    row = pd.Series(
+        {
+            "ats": "eightfold",
+            "name": "AARP",
+            "slug": "aarp",
+            "url": "https://aarp.eightfold.ai/careers",
+            "options": '{"domain": "aarp.org"}',
+        }
+    )
+
+    assert scraper_for(row).domain == "aarp.org"
+
+
+@pytest.mark.usefixtures("recorded")
+def test_a_hosted_phenom_row_keeps_its_locale_and_a_row_without_options_its_defaults():
+    hosted = {"ats": "phenom", "name": "Arla Foods", "slug": "", "url": "https://jobs.arla.com"}
+
+    with_options = scraper_for({**hosted, "options": '{"country": "gb", "locale": "en_gb"}'})
+    without = scraper_for({**hosted, "options": ""})
+
+    assert (with_options.options["locale"], with_options.options["country"]) == ("en_gb", "gb")
+    assert (without.options["locale"], without.options["country"]) == ("en_us", "us")

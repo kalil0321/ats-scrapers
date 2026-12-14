@@ -102,7 +102,7 @@ class Client:
         return self._snapshot
 
     def companies(self) -> pd.DataFrame:
-        """Load the companies directory (``ats``, ``name``, ``slug``, ``url``).
+        """Load the companies directory (``ats``, ``name``, ``slug``, ``url``, ``options``).
 
         One row per tracked tenant. Cached in memory for the client's
         lifetime — it's a few MB, far smaller than any jobs slice.

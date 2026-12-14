@@ -11,6 +11,7 @@ Oracle, Workday, SuccessFactors and a few others read the board's address
 from __future__ import annotations
 
 import inspect
+import json
 import math
 import re
 from collections.abc import Mapping
@@ -205,9 +206,15 @@ def _row(company: Any) -> dict[str, str]:
         raise TypeError(
             f"a catalogue row is a mapping or a pandas row, not {type(company).__name__}"
         )
-    return {
+    row = {
         str(k): ("" if v is None or (isinstance(v, float) and math.isnan(v)) else str(v).strip())
         for k, v in found.items()
+    }
+    # The hosted directory keeps a file's other columns in one JSON column.
+    options = json.loads(row.pop("options", "") or "{}")
+    return {
+        **{str(k): str(v).strip() for k, v in options.items()},
+        **{k: v for k, v in row.items() if v},
     }
 
 
@@ -226,12 +233,14 @@ def _oracle(url: str) -> str | None:
 
 
 def _icims(url: str) -> str | None:
-    """A ``careers-`` host gives its slug; any other iCIMS host only its address."""
-    host = (urlparse(url).hostname or "").lower() if url else ""
+    """A ``careers-`` host gives its slug; any other iCIMS host only its origin,
+    to which the scraper adds the listing path."""
+    parsed = urlparse(url) if url else None
+    host = (parsed.hostname or "").lower() if parsed else ""
     if found := _ICIMS_CAREERS.fullmatch(host):
         return found.group(1)
-    if host.endswith(".icims.com"):
-        return url.split("?", 1)[0].rstrip("/")
+    if parsed and host.endswith(".icims.com"):
+        return f"{parsed.scheme or 'https'}://{parsed.netloc}"
     return None
 
 
