@@ -138,6 +138,7 @@ _EMPLOYER_TAG_IGNORED = frozenset({
     "jobpostings.alberta.ca",  # Accenture Inc.
     "jobs.aegeanair.com",  # aegeanairl
     "jobs.efw.aero",  # stengineer
+    "jobs.galp.com",  # Jobs at Galp
     "jobs.prezero.com",  # Schwarz IT KG
     "jobs.scania.com",  # Volkswagen AG
     "jobs.vibrantm.com",  # SUSONITY
