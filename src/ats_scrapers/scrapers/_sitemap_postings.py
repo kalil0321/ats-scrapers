@@ -72,6 +72,9 @@ logger = logging.getLogger(__name__)
 DETAIL_CONCURRENCY = 2
 # Tries at a request when a pacer is given, each one paced.
 PACED_ATTEMPTS = 3
+# Seconds a site that refuses a request (429) without a Retry-After is left
+# alone, times the try.
+REFUSED_SECONDS = 30.0
 MAX_DESCRIPTION_LEN = 25_000
 ROBOTS_TOKEN = "ats-scrapers"
 # Redirects followed to reach a robots.txt (RFC 9309 asks for five at least).
@@ -263,9 +266,8 @@ class SitemapPostingScraper(BaseScraper):
             response = detail_request(self, url, follow_redirects=False)
         except httpx.HTTPError as exc:
             raise transport_error(self.source, url, exc) from exc
-        seconds = retry_after(response.headers)
-        if response.status_code == 429 and seconds is not None and self.pacer is not None:
-            self.pacer.hold(url, seconds)
+        if response.status_code == 429 and self.pacer is not None:
+            _refused(self.pacer, url, retry_after(response.headers), 1)
         return response
 
     def _robots_allow_sync(self, url: str) -> bool:
@@ -397,13 +399,20 @@ class SitemapPostingScraper(BaseScraper):
             if response.status_code not in _AGAIN:
                 return response
             seconds = retry_after(response.headers)
-            if response.status_code == 429 and seconds is not None:
-                # Held on the last try too: the other sites behind this pacer wait.
-                self.pacer.hold(url, seconds)
+            if response.status_code == 429:
+                # Held on the last try too: the other requests behind this pacer wait.
+                _refused(self.pacer, url, seconds, attempt)
             if not last and response.status_code != 429 and seconds is not None:
                 await asyncio.sleep(seconds)
         status = response.status_code if response is not None else "no answer"
         raise RetryExhaustedError(f"{fetch.label}: {url} returned {status} after {PACED_ATTEMPTS} attempts")
+
+
+def _refused(pacer: HostPacer, url: str, seconds: float | None, attempt: int) -> None:
+    """A 429: the site's requests are spaced further apart for the rest of the
+    run and held for the wait it asks, or ``REFUSED_SECONDS`` times the try."""
+    pacer.slow(url)
+    pacer.hold(url, seconds if seconds is not None else REFUSED_SECONDS * attempt)
 
 
 def sitemap_entries(text: str) -> list[tuple[str, datetime | None]]:

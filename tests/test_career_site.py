@@ -289,6 +289,49 @@ def _listed() -> Job:
     return Job(url=PAGE_A, title="Commis", company="Accor", ats_type=ATSType.CAREER_SITE, ats_id="x")
 
 
+class _Pacer:
+    def __init__(self) -> None:
+        self.held: list[tuple[str, float]] = []
+        self.slowed: list[str] = []
+
+    def hold(self, url: str, seconds: float) -> None:
+        self.held.append((url, seconds))
+
+    def slow(self, url: str) -> None:
+        self.slowed.append(url)
+
+    async def wait(self, url: str, *, timeout: float | None = None) -> None:
+        return None
+
+    def wait_sync(self, url: str, *, timeout: float | None = None) -> None:
+        return None
+
+
+def test_a_site_refusing_a_page_without_a_wait_is_left_alone_and_slowed(httpx_mock) -> None:
+    httpx_mock.add_response(url=SITEMAP, text=_urlset(PAGE_A))
+    httpx_mock.add_response(url=PAGE_A, status_code=429)
+    httpx_mock.add_response(url=PAGE_A, status_code=429)
+    httpx_mock.add_response(url=PAGE_A, text=_page())
+    pacer = _Pacer()
+
+    (job,) = CareerSiteScraper(PREFIX, sitemap=SITEMAP, pacer=pacer).fetch()  # type: ignore[arg-type]
+
+    assert job.title == "Commis de cuisine (m/f/d)"
+    assert pacer.held == [(PAGE_A, 30.0), (PAGE_A, 60.0)]
+    assert pacer.slowed == [PAGE_A, PAGE_A]
+
+
+def test_a_site_naming_its_wait_is_held_that_long(httpx_mock) -> None:
+    httpx_mock.add_response(url=SITEMAP, text=_urlset(PAGE_A))
+    httpx_mock.add_response(url=PAGE_A, status_code=429, headers={"Retry-After": "7"})
+    httpx_mock.add_response(url=PAGE_A, text=_page())
+    pacer = _Pacer()
+
+    CareerSiteScraper(PREFIX, sitemap=SITEMAP, pacer=pacer).fetch()  # type: ignore[arg-type]
+
+    assert pacer.held == [(PAGE_A, 7.0)]
+
+
 def test_get_details_reads_the_page(httpx_mock) -> None:
     httpx_mock.add_response(url=PAGE_A, text=_page("Commis de cuisine"))
 
