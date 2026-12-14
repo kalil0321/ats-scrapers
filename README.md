@@ -79,13 +79,15 @@ jobs = scraper.fetch()
 Or look it up by name in the hosted companies directory:
 
 ```python
-from ats_scrapers import find_company
-from ats_scrapers.scrapers import get_scraper
+from ats_scrapers import find_company, scraper_for
 
-find_company("openai")          # → ats="ashby", slug="openai", url=...
-scraper = get_scraper("ashby", "openai")
-jobs = scraper.fetch()
+row = find_company("openai").iloc[0]   # ats="ashby", slug="openai", url=...
+jobs = scraper_for(row).fetch()
 ```
+
+`scraper_for` takes any row of the directory or of an `ats-companies/*.csv`
+file and gives its scraper what it reads: the slug for most sources, the
+board's address for Oracle, Workday, SuccessFactors and a few others.
 
 Scraper classes are also available directly:
 

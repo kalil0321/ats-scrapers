@@ -13,12 +13,16 @@ Acme Corp,acme,https://acme.greenhouse.io
 
 - `name` — display name. Free-form. Used as `Job.company` until the
   scraper resolves a richer value from the live page.
-- `slug` — the scraper/API identifier the matching scraper accepts
-  (lowercase, deterministic). Pipelines should prefer this column when
-  reading the CSV.
+- `slug` — the tenant's identifier on its ATS: stable, and unique within
+  the file. Most scrapers take it as their input; Oracle, Workday,
+  SuccessFactors, ADP, Phenom and a few others read the board's address
+  in `url`, which carries a host the slug does not give.
 - `url` — the canonical public careers URL. User-facing — safe to
-  ship to consumers as a link. **Not** guaranteed to be a valid
-  scraper input on its own; scraper code parses/rejects case-by-case.
+  ship to consumers as a link.
+
+`ats_scrapers.scraper_for(row, ats="oracle")` builds the right scraper from
+a row, whichever column it needs, and passes the extra columns some files
+carry (`locale` and `country` for Phenom, `domain` for Eightfold).
 
 > **Schema migration in flight.** A few files still use the legacy
 > two-column shape (`name,url`) where `url` is the bare slug. The
