@@ -117,6 +117,23 @@ def test_reads_the_attached_pdf_after_the_listing_text(httpx_mock) -> None:
     assert (job.raw or {})["attachments"] == [{"name": "Mechanic I", "url": FILES + "78"}]
 
 
+def test_only_the_sentences_pointing_to_the_files_are_left_out(httpx_mock) -> None:
+    text = (
+        "<p>See attached job description. This is a 0.5 FTE position requiring a CDL.</p>"
+        "<p>Applicants must attach a valid license and three references.</p>"
+        "<p>Resumes must be attached to the online application.</p>"
+    )
+    httpx_mock.add_response(url=LISTING_URL, text=_payload(_posting(text=text)))
+    _file(httpx_mock, "78", pdf(DUTIES))
+
+    assert AppliTrackScraper(TENANT).fetch()[0].description == (
+        "This is a 0.5 FTE position requiring a CDL.\n"
+        "Applicants must attach a valid license and three references.\n"
+        "Resumes must be attached to the online application.\n\n"
+        f"{DUTIES_TEXT}"
+    )
+
+
 def test_listing_only_mode_reads_no_attachment(httpx_mock) -> None:
     httpx_mock.add_response(
         url=LISTING_URL,
@@ -209,6 +226,14 @@ def test_several_files_are_each_headed_by_their_name(httpx_mock) -> None:
 
 def test_only_the_file_named_as_the_job_description_is_read(httpx_mock) -> None:
     files = (("77", "Pedagogy Poster"), ("78", "Mechanic I - Job Description"))
+    httpx_mock.add_response(url=LISTING_URL, text=_payload(_posting(text=None, files=files)))
+    _file(httpx_mock, "78", pdf(DUTIES))
+
+    assert AppliTrackScraper(TENANT).fetch()[0].description == DUTIES_TEXT
+
+
+def test_a_file_named_as_the_job_description_is_read_whatever_the_role(httpx_mock) -> None:
+    files = (("77", "Benefits Handbook"), ("78", "Benefits Coordinator Job Description"))
     httpx_mock.add_response(url=LISTING_URL, text=_payload(_posting(text=None, files=files)))
     _file(httpx_mock, "78", pdf(DUTIES))
 

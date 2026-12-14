@@ -136,9 +136,20 @@ _THE_POSTING_RE = re.compile(
     r"\b(?:job\s*descriptions?|jd|postings?|vacanc(?:y|ies))\b",
     re.IGNORECASE,
 )
-# A short line of the listing's text that only sends the reader to the files.
-_POINTER_RE = re.compile(r"\battach", re.IGNORECASE)
+# Read even when the role in its name is an excluded word ("Benefits
+# Coordinator Job Description").
+_JOB_DESCRIPTION_RE = re.compile(r"\b(?:job\s*descriptions?|jd)\b", re.IGNORECASE)
+# A short sentence of the listing's text that sends the reader to the files
+# ("See attached job description"). One asking applicants to attach a
+# document is kept.
+_POINTER_RE = re.compile(r"\battach(?:ed|ments?)\b", re.IGNORECASE)
+_POINTER_SENDS_RE = re.compile(
+    r"\b(?:see|view|click|refer|review|read|open|download|find|descriptions?"
+    r"|details|information|duties|postings?)\b",
+    re.IGNORECASE,
+)
 _POINTER_MAX_CHARS = 150
+_SENTENCE_BREAK_RE = re.compile(r"(?<=[.!?])\s+")
 # Attachments read for one posting, in the listing's order.
 MAX_ATTACHMENTS = 3
 # Postings whose attachments are read at once during a listing.
@@ -653,7 +664,7 @@ def _posting_files(raw: dict[str, Any] | None) -> list[tuple[str, str]]:
     own when some are."""
     files = [
         (name, url) for name, url in _stored_attachments(raw)
-        if not _NOT_THE_POSTING_RE.search(name)
+        if _JOB_DESCRIPTION_RE.search(name) or not _NOT_THE_POSTING_RE.search(name)
     ]
     own = [file for file in files if _THE_POSTING_RE.search(file[0])]
     return (own or files)[:MAX_ATTACHMENTS]
@@ -683,14 +694,26 @@ def _composed(
 
 
 def _without_pointers(text: str | None) -> str | None:
-    """``text`` without its short lines that only point to the attachments."""
+    """``text`` without its sentences that send the reader to the attachments."""
     if not text:
         return None
-    kept = [
-        line for line in text.splitlines()
-        if not (len(line) <= _POINTER_MAX_CHARS and _POINTER_RE.search(line))
-    ]
+    kept = []
+    for line in text.splitlines():
+        sentences = _SENTENCE_BREAK_RE.split(line)
+        rest = [sentence for sentence in sentences if not _is_pointer(sentence)]
+        if len(rest) == len(sentences):
+            kept.append(line)
+        elif rest:
+            kept.append(" ".join(rest))
     return "\n".join(kept).strip() or None
+
+
+def _is_pointer(sentence: str) -> bool:
+    return (
+        len(sentence) <= _POINTER_MAX_CHARS
+        and _POINTER_RE.search(sentence) is not None
+        and _POINTER_SENDS_RE.search(sentence) is not None
+    )
 
 
 def _compensation(
