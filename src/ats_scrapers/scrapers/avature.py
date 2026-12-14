@@ -556,11 +556,16 @@ class AvatureScraper(BaseScraper):
     async def _warm_up(self, browser: CloudBrowser, url: str) -> bool:
         """Whether ``browser`` can load the board's job pages. A new session's
         first page can come back as the AWS WAF challenge, so a detail session
-        loads ``url`` first; False when that fails."""
+        loads ``url`` first, once more if the challenge had not passed; False
+        when it fails or the challenge stays."""
         if browser is self.cloud_browser or id(browser) in self._warm_browsers:
             return True
         try:
-            await self._render_paced(browser, url)
+            for _ in range(2):
+                if not _is_waf_challenge((await self._render_paced(browser, url)).html):
+                    break
+            else:
+                raise ScraperError(f"Avature ({self.company_slug}): the AWS WAF challenge did not pass")
         except Exception as exc:
             logger.warning(
                 "Avature (%s): a detail session could not load the board: %s: %s",

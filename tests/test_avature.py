@@ -1349,6 +1349,34 @@ def test_a_detail_session_that_cannot_load_the_board_leaves_the_pool() -> None:
     assert len(broken.requested) == 1
 
 
+def test_a_detail_session_left_on_the_challenge_leaves_the_pool() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    urls = [f"https://acme.avature.net/careers/JobDetail/Engineer/{i}" for i in range(4)]
+    pages = {url: RenderedPage(html=_detail_page(f"Posting {i}."), url=url) for i, url in enumerate(urls)}
+    main = _OneAtATimeBrowser(pages)
+
+    class Challenged(FakeBrowser):
+        async def render(self, url: str) -> RenderedPage:
+            self.requested.append(url)
+            return RenderedPage(html=_WAF_CHALLENGE_PAGE, url=url)
+
+    challenged = Challenged({})
+    scraper = AvatureScraper("acme", cloud_browser=main, detail_browsers=[challenged])
+    scraper._reader = "browser"
+    jobs = scraper._parse_page(
+        "".join(f'<a href="{url}">Engineer {i}</a>' for i, url in enumerate(urls)),
+        "https://acme.avature.net", "acme",
+    )
+
+    with ThreadPoolExecutor(2) as pool:
+        texts = list(pool.map(scraper.get_description, jobs))
+
+    assert texts == [f"Posting {i}." for i in range(4)]
+    # Loaded twice to let the challenge pass, then left out.
+    assert len(challenged.requested) == 2
+
+
 def test_a_board_read_in_the_browser_reads_its_job_pages_in_every_detail_session(
     refused_to_httpcloak,
 ) -> None:
