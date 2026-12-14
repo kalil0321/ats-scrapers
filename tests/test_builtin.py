@@ -9,6 +9,7 @@ this scraper.
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -375,6 +376,89 @@ def test_time_budget_keeps_what_was_read(httpx_mock, caplog) -> None:
 
     assert [j.ats_id for j in jobs] == ["1"]
     assert "time budget ran out with 3 views unfinished" in caplog.text
+
+
+
+# --- changes since ----------------------------------------------------------
+
+
+def _recent(path: str, page: int, days: int = 1) -> str:
+    return (
+        f"https://builtin.com/jobs/{path}?allLocations=true"
+        f"&daysSinceUpdated={days}&pageSize=25&page={page}"
+    )
+
+
+def _hours_ago(hours: float) -> datetime:
+    return datetime.now(UTC) - timedelta(hours=hours)
+
+
+def test_a_read_of_the_changes_walks_the_attendance_views_of_the_last_day(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url="https://builtin.com/jobs?pageSize=25&page=1",
+        text=_first_page([_item(position=1, job_id=1, name="Newest")]),
+    )
+    httpx_mock.add_response(
+        url=_recent("office", 1), text=_listing_html([_item(position=1, job_id=2, name="Office")]),
+    )
+    httpx_mock.add_response(url=_recent("office", 2), text=_empty_page())
+    httpx_mock.add_response(
+        url=_recent("remote", 1), text=_listing_html([_item(position=1, job_id=3, name="Remote")]),
+    )
+    httpx_mock.add_response(url=_recent("remote", 2), text=_empty_page())
+    scraper = _listing_only(changed_since=_hours_ago(5))
+
+    jobs = scraper.fetch()
+
+    assert sorted(j.ats_id for j in jobs) == ["1", "2", "3"]
+    assert scraper.changes_complete
+
+
+def test_a_read_of_the_changes_takes_the_shortest_window_that_covers_it(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url="https://builtin.com/jobs?pageSize=25&page=1", text=_first_page([], remotes=("office",)),
+    )
+    httpx_mock.add_response(url=_recent("office", 1, days=3), text=_empty_page())
+
+    _listing_only(changed_since=_hours_ago(30)).fetch()
+
+
+def test_a_view_of_the_changes_still_full_is_split_by_category(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url="https://builtin.com/jobs?pageSize=25&page=1",
+        text=_first_page([], remotes=("office",), categories=("sales", "design")),
+    )
+    httpx_mock.add_response(
+        url=_recent("office", 1), text=_listing_html([_item(position=1, job_id=1, name="Capped")]),
+    )
+    httpx_mock.add_response(
+        url=_recent("office/sales", 1), text=_listing_html([_item(position=1, job_id=2, name="Seller")]),
+    )
+    httpx_mock.add_response(url=_recent("office/design", 1), text=_empty_page())
+    scraper = _listing_only(max_pages=1, changed_since=_hours_ago(5))
+
+    jobs = scraper.fetch()
+
+    assert sorted(j.ats_id for j in jobs) == ["1", "2"]
+    # The sales view is still full at its last page.
+    assert not scraper.changes_complete
+
+
+def test_a_read_of_the_changes_that_loses_a_page_is_incomplete(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url="https://builtin.com/jobs?pageSize=25&page=1", text=_first_page([], remotes=("office",)),
+    )
+    httpx_mock.add_response(url=_recent("office", 1), status_code=500, is_reusable=True)
+    scraper = _listing_only(changed_since=_hours_ago(5))
+
+    scraper.fetch()
+
+    assert not scraper.changes_complete
+
+
+def test_changed_since_needs_a_time_zone() -> None:
+    with pytest.raises(ValueError, match="time zone"):
+        BuiltInScraper("any", changed_since=datetime(2026, 12, 14, 12, 0))
 
 
 # --- job cards --------------------------------------------------------------
