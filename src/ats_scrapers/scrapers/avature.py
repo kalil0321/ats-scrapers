@@ -79,9 +79,9 @@ MAP_PAGE_SIZE = 30  # SearchJobsMaps pages use a different offset scheme.
 MAX_PAGES = 1_000  # Runaway guard; a walk also stops on a page with no new jobs.
 # Job pages of a board read in the cloud browser load one at a time in each
 # session, at the turns of the pace of the session's address (see
-# BROWSER_PAGE_INTERVAL and ``CloudBrowser.proxy``). ``detail_browsers`` add sessions, so a page loads
-# while the next one waits for its turn. At most this many per scraper: a
-# guard against a runaway board, not a budget.
+# BROWSER_PAGE_INTERVAL and ``CloudBrowser.proxy``). ``detail_browsers`` add
+# sessions, so a page loads while the next one waits for its turn. At most
+# this many per scraper: a guard against a runaway board, not a budget.
 BROWSER_DETAIL_PAGES = 20_000
 # Pages a walk asks for ahead of the one it reads, once two pages showed how
 # the search pages: a board of thousands of jobs is otherwise read one page at
