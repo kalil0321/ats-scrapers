@@ -21,6 +21,12 @@ options come from the listing's ``Builtin.jobBoardInit`` state. Deep
 pages of a large view drop jobs that its narrower views list, so the
 narrow views read more than their parent.
 
+With ``changed_since``, the scraper reads instead the views by attendance
+(remote, hybrid, office) for every country, filtered to the jobs posted or
+updated within the board's shortest window that covers that time (a day,
+3 days, a week or a month); a view still full at its last page is split by
+category. A day is about 12k jobs over the three views, under 500 pages.
+
 Requests go through ``httpx`` first and switch to ``httpcloak`` (TLS+h2
 impersonation, in the ``scrapers`` extra) on the first 403.
 
@@ -114,6 +120,8 @@ _VIEW_FACETS = (
     "experiencesFilterOptions",
 )
 _SPLIT_FACET = "companySizesFilterOptions"
+# Days of the board's "posted" filter (``daysSinceUpdated``), shortest first.
+_POSTED_WITHIN_DAYS = (1, 3, 7, 30)
 
 _CARD_RE = re.compile(r'<div id="job-card-(\d+)"')
 _CARD_COMPANY_RE = re.compile(r'data-id="company-title"[^>]*>\s*<span>([^<]*)</span>')
@@ -158,6 +166,9 @@ class BuiltInScraper(BaseScraper):
       no description, with a warning. ``None`` reads everything.
     - ``include_descriptions``: read every job's page after the listing.
       Off, :meth:`get_description` reads one job's page on demand.
+    - ``changed_since``: read only the jobs posted or updated since about
+      then. ``changes_complete`` is False when a view was not read to its
+      end.
     """
 
     ats = ATSType.BUILTIN
@@ -180,7 +191,10 @@ class BuiltInScraper(BaseScraper):
         pacers: Sequence[HostPacer | None] | None = None,
         max_pages: int = DEFAULT_MAX_PAGES,
         max_seconds: float | None = DEFAULT_MAX_SECONDS,
+        changed_since: datetime | None = None,
     ) -> None:
+        if changed_since is not None and changed_since.utcoffset() is None:
+            raise ValueError("changed_since needs a time zone")
         if pacers is not None and len(pacers) != len(proxies or [proxy]):
             raise ValueError("pacers needs one pacer for each route in proxies")
         super().__init__(
@@ -191,6 +205,8 @@ class BuiltInScraper(BaseScraper):
         )
         self.max_pages = max_pages
         self.max_seconds = max_seconds
+        self.changed_since = changed_since
+        self.changes_complete = True
         # ``""`` is the fetcher's direct connection: a ``None`` route given
         # in ``proxies`` must not fall back to the environment's proxy.
         self.routes: list[str | None] = (
@@ -273,10 +289,19 @@ class BuiltInScraper(BaseScraper):
                 fetchers[0], self.routes[0], _listing_url(LISTING_PATH, 1)
             )
             absorb(self._parse_listing(first))
-            seeds = [(LISTING_PATH, 2)] if self.max_pages > 1 else []
-            views: set[str] = set()
-            sizes: list[str] = []
             facets = _board_facets(first)
+            days = _posted_within(self.changed_since) if self.changed_since else None
+            if days is not None and facets is not None:
+                levels, _ = facets
+                views = {f"{LISTING_PATH}/{alias}" for alias in levels[0]}
+                self.changes_complete = await self._walk(
+                    fetchers, [(view, 1) for view in sorted(views)], views, levels[1],
+                    absorb, deadline, days=days,
+                )
+                return
+            seeds = [(LISTING_PATH, 2)] if self.max_pages > 1 else []
+            views = set()
+            sizes: list[str] = []
             if facets is None:
                 log.warning(
                     "Built In: no filter options on the listing; reading the "
@@ -290,7 +315,8 @@ class BuiltInScraper(BaseScraper):
                     for combo in itertools.product(*levels)
                 }
                 seeds += [(view, 1) for view in sorted(views)]
-            await self._walk(fetchers, seeds, views, sizes, absorb, deadline)
+            walked = await self._walk(fetchers, seeds, views, sizes, absorb, deadline)
+            self.changes_complete = walked and facets is not None
 
     async def _walk(
         self,
@@ -300,8 +326,11 @@ class BuiltInScraper(BaseScraper):
         sizes: list[str],
         absorb: Callable[[list[Job]], None],
         deadline: float | None,
-    ) -> None:
-        """Read every view to its first empty page, one reader per route.
+        *,
+        days: int | None = None,
+    ) -> bool:
+        """Read every view to its first empty page, one reader per route,
+        ``days`` back when given. Whether every view was read to its end.
 
         The lowest page number goes first, so a run cut by the time budget
         still holds the newest jobs of every view.
@@ -323,7 +352,7 @@ class BuiltInScraper(BaseScraper):
                         continue
                     try:
                         text = await self._request_html(
-                            fetcher, route, _listing_url(path, page)
+                            fetcher, route, _listing_url(path, page, days)
                         )
                     except ScraperError as exc:
                         if attempt < PAGE_ATTEMPTS:
@@ -377,6 +406,7 @@ class BuiltInScraper(BaseScraper):
                 "Built In: the %ss time budget ran out with %d views unfinished.",
                 self.max_seconds, len(unread),
             )
+        return not (lost or capped or unread)
 
     async def _read_postings(self, jobs: list[Job], deadline: float | None) -> None:
         """Every job's page, one reader per route, until the time budget ends."""
@@ -704,11 +734,24 @@ def _one_group(_host: str) -> str:
     return ""
 
 
-def _listing_url(path: str, page: int) -> str:
+def _listing_url(path: str, page: int, days: int | None = None) -> str:
     """``/jobs`` defaults to the US; a filter view is read for every country."""
+    query = f"pageSize={PAGE_SIZE}&page={page}"
+    if days is not None:
+        query = f"daysSinceUpdated={days}&{query}"
     if path == LISTING_PATH:
-        return f"{API_ROOT}{path}?pageSize={PAGE_SIZE}&page={page}"
-    return f"{API_ROOT}{path}?{EVERY_COUNTRY}&pageSize={PAGE_SIZE}&page={page}"
+        return f"{API_ROOT}{path}?{query}"
+    return f"{API_ROOT}{path}?{EVERY_COUNTRY}&{query}"
+
+
+def _posted_within(since: datetime) -> int | None:
+    """The shortest window of the "posted" filter that reaches back to
+    ``since``; None past the longest."""
+    age = datetime.now(UTC) - since
+    for days in _POSTED_WITHIN_DAYS:
+        if age.total_seconds() <= days * 86_400:
+            return days
+    return None
 
 
 def _board_facets(text: str) -> tuple[list[list[str]], list[str]] | None:
