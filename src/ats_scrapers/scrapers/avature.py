@@ -103,6 +103,9 @@ BROWSER_RETRY_WAITS = (*_QUICK_RETRY_WAITS, *RATE_LIMIT_WAITS, *_QUICK_RETRY_WAI
 # Seconds a route refused with 406 is passed over while others are free:
 # Avature refuses an address that sent too many requests for about 5 minutes.
 ROUTE_REST_SECONDS = 300.0
+# Answers that refuse a browser's address: Avature's 406, and 405 from the AWS
+# WAF in front of some boards, which shows a CAPTCHA instead of the page.
+_REFUSED_STATUSES = frozenset({405, 406})
 # How many JobDetail pages to fetch concurrently per tenant. Avature
 # tenants are mid-sized (most under 200 jobs), so 6 keeps load light
 # without prolonging the per-tenant runtime.
@@ -118,6 +121,7 @@ LISTING_CONCURRENCY = 4
 # Tenants that cap the listing answer 406 to an offset at or past this, or
 # Avature's own 500 error page on every try.
 OFFSET_CAP = 2_000
+_CAP_STATUSES = frozenset({406, 500})
 # The image of that error page ("Oops… Something went wrong"). A proxy, a load
 # balancer or a gateway that fails shows a page of its own.
 _ERROR_PAGE_IMAGE = "/jscore/images/http/fatal.png"
@@ -273,6 +277,11 @@ class _BrowserPace:
     def rest(self) -> None:
         self._rest_until = time.monotonic() + ROUTE_REST_SECONDS
 
+    def next_turn(self) -> tuple[bool, float]:
+        """Whether the pace rests, and the seconds to its next free turn."""
+        now = time.monotonic()
+        return self._rest_until > now, max(0.0, self._rest_until - now, self._next - now)
+
     async def turn(self) -> None:
         while True:
             with self._lock:
@@ -324,6 +333,22 @@ class _RoutePace:
 
     def rest(self) -> None:
         self._scraper._rest(self._route, self._url)
+
+    def next_turn(self) -> tuple[bool, float]:
+        """Whether the route rests, and the seconds to its next free turn."""
+        route = self._route
+        return route.rested_until > time.monotonic(), route.expected_wait(self._url)
+
+
+def _first_turn(
+    paces: Sequence[_BrowserPace | _RoutePace], avoid: set[int], turn: int,
+) -> int:
+    """The place in ``paces`` of the one that would start a page first, past
+    the places in ``avoid`` unless it holds them all; ties take turns from
+    ``turn``."""
+    order = [(turn + step) % len(paces) for step in range(len(paces))]
+    fresh = [place for place in order if place not in avoid] or order
+    return min(fresh, key=lambda place: paces[place].next_turn())
 
 
 class _OffsetCapError(Exception):
@@ -974,15 +999,18 @@ class AvatureScraper(BaseScraper):
     async def _fetch_via_browser(
         self, browser: CloudBrowser, base: str, company: str,
     ) -> list[Job]:
-        """The listing and detail flow, with each page rendered by ``browser``.
+        """The listing and detail flow, with each page rendered by ``browser``,
+        or by a detail browser on one of the board's routes.
 
         A browser that runs code in its pages (``run_page``) also calls the
         filter values API, from a page of the board, with the cookies a
         challenge set. Otherwise only filters whose values the search form
         lists can split a capped board.
         """
-        sem = asyncio.Semaphore(BROWSER_DETAIL_CONCURRENCY)
-        pace = self._pace_of(browser, base)
+        browsers = self._listing_browsers(browser)
+        paces = [self._pace_of(each, base) for each in browsers]
+        sems = [asyncio.Semaphore(BROWSER_DETAIL_CONCURRENCY) for _ in browsers]
+        turns = itertools.count()
 
         async def page(url: str, offset: int) -> tuple[str, str]:
             at_cap = offset >= OFFSET_CAP
@@ -990,20 +1018,32 @@ class AvatureScraper(BaseScraper):
                 [RETRY_BASE_DELAY * n for n in range(1, MAX_RETRIES)]
                 if at_cap else BROWSER_RETRY_WAITS
             )
+            # Browsers this page failed in since its last wait.
+            failed: set[int] = set()
             while True:
+                place = _first_turn(paces, failed, next(turns))
+                pace = paces[place]
                 try:
-                    async with sem:
+                    async with sems[place]:
                         await pace.turn()
-                        rendered = await browser.render(url)
+                        rendered = await browsers[place].render(url)
                     if not at_cap and _is_waf_challenge(rendered.html):
                         # The render ended before the challenge reloaded the
                         # page, as the first one in a new session can.
                         raise ScraperError(f"Avature ({base}): the AWS WAF challenge did not pass")
                     return rendered.html, rendered.url or url
                 except Exception as exc:
-                    # Past the cap, 406 is the cap's answer.
-                    if not at_cap and isinstance(exc, PageStatusError) and exc.status == 406:
+                    status = exc.status if isinstance(exc, PageStatusError) else None
+                    # Past the cap, 406 is the cap's answer: it is asked again
+                    # after a wait, in another browser.
+                    if not at_cap and status in _REFUSED_STATUSES:
                         pace.rest()
+                    failed.add(place)
+                    if len(failed) < len(browsers) and not (at_cap and status in _CAP_STATUSES):
+                        # Another browser loads it from another address now.
+                        continue
+                    if len(failed) == len(browsers):
+                        failed.clear()
                     wait = next(waits, None)
                     if wait is None:
                         # The bundled browsers raise on the 406 refusal.
@@ -1016,10 +1056,14 @@ class AvatureScraper(BaseScraper):
                     # render. The wait leaves the browser to other pages.
                     await asyncio.sleep(wait)
 
-        options = _paced(
-            _options_in_browser(browser, _paginated_search_url(base, 0), self.timeout), pace,
-        )
-        all_jobs = await self._read_board(page, options, base, company)
+        start = _paginated_search_url(base, 0)
+        options = _paced([
+            (_options_in_browser(each, start, self.timeout), pace)
+            for each, pace in zip(browsers, paces, strict=True)
+        ])
+        # Pages ahead keep every browser busy while a walk reads one page.
+        ahead = PAGES_AHEAD if len(browsers) > 1 else 0
+        all_jobs = await self._read_board(page, options, base, company, pages_ahead=ahead)
         self._reader = "browser"
         self._board_url = board_url = _paginated_search_url(base, 0)
 
@@ -1060,21 +1104,38 @@ class AvatureScraper(BaseScraper):
 
     def _pace_of(self, browser: CloudBrowser, url: str) -> _BrowserPace | _RoutePace:
         """The pace of the pages ``browser`` loads from the board at ``url``."""
+        route = self._route_of(browser)
+        return _RoutePace(self, route, url) if route is not None else _browser_pace(browser)
+
+    def _route_of(self, browser: CloudBrowser) -> _Route | None:
+        """The paced route of the board ``browser``'s pages leave through."""
         if browser.proxy:
             for route in self._routes:
                 if route.proxy == browser.proxy and route.pacer is not None:
-                    return _RoutePace(self, route, url)
-        return _browser_pace(browser)
+                    return route
+        return None
+
+    def _listing_browsers(self, browser: CloudBrowser) -> list[CloudBrowser]:
+        """``browser``, then each detail browser on another paced route of the
+        board: listing pages are spread over their addresses."""
+        found = [browser]
+        routes = {id(self._route_of(browser))}
+        for other in self.detail_browsers:
+            route = self._route_of(other)
+            if route is not None and id(route) not in routes:
+                routes.add(id(route))
+                found.append(other)
+        return found
 
     async def _render_paced(self, browser: CloudBrowser, url: str) -> RenderedPage:
         """``url`` rendered at its turn of the pace of ``browser``'s address; a
-        406 rests every page and request sent from it."""
+        refusal rests every page and request sent from it."""
         pace = self._pace_of(browser, url)
         await pace.turn()
         try:
             return await browser.render(url)
         except PageStatusError as exc:
-            if exc.status == 406:
+            if exc.status in _REFUSED_STATUSES:
                 pace.rest()
             raise
 
@@ -1735,8 +1796,9 @@ def _options_in_browser(
     async def options(endpoint: str, body: dict[str, Any]) -> Any:
         async def post(page: Any) -> Any:
             response = await page.goto(start, wait_until="domcontentloaded", timeout=ms)
-            if getattr(response, "status", None) == 406:
-                raise PageStatusError(f"Avature: answered 406 for {start}", status=406)
+            status = getattr(response, "status", None)
+            if status in _REFUSED_STATUSES:
+                raise PageStatusError(f"Avature: answered {status} for {start}", status=status)
             if response is not None and response.headers.get("x-amzn-waf-action") == "challenge":
                 # The challenge solves itself, then reloads the page. A page
                 # that never goes quiet is asked all the same.
@@ -1745,8 +1807,9 @@ def _options_in_browser(
             return await page.evaluate(_POST_JSON_IN_PAGE, [endpoint, body, ms])
 
         answer = await run_page(post)
-        if isinstance(answer, dict) and answer.get("status") == 406:
-            raise PageStatusError(f"Avature: answered 406 for {endpoint}", status=406)
+        status = answer.get("status") if isinstance(answer, dict) else None
+        if status in _REFUSED_STATUSES:
+            raise PageStatusError(f"Avature: answered {status} for {endpoint}", status=status)
         if not isinstance(answer, dict) or answer.get("status") != 200:
             return None
         return json.loads(str(answer.get("text") or ""))
@@ -1755,28 +1818,52 @@ def _options_in_browser(
 
 
 def _paced(
-    options: _OptionsFetch | None, pace: _BrowserPace | _RoutePace,
+    calls: Sequence[tuple[_OptionsFetch | None, _BrowserPace | _RoutePace]],
 ) -> _OptionsFetch | None:
-    """``options`` taking turns with the board's pages: each call loads one.
-    A call refused (406) is asked again once the pace has rested: a filter
-    whose values never come is left out of the split."""
-    if options is None:
+    """The values API of each browser, at its pace: a call loads a page in the
+    browser that would start one first. A call that fails in one browser goes
+    to another one; a refusal also rests that browser's pace. Refused in every
+    browser it is asked again after a wait. A filter whose values never come
+    is left out of the split."""
+    usable = [(fetch, pace) for fetch, pace in calls if fetch is not None]
+    if not usable:
         return None
-    fetch = options
+    paces = [pace for _, pace in usable]
+    turns = itertools.count()
 
     async def paced(endpoint: str, body: dict[str, Any]) -> Any:
         waits = iter(BROWSER_RETRY_WAITS)
+        refused: set[int] = set()
+        failed: set[int] = set()
         while True:
+            place = _first_turn(paces, refused | failed, next(turns))
+            fetch, pace = usable[place]
             await pace.turn()
+            error: Exception | None = None
             try:
-                return await fetch(endpoint, body)
+                answer = await fetch(endpoint, body)
             except PageStatusError as exc:
-                if exc.status != 406:
-                    raise
-                pace.rest()
-                wait = next(waits, None)
-                if wait is None:
-                    raise
+                error = exc
+                if exc.status in _REFUSED_STATUSES:
+                    pace.rest()
+                    refused.add(place)
+                else:
+                    failed.add(place)
+            except Exception as exc:
+                error = exc
+                failed.add(place)
+            else:
+                if answer is not None:
+                    return answer
+                failed.add(place)
+            if len(refused | failed) < len(usable):
+                continue
+            wait = next(waits, None) if refused else None
+            if wait is None:
+                if error is not None:
+                    raise error
+                return None
+            refused.clear()
             await asyncio.sleep(wait)
 
     return paced

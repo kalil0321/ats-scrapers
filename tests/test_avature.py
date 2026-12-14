@@ -984,11 +984,13 @@ def test_a_portal_page_that_loads_the_challenge_script_is_read_once(challenged) 
 
 
 class RefusingBrowser(FakeBrowser):
-    """:class:`FakeBrowser` refusing (406) the first ``refusals`` renders of ``url``."""
+    """:class:`FakeBrowser` refusing (``status``) the first ``refusals`` renders of ``url``."""
 
-    def __init__(self, pages: dict[str, RenderedPage], url: str, refusals: int) -> None:
+    def __init__(
+        self, pages: dict[str, RenderedPage], url: str, refusals: int, status: int = 406,
+    ) -> None:
         super().__init__(pages)
-        self.url, self.refusals = url, refusals
+        self.url, self.refusals, self.status = url, refusals, status
         self.starts: list[tuple[str, float]] = []
 
     async def render(self, url: str) -> RenderedPage:
@@ -996,17 +998,18 @@ class RefusingBrowser(FakeBrowser):
         if url == self.url and self.refusals:
             self.refusals -= 1
             self.requested.append(url)
-            raise PageStatusError(f"Browser: answered 406 for {url}", status=406)
+            raise PageStatusError(f"Browser: answered {self.status} for {url}", status=self.status)
         return await super().render(url)
 
 
+@pytest.mark.parametrize("status", [406, 405], ids=["refused", "captcha"])
 def test_a_refused_page_is_loaded_again_once_the_board_has_rested(
-    challenged, monkeypatch,
+    challenged, monkeypatch, status: int,
 ) -> None:
     import ats_scrapers.scrapers.avature as av
     monkeypatch.setattr(av, "BROWSER_RETRY_WAITS", (0.0,))
     monkeypatch.setattr(av, "ROUTE_REST_SECONDS", 0.3)
-    browser = RefusingBrowser(_listing_pages(15), _url("acme", 12), refusals=1)
+    browser = RefusingBrowser(_listing_pages(15), _url("acme", 12), refusals=1, status=status)
 
     jobs = AvatureScraper("acme", cloud_browser=browser, include_descriptions=False).fetch()
 
@@ -1538,6 +1541,63 @@ def test_a_browser_on_a_route_of_the_board_paces_and_rests_with_its_requests(mon
     assert rested == {"http://route-1": False, "http://route-2": True}
     # Neither browser took the turns of the pace of browsers without a route.
     assert av._BROWSER_PACES == {}
+
+
+class _RoutedBrowser(FakeBrowser):
+    def __init__(self, pages: dict[str, RenderedPage], proxy: str) -> None:
+        super().__init__(pages)
+        self.proxy = proxy
+
+
+class _BusyPacer(_RecordingPacer):
+    """A route whose next turn is a second away: a free browser goes first."""
+
+    def expected_wait(self, url: str) -> float:
+        return 1.0
+
+
+def test_listing_pages_spread_over_the_browsers_on_the_board_routes(challenged) -> None:
+    pages = _listing_pages(55)
+    board = FakeBrowser(pages)
+    first, second = _RoutedBrowser(pages, "http://route-1"), _RoutedBrowser(pages, "http://route-2")
+    elsewhere = _RoutedBrowser(pages, "http://elsewhere")
+    scraper = AvatureScraper(
+        "acme", cloud_browser=board, include_descriptions=False,
+        proxies=["http://route-1", "http://route-2"],
+        pacers=[_RecordingPacer(), _RecordingPacer()],
+        detail_browsers=[first, first, second, elsewhere],
+    )
+
+    jobs = scraper.fetch()
+
+    assert _ids(jobs) == {str(i) for i in range(55)}
+    assert board.requested and first.requested and second.requested
+    assert not elsewhere.requested
+    assert set(pages) <= {*board.requested, *first.requested, *second.requested}
+
+
+@pytest.mark.parametrize("status", [406, 405], ids=["refused", "captcha"])
+def test_a_page_refused_in_one_browser_loads_at_once_in_one_on_another_route(
+    challenged, monkeypatch, status: int,
+) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setattr(av, "BROWSER_RETRY_WAITS", (30.0,))
+    pages = _listing_pages(30)
+    board = RefusingBrowser(pages, _url("acme", 12), refusals=1, status=status)
+    routed = _RoutedBrowser(pages, "http://route-1")
+    started = time.monotonic()
+
+    jobs = AvatureScraper(
+        "acme", cloud_browser=board, include_descriptions=False,
+        proxies=["http://route-1"], pacers=[_BusyPacer()], detail_browsers=[routed],
+    ).fetch()
+
+    assert _ids(jobs) == {str(i) for i in range(30)}
+    assert board.requested.count(_url("acme", 12)) == 1
+    assert _url("acme", 12) in routed.requested
+    assert time.monotonic() - started < 10
+    resting, _ = av._browser_pace(board).next_turn()
+    assert resting
 
 
 def test_detail_browsers_must_be_cloud_browsers() -> None:
@@ -2435,6 +2495,115 @@ def test_a_values_call_refused_in_the_browser_is_asked_again_after_the_rest(
     assert _ids(read) == {str(i) for i in range(40)}
     assert board.value_requests == ["731"]
     assert len(rests) == 1
+
+
+@pytest.mark.parametrize("status", [406, 405], ids=["refused", "captcha"])
+def test_a_values_call_refused_in_one_browser_is_asked_at_once_in_another(
+    challenged, offset_cap, monkeypatch, status: int,
+) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setattr(av, "BROWSER_RETRY_WAITS", (30.0,))
+    jobs = [{"id": str(i), "731[]": "6040" if i % 2 else "6041"} for i in range(40)]
+    board = CappedBoard(jobs, {"731[]": ["6040", "6041"]}, cap=offset_cap, typed=("731[]",))
+
+    class Refusing(PageBrowser):
+        async def run_page(self, action):
+            class Refused:
+                async def goto(self, url: str, **kwargs):
+                    return SimpleNamespace(status=status, headers={})
+
+            return await action(Refused())
+
+    class Routed(PageBrowser):
+        proxy = "http://route-1"
+
+    routed = Routed(board)
+    started = time.monotonic()
+
+    read = AvatureScraper(
+        "acme", cloud_browser=Refusing(board), include_descriptions=False,
+        proxies=["http://route-1"], pacers=[_BusyPacer()], detail_browsers=[routed],
+    ).fetch()
+
+    assert _ids(read) == {str(i) for i in range(40)}
+    assert board.value_requests == ["731"]
+    assert routed.opened == [_url("acme", 0)]
+    assert time.monotonic() - started < 10
+
+
+@pytest.mark.parametrize("failure", ["timeout", "error"])
+def test_a_values_call_that_fails_in_one_browser_is_asked_in_another(
+    challenged, offset_cap, failure: str,
+) -> None:
+    jobs = [{"id": str(i), "731[]": "6040" if i % 2 else "6041"} for i in range(40)]
+    board = CappedBoard(jobs, {"731[]": ["6040", "6041"]}, cap=offset_cap, typed=("731[]",))
+
+    class Failing(PageBrowser):
+        async def run_page(self, action):
+            if failure == "timeout":
+                raise TimeoutError("page timed out")
+
+            class Broken:
+                async def goto(self, url: str, **kwargs):
+                    return SimpleNamespace(status=200, headers={})
+
+                async def evaluate(self, script: str, arg):
+                    return {"status": 500, "text": ""}
+
+            return await action(Broken())
+
+    class Routed(PageBrowser):
+        proxy = "http://route-1"
+
+    routed = Routed(board)
+
+    read = AvatureScraper(
+        "acme", cloud_browser=Failing(board), include_descriptions=False,
+        proxies=["http://route-1"], pacers=[_BusyPacer()], detail_browsers=[routed],
+    ).fetch()
+
+    assert _ids(read) == {str(i) for i in range(40)}
+    assert board.value_requests == ["731"]
+    assert routed.opened == [_url("acme", 0)]
+
+
+def test_a_page_at_the_cap_that_fails_in_one_browser_loads_in_another(
+    challenged, offset_cap,
+) -> None:
+    board = CappedBoard([{"id": str(i)} for i in range(30)], {}, cap=10_000)
+
+    class OnRoute(PageBrowser):
+        proxy = "http://route-1"
+
+    class Stalling(PageBrowser):
+        proxy = "http://route-2"
+
+        async def render(self, url: str) -> RenderedPage:
+            if f"jobOffset={offset_cap}&" in url:
+                raise TimeoutError("page timed out")
+            return await super().render(url)
+
+    read = AvatureScraper(
+        "acme", cloud_browser=OnRoute(board), include_descriptions=False,
+        proxies=["http://route-1", "http://route-2"],
+        pacers=[_BusyPacer(), _RecordingPacer()], detail_browsers=[Stalling(board)],
+    ).fetch()
+
+    assert _ids(read) == {str(i) for i in range(30)}
+
+
+def test_a_resting_browser_counts_its_rest_in_its_next_turn() -> None:
+    import ats_scrapers.scrapers.avature as av
+
+    class FreeInASecond:
+        def next_turn(self) -> tuple[bool, float]:
+            return True, 1.0
+
+    hosted = av._BrowserPace()
+    hosted.rest()
+
+    assert hosted.next_turn()[1] > av.ROUTE_REST_SECONDS - 5
+    assert av._first_turn([hosted, FreeInASecond()], set(), 0) == 1
 
 
 def test_browser_that_runs_no_page_code_keeps_to_the_values_the_form_lists(
