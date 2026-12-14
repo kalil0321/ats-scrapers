@@ -502,6 +502,24 @@ def test_fully_remote_is_no_place_in_valais(httpx_mock) -> None:
     assert onsite.country_iso == "CH"
 
 
+def test_an_office_word_is_no_place(httpx_mock) -> None:
+    _one_page(
+        httpx_mock,
+        [_item(position=1, job_id=11, name="Analyst"), _item(position=2, job_id=12, name="Buyer"),
+         _item(position=3, job_id=13, name="Planner")],
+        _card(11, place="Office, Machaze, Manica, MOZ")
+        + _card(12, places=("Headquarters, AZ, USA", "San Francisco, CA, USA"))
+        + _card(13, place="Office, Lilongwe, Central Region, MWI"),
+    )
+
+    nowhere, sf, lilongwe = _listing_only().fetch()
+
+    assert (nowhere.location, nowhere.locations, nowhere.country_iso) == (None, None, None)
+    assert sf.location == "San Francisco, CA, USA"
+    assert [(p.label, p.country_iso) for p in sf.locations] == [("San Francisco, CA, USA", "US")]
+    assert (lilongwe.location, lilongwe.country_iso) == (None, None)
+
+
 @pytest.mark.parametrize(
     ("label", "workplace", "remote"),
     [
@@ -627,6 +645,21 @@ def test_job_page_of_a_remote_job_drops_fully_valais(httpx_mock) -> None:
     assert (job.location, job.locations, job.country_iso) == (None, None, None)
     assert (job.lat, job.lon) == (None, None)
     assert job.is_remote is True
+
+
+def test_job_page_drops_an_office_word_place(httpx_mock) -> None:
+    office = {"@type": "Place", "address": {"addressCountry": "MOZ", "addressLocality": "Office",
+                                            "addressRegion": "Manica"}}
+    httpx_mock.add_response(
+        url="https://builtin.com/job/planner-scheduler/11",
+        text=_job_page({**_POSTING, "jobLocation": [office]}),
+    )
+    job = _job()
+
+    BuiltInScraper("any").get_description(job)
+
+    assert job.locations is None or all(p.city != "Office" for p in job.locations)
+    assert job.country_iso != "MZ"
 
 
 @pytest.mark.parametrize("remote_on", ["card", "page"])
