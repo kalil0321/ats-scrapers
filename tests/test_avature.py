@@ -1344,6 +1344,23 @@ def test_job_pages_spread_over_the_detail_sessions_one_at_a_time_each() -> None:
     assert all(browser.requested for browser in (main, *extra))
 
 
+def test_a_job_page_loads_in_a_detail_session_before_the_boards_own() -> None:
+    url = "https://acme.avature.net/careers/JobDetail/Engineer/1"
+    pages = {
+        "https://acme.avature.net/careers/SearchJobs": RenderedPage(html="<html>board</html>", url=url),
+        url: RenderedPage(html=_detail_page("Posting 1."), url=url),
+    }
+    main, first, second = FakeBrowser(pages), FakeBrowser(pages), FakeBrowser(pages)
+    scraper = AvatureScraper("acme", cloud_browser=main, detail_browsers=[first, second])
+    scraper._reader = "browser"
+    scraper._board_url = "https://acme.avature.net/careers/SearchJobs"
+    [job] = scraper._parse_page(f'<a href="{url}">Engineer</a>', "https://acme.avature.net", "acme")
+
+    assert scraper.get_description(job) == "Posting 1."
+    assert main.requested == [] and second.requested == []
+    assert first.requested == ["https://acme.avature.net/careers/SearchJobs", url]
+
+
 def test_a_detail_session_that_cannot_load_the_board_leaves_the_pool() -> None:
     from concurrent.futures import ThreadPoolExecutor
 

@@ -561,9 +561,10 @@ class AvatureScraper(BaseScraper):
         while True:
             with self._detail_pool:
                 if self._idle_browsers is None:
-                    # The last is taken first: the main session, already past
-                    # the challenge, then new sessions only as reads overlap.
-                    self._idle_browsers = [*reversed(self.detail_browsers), main]
+                    # The last is taken first: detail sessions in their order,
+                    # then the main session. Its provider's pace serves the
+                    # listings of boards still being read.
+                    self._idle_browsers = [main, *reversed(self.detail_browsers)]
                 while not self._idle_browsers:
                     self._detail_pool.wait()
                 browser = self._idle_browsers.pop()
