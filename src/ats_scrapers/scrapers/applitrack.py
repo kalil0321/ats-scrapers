@@ -7,20 +7,36 @@ AppliTrack hosts credential-free employer portals at:
 The all-postings endpoint returns JavaScript containing server-rendered job
 markup, including full descriptions. This scraper parses the inert string
 content directly and never executes the JavaScript.
+
+Some postings keep their text in attached documents, which the site serves
+as PDFs. Such a posting's description is read from them (with pypdf, from
+the ``scrapers`` extra), after the short text the listing shows for it
+unless that only points to the attachments. A scanned document, one that is
+not the posting's own (a handbook, a salary schedule) and one that reads as
+no prose give no text. ``include_descriptions=False`` reads no attachment
+and keeps the texts the listing carries; :meth:`get_description` then reads
+the attachments of one posting, and raises :class:`ScraperError` when one of
+them cannot be downloaded.
 """
 
 from __future__ import annotations
 
 import asyncio
 import re
+import tempfile
 from datetime import UTC, datetime
-from typing import ClassVar
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import quote, urlparse
 
 from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType, EmploymentType, Job
 from ats_scrapers.scrapers._bs4 import bs4_soup
+from ats_scrapers.scrapers._pdf_text import MAX_PDF_BYTES, pdf_text
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
+
+if TYPE_CHECKING:
+    from ats_scrapers.fetch import Fetcher
 
 _HOST_RE = re.compile(
     r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.applitrack\.com$",
@@ -59,6 +75,14 @@ _DOCUMENT_BOUNDARY_RE = re.compile(
     r"'\);\s*document\.write\('",
     re.IGNORECASE,
 )
+# The listing defines its page-break function once, between two of its
+# document.write calls, wherever its output was flushed: inside a posting's
+# text too.
+_PAGE_BREAK_SCRIPT_RE = re.compile(
+    r"(?<='\);)\s*function setUpPageBreaks\(\)\{.*?\}\s*var h = 0\s*"
+    r"setTimeout\(\"setUpPageBreaks\(\)\",\s*\d+\)\s*;?\s*(?=document\.write\(')",
+    re.DOTALL,
+)
 _UNICODE_SURROGATE_PAIR_RE = re.compile(
     r"\\u([dD][89aAbB][0-9a-fA-F]{2})"
     r"\\u([dD][c-fC-F][0-9a-fA-F]{2})"
@@ -74,6 +98,55 @@ _REGION_BY_COUNTRY = {
     "CA": "North America",
     "US": "North America",
 }
+# The posting's own text when the listing shows it without a toggle, after
+# an optional ``Description:`` label.
+_LISTING_TEXT_RE = re.compile(
+    r"<span>&nbsp&nbsp</span>(?:<span class=\\?['\"]label\\?['\"][^>]*>[^<]*</span>"
+    r"(?:<br\s*/?>)?(?:&nbsp;)*)?(.*?)<br\s*/?><img[^>]+clear\.gif",
+    re.IGNORECASE | re.DOTALL,
+)
+_ATTACHMENTS_RE = re.compile(
+    r"AppliTrackJobPostingAttachments\\?['\"]>(.*?)</div>",
+    re.IGNORECASE | re.DOTALL,
+)
+_LINK_RE = re.compile(
+    r"<a\b[^>]*?\bhref=\\?['\"]([^'\"\\]+)\\?['\"][^>]*>(.*?)</a>",
+    re.IGNORECASE | re.DOTALL,
+)
+# Consortium boards link a member's files under ``[database server].member``,
+# which the site answers with a 500; the member's own path serves them.
+_ATTACHMENT_PATH_RE = re.compile(
+    r"/(?:\[[a-z0-9.-]+\]\.)?(?P<tenant>[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)"
+    r"/onlineapp/(?P<page>\d?BrowseFile\.aspx)",
+    re.IGNORECASE,
+)
+_ATTACHMENT_ID_RE = re.compile(r"id=(\d{1,12})")
+_FILE_EXTENSION_RE = re.compile(r"\.(?:pdf|docx?|rtf|txt|odt)$", re.IGNORECASE)
+# Documents a posting attaches besides its own text.
+_NOT_THE_POSTING_RE = re.compile(
+    r"\b(?:handbooks?|benefits?|salary|salaries|pay\s*scales?|schedules?|calendars?"
+    r"|fingerprint\w*|background|guides?|articles?|contracts?|agreements?|polic(?:y|ies)"
+    r"|rate\s*sheets?|insurance|forms?|checklists?|brochures?|maps?|directions"
+    r"|instructions|applications?)\b",
+    re.IGNORECASE,
+)
+# A file named as the posting's own; the others beside it are extras (a
+# poster, a benefits summary).
+_THE_POSTING_RE = re.compile(
+    r"\b(?:job\s*descriptions?|jd|postings?|vacanc(?:y|ies))\b",
+    re.IGNORECASE,
+)
+# A short line of the listing's text that only sends the reader to the files.
+_POINTER_RE = re.compile(r"\battach", re.IGNORECASE)
+_POINTER_MAX_CHARS = 150
+# Attachments read for one posting, in the listing's order.
+MAX_ATTACHMENTS = 3
+# Postings whose attachments are read at once during a listing.
+ATTACHMENT_CONCURRENCY = 4
+# Attachment texts one scraper remembers: a district often attaches the same
+# file to many postings.
+_REMEMBERED_TEXTS = 512
+_GONE = frozenset({404, 410})
 
 
 @ScraperRegistry.register(ATSType.APPLITRACK)
@@ -119,12 +192,11 @@ class AppliTrackScraper(BaseScraper):
         self.listing_url = (
             f"{self.company_slug}/JobPostings/Output.asp?all=1"
         )
+        # Text of each attachment read, ``None`` for one without text.
+        self._attachment_texts: dict[str, str | None] = {}
 
     async def afetch(self) -> list[Job]:
-        # A connection opens in well under a second when the site is up.
-        async with self.make_fetcher(
-            connect_timeout=min(self.connect_timeout, self.timeout)
-        ) as fetch:
+        async with self._fetcher() as fetch:
             read = fetch.get_text(self.listing_url)
             if not self.max_fetch_seconds:
                 payload = await read
@@ -136,9 +208,90 @@ class AppliTrackScraper(BaseScraper):
                         f"AppliTrack ({self.tenant}): listing not read within "
                         f"max_fetch_seconds={self.max_fetch_seconds:g}"
                     ) from exc
-        return self._parse_payload(payload)
+            jobs = self._parse_payload(payload)
+            if self.include_descriptions:
+                await self._describe_from_attachments(fetch, jobs)
+        return jobs
+
+    def get_description(self, job: Job) -> str | None:
+        if job.description:
+            return job.description
+        if not _stored_attachments(job.raw):
+            return None
+
+        async def run() -> str | None:
+            async with self._fetcher() as fetch:
+                return _composed(
+                    _stored_listing_text(job.raw),
+                    [
+                        (name, await self._attachment_text(fetch, url))
+                        for name, url in _posting_files(job.raw)
+                    ],
+                )
+
+        return self._run_sync(run())
+
+    def _fetcher(self) -> Fetcher:
+        # A connection opens in well under a second when the site is up.
+        return self.make_fetcher(
+            connect_timeout=min(self.connect_timeout, self.timeout)
+        )
+
+    async def _describe_from_attachments(
+        self, fetch: Fetcher, jobs: list[Job]
+    ) -> None:
+        """Fill the postings whose text is in attachments, each file read
+        once; a posting with a file that cannot be read stays without."""
+        waiting = [
+            job for job in jobs
+            if not job.description and _stored_attachments(job.raw)
+        ]
+        urls = iter(dict.fromkeys(
+            url for job in waiting for _, url in _posting_files(job.raw)
+        ))
+        texts: dict[str, str | None] = {}
+
+        async def reader() -> None:
+            for url in urls:
+                try:
+                    texts[url] = await self._attachment_text(fetch, url)
+                except ScraperError:
+                    continue
+
+        await asyncio.gather(
+            *(reader() for _ in range(ATTACHMENT_CONCURRENCY))
+        )
+        for job in waiting:
+            files = _posting_files(job.raw)
+            if all(url in texts for _, url in files):
+                job.description = _composed(
+                    _stored_listing_text(job.raw),
+                    [(name, texts[url]) for name, url in files],
+                )
+
+    async def _attachment_text(self, fetch: Fetcher, url: str) -> str | None:
+        if url in self._attachment_texts:
+            return self._attachment_texts[url]
+        with tempfile.TemporaryDirectory(prefix="applitrack-") as folder:
+            path = Path(folder) / "attachment"
+            response = await fetch.request("GET", url, handled=_GONE, into=path)
+            if (
+                response.status_code in _GONE
+                or path.stat().st_size > MAX_PDF_BYTES
+            ):
+                text = None
+            else:
+                # The site answers a file it cannot find with an HTML page,
+                # which gives no text.
+                data = path.read_bytes()
+                text = await asyncio.to_thread(pdf_text, data)
+        if len(self._attachment_texts) >= _REMEMBERED_TEXTS:
+            self._attachment_texts.clear()
+        self._attachment_texts[url] = text
+        return text
 
     def _parse_payload(self, payload: str) -> list[Job]:
+        payload = _PAGE_BREAK_SCRIPT_RE.sub("", payload)
         if "AppliTrackOutput" not in payload:
             raise ScraperError(
                 f"AppliTrack ({self.tenant}) response omitted "
@@ -249,6 +402,15 @@ class AppliTrackScraper(BaseScraper):
             "&AppliTrackViewPosting=1"
         )
         description = _description(block, job_id, district_id)
+        attachments: list[dict[str, str]] = []
+        listing_text = None
+        if description is None:
+            listing_text = _listing_text(block)
+            attachments = [
+                {"name": name, "url": url} for name, url in _attachments(block)
+            ]
+            if not attachments:
+                description, listing_text = listing_text, None
         raw = {
             key: value
             for key, value in {
@@ -258,6 +420,8 @@ class AppliTrackScraper(BaseScraper):
                 "date_available": _field(block, "Date Available"),
                 "closing_date": _field(block, "Closing Date"),
                 "work_days_per_year": work_days,
+                "attachments": attachments or None,
+                "listing_text": listing_text,
             }.items()
             if value not in (None, "")
         }
@@ -273,11 +437,7 @@ class AppliTrackScraper(BaseScraper):
             salary_summary=salary_summary,
             employment_type=employment_type,
             department=position_type,
-            description=(
-                description[:25_000]
-                if self.include_descriptions and description
-                else None
-            ),
+            description=description[:25_000] if description else None,
             posted_at=_parse_date(posted),
             fetched_at=datetime.now(UTC),
             apply_url=job_url,
@@ -418,6 +578,119 @@ def _description(
         re.IGNORECASE | re.DOTALL,
     )
     return _clean_fragment(match.group(1)) if match else None
+
+
+def _listing_text(block: str) -> str | None:
+    match = _LISTING_TEXT_RE.search(block)
+    if match is None or any(
+        marker in match.group(1)
+        for marker in ("AppliTrackJobPostingAttachments", "DescriptionText")
+    ):
+        return None
+    return _clean_fragment(match.group(1))
+
+
+def _attachments(block: str) -> list[tuple[str, str]]:
+    """The name and address of each file the posting attaches."""
+    section = _ATTACHMENTS_RE.search(_DOCUMENT_BOUNDARY_RE.sub("", block))
+    if section is None:
+        return []
+    found: list[tuple[str, str]] = []
+    for href, label in _LINK_RE.findall(section.group(1)):
+        url = _attachment_url(href)
+        if url is not None and all(url != seen for _, seen in found):
+            name = _FILE_EXTENSION_RE.sub("", _clean_fragment(label) or "").strip()
+            found.append((name or "Attachment", url))
+    return found
+
+
+def _attachment_url(href: str) -> str | None:
+    """The address a file is served from, for a link to a file of an
+    AppliTrack board; ``None`` for any other link."""
+    try:
+        parsed = urlparse(href.strip())
+        port = parsed.port
+    except ValueError:
+        return None
+    host = (parsed.hostname or "").casefold()
+    path = _ATTACHMENT_PATH_RE.fullmatch(parsed.path)
+    file_id = _ATTACHMENT_ID_RE.fullmatch(parsed.query)
+    if (
+        parsed.scheme != "https"
+        or parsed.username
+        or parsed.password
+        or port is not None
+        or not _HOST_RE.fullmatch(host)
+        or path is None
+        or file_id is None
+    ):
+        return None
+    tenant = path.group("tenant").casefold()
+    return (
+        f"https://{host}/{tenant}/onlineapp/{path.group('page')}"
+        f"?id={file_id.group(1)}"
+    )
+
+
+def _stored_attachments(raw: dict[str, Any] | None) -> list[tuple[str, str]]:
+    """The attachments a job's ``raw`` lists, each address checked again."""
+    stored = (raw or {}).get("attachments")
+    if not isinstance(stored, list):
+        return []
+    found: list[tuple[str, str]] = []
+    for item in stored:
+        if not isinstance(item, dict):
+            continue
+        url = _attachment_url(str(item.get("url") or ""))
+        if url is not None:
+            found.append((str(item.get("name") or "Attachment"), url))
+    return found
+
+
+def _posting_files(raw: dict[str, Any] | None) -> list[tuple[str, str]]:
+    """The attachments read for a posting: the first of those that are not
+    documents besides the posting's own, only those named as the posting's
+    own when some are."""
+    files = [
+        (name, url) for name, url in _stored_attachments(raw)
+        if not _NOT_THE_POSTING_RE.search(name)
+    ]
+    own = [file for file in files if _THE_POSTING_RE.search(file[0])]
+    return (own or files)[:MAX_ATTACHMENTS]
+
+
+def _stored_listing_text(raw: dict[str, Any] | None) -> str | None:
+    text = (raw or {}).get("listing_text")
+    return text if isinstance(text, str) else None
+
+
+def _composed(
+    listing_text: str | None, files: list[tuple[str, str | None]]
+) -> str | None:
+    """A posting's description: the listing's text, then the text of each
+    file (under its name when there are several)."""
+    texts: list[tuple[str, str]] = []
+    for name, text in files:
+        if text and all(text != kept for _, kept in texts):
+            texts.append((name, text))
+    parts = [_without_pointers(listing_text)]
+    if len(texts) == 1:
+        parts.append(texts[0][1])
+    else:
+        parts.extend(f"{name}\n{text}" for name, text in texts)
+    description = "\n\n".join(part for part in parts if part)
+    return description[:25_000] or None
+
+
+def _without_pointers(text: str | None) -> str | None:
+    """``text`` without its short lines that only point to the attachments."""
+    if not text:
+        return None
+    kept = [
+        line for line in text.splitlines()
+        if not (len(line) <= _POINTER_MAX_CHARS and _POINTER_RE.search(line))
+    ]
+    return "\n".join(kept).strip() or None
 
 
 def _compensation(

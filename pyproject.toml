@@ -67,6 +67,8 @@ scrapers = [
     "playwright>=1.53,<1.65",
     # Moka encrypts some job-list responses with AES-CBC.
     "pycryptodome>=3.20",
+    # Text of the PDFs some AppliTrack postings attach instead of a description.
+    "pypdf>=7.3",
 ]
 parquet = [
     "pyarrow>=15.0",
