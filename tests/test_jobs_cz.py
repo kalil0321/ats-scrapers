@@ -18,11 +18,12 @@ from __future__ import annotations
 import os
 import re
 from datetime import UTC, datetime
+from typing import ClassVar
 
 import pytest
 
 from ats_scrapers.exceptions import ScraperError
-from ats_scrapers.models import ATSType
+from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers import JobsCzScraper, ScraperRegistry, get_scraper
 
 # Retry pacing is zeroed suite-wide by the `_no_retry_delays` fixture
@@ -640,6 +641,235 @@ def test_posting_page_on_the_board_names_no_career_site(httpx_mock) -> None:
 
     assert job.description is None
     assert "career_site" not in (job.raw or {})
+
+
+# --- career sites -----------------------------------------------------------
+
+_SERVER_RENDERED = """<html><body>
+<header><nav>Volné pozice</nav></header>
+<div style="display:none"><div id="widget_container" data-page-rendered="detail">
+  <article id="capybara-position-detail" class="cp-detail">
+    <section class="cp-detail__header">
+      <div class="cp-detail__header-info"><p>O firmě Acme.</p></div>
+      <div class="cp-detail__header-title"><h1>Svářeč</h1></div>
+    </section>
+    <section class="cp-detail__content"><p>Náplň práce</p><ul><li>Svařování</li></ul></section>
+    <section class="cp-detail__info"><dl><dt>Typ úvazku</dt><dd>Plný úvazek</dd></dl></section>
+  </article>
+</div></div>
+<footer>Nastavení cookies</footer></body></html>"""
+
+_BROWSER_SHELL = """<html><body><div id="vacancy-detail" data-widget="main">
+<div class="cp-loader cp-loader--detail"></div></div></body></html>"""
+
+_BROWSER_RENDERED = """<html><body><div id="vacancy-detail" data-widget="main">
+  <section class="cp-detail"><h1 class="hero__title">Svářeč</h1>
+    <div class="cp-detail__content"><p>Náplň práce</p><h2>Nabízíme</h2><ul><li>Stravenky</li></ul></div>
+    <div class="cp-detail__contact">Jana Nováková</div>
+  </section>
+  <section class="similar"><h2>Další volná místa</h2>
+    <a class="vacancies__job" href="/detail-pozice?r=detail&amp;id=9">Jiná pozice</a></section>
+</div></body></html>"""
+
+
+def _career_posting(httpx_mock, job_id: str, page: str, *, posting: str | None = None) -> str:
+    """Send ``detail-<job_id>`` to a career page that shows ``page``."""
+    site = f"https://acme.jobs.cz/detail-pozice?r=detail&id={posting or f'detail-{job_id}'}"
+    httpx_mock.add_response(
+        url=f"https://www.jobs.cz/rpd/detail-{job_id}/", status_code=302, headers={"Location": site},
+    )
+    httpx_mock.add_response(url=site, text=page)
+    return site
+
+
+class _Pages:
+    """Stands in for the cloakbrowser that renders career pages."""
+
+    made: ClassVar[list[dict[str, object]]] = []
+    answers: ClassVar[dict[str, object]] = {}
+    rendered: ClassVar[list[str]] = []
+    closed = 0
+
+    def __init__(self, **options: object) -> None:
+        type(self).made.append(options)
+
+    async def render(self, url: str, ready: str, *, html: str | None = None) -> object:
+        from ats_scrapers.cloud_browser import RenderedPage
+
+        # The page as the read found it: the browser does not load it again.
+        assert html == _BROWSER_SHELL
+        type(self).rendered.append(url)
+        answer = type(self).answers[url]
+        if isinstance(answer, Exception):
+            raise answer
+        return RenderedPage(html=str(answer), url=url)
+
+    def close(self) -> None:
+        type(self).closed += 1
+
+
+@pytest.fixture
+def pages(monkeypatch: pytest.MonkeyPatch) -> type[_Pages]:
+    from ats_scrapers.scrapers import _cloakbrowser, jobs_cz
+
+    monkeypatch.setattr(_cloakbrowser, "is_enabled", lambda: True)
+    monkeypatch.setattr(_cloakbrowser, "CloakPages", _Pages)
+    monkeypatch.setattr(jobs_cz, "CAREER_REQUESTS_PER_SECOND", 1000.0)
+    _Pages.made, _Pages.answers, _Pages.rendered, _Pages.closed = [], {}, [], 0
+    return _Pages
+
+
+def _listed(httpx_mock, *ids: str) -> tuple[JobsCzScraper, list[Job]]:
+    scraper = JobsCzScraper("any", location_seeds=("praha",), include_descriptions=False)
+    _listing_of(httpx_mock, *ids)
+    return scraper, scraper.fetch()
+
+
+def test_a_career_page_rendered_on_the_server_gives_the_posting_body(httpx_mock, pages) -> None:
+    scraper, (job,) = _listed(httpx_mock, "detail-10")
+    site = _career_posting(httpx_mock, "10", _SERVER_RENDERED)
+
+    # Only the body: not the company's introduction, the facts list or the page around.
+    assert scraper.get_description(job) == "Náplň práce\nSvařování"
+    assert job.raw == {"career_site": site}
+    assert pages.rendered == []
+
+
+def test_a_career_page_rendered_in_the_browser_gives_the_posting_body(httpx_mock, pages) -> None:
+    scraper, (job,) = _listed(httpx_mock, "detail-11")
+    site = _career_posting(httpx_mock, "11", _BROWSER_SHELL)
+    pages.answers[site] = _BROWSER_RENDERED
+
+    assert scraper.get_description(job) == "Náplň práce\nNabízíme\nStravenky"
+    assert pages.rendered == [site]
+    # One browser serves every posting until the scraper is closed.
+    _listing_of(httpx_mock, "detail-12")
+    other = _career_posting(httpx_mock, "12", _BROWSER_SHELL)
+    pages.answers[other] = _BROWSER_RENDERED.replace("Náplň práce", "Jiná práce")
+    job, = scraper.fetch()
+    assert scraper.get_description(job) == "Jiná práce\nNabízíme\nStravenky"
+    assert len(pages.made) == 1
+    scraper.close()
+    assert pages.closed == 1
+
+
+def test_a_fetch_leaves_the_career_pages_to_get_description(httpx_mock, pages) -> None:
+    _listing_of(httpx_mock, "detail-13")
+    site = _career_posting(httpx_mock, "13", _SERVER_RENDERED)
+
+    job, = JobsCzScraper("any", location_seeds=("praha",)).fetch()
+
+    assert job.description is None
+    assert job.raw == {"career_site": site}
+    assert pages.made == []
+
+
+def test_requests_to_career_sites_wait_for_their_pace(httpx_mock, pages) -> None:
+    scraper, (job,) = _listed(httpx_mock, "detail-20")
+    site = _career_posting(httpx_mock, "20", _SERVER_RENDERED)
+    paced: list[str] = []
+
+    class Pacer:
+        async def wait(self, url: str) -> None:
+            paced.append(url)
+
+    scraper._career_pacer = Pacer()  # type: ignore[assignment]
+
+    assert scraper.get_description(job) == "Náplň práce\nSvařování"
+    # The board's own page goes at once.
+    assert paced == [site]
+    assert pages.made == []
+
+
+@pytest.mark.parametrize(
+    "rendered",
+    [
+        # The posting is gone.
+        '<div id="vacancy-detail"><section class="cp-detail"><div class="cp-message">'
+        "<h1>Pozice nenalezena</h1></div></section></div>",
+        # Still loading: placeholders where the text will be.
+        '<div id="widget_container"><article class="cp-is-loading cp-detail">'
+        '<section class="cp-detail__content"><span class="cp-ph">x</span></section></article></div>',
+        # A layout whose body is not known.
+        '<div id="vacancy-detail"><div class="job"><p>Náplň práce</p></div></div>',
+        # Two bodies: which one is the posting's is not known.
+        '<div id="vacancy-detail"><div class="cp-detail__content">A</div>'
+        '<div class="detail__content">B</div></div>',
+        # A body outside the widget's view.
+        '<div class="cp-detail__content">Náplň práce</div>',
+    ],
+)
+def test_a_career_page_without_one_known_posting_body_gives_no_text(
+    httpx_mock, pages, rendered: str,
+) -> None:
+    scraper, (job,) = _listed(httpx_mock, "detail-14")
+    pages.answers[_career_posting(httpx_mock, "14", _BROWSER_SHELL)] = rendered
+
+    assert scraper.get_description(job) is None
+
+
+def test_a_career_page_of_another_posting_gives_no_text(httpx_mock, pages) -> None:
+    scraper, (job,) = _listed(httpx_mock, "detail-15")
+    site = _career_posting(httpx_mock, "15", _SERVER_RENDERED, posting="detail-16")
+
+    assert scraper.get_description(job) is None
+    assert job.raw == {"career_site": site}
+
+
+@pytest.mark.parametrize("status", [403, 429])
+def test_a_career_site_that_refuses_the_read_fails_it_and_rests_them_all(
+    httpx_mock, pages, status: int,
+) -> None:
+    scraper, (job, other) = _listed(httpx_mock, "detail-21", "detail-22")
+    site = "https://acme.jobs.cz/detail-pozice?r=detail&id=detail-21"
+    httpx_mock.add_response(
+        url="https://www.jobs.cz/rpd/detail-21/", status_code=302, headers={"Location": site},
+    )
+    httpx_mock.add_response(url=site, status_code=status, text="Request blocked.")
+    httpx_mock.add_response(
+        url="https://www.jobs.cz/rpd/detail-22/", status_code=302,
+        headers={"Location": "https://other.jobs.cz/detail-pozice?r=detail&id=detail-22"},
+    )
+
+    # Not a posting without text: it is read again later.
+    with pytest.raises(ScraperError, match=f"answered {status}"):
+        scraper.get_description(job)
+    # No career site is asked for a while.
+    with pytest.raises(ScraperError, match="refused lately"):
+        scraper.get_description(other)
+
+
+def test_a_refused_career_page_fails_the_read_and_rests_the_browser(httpx_mock, pages) -> None:
+    from ats_scrapers.cloud_browser import PageStatusError
+
+    scraper, (first, second) = _listed(httpx_mock, "detail-17", "detail-18")
+    site = _career_posting(httpx_mock, "17", _BROWSER_SHELL)
+    pages.answers[site] = PageStatusError("answered 403", status=403)
+    httpx_mock.add_response(
+        url="https://www.jobs.cz/rpd/detail-18/", status_code=302,
+        headers={"Location": "https://acme.jobs.cz/detail-pozice?r=detail&id=detail-18"},
+    )
+
+    # A failed read is not a posting without text: it is read again later.
+    with pytest.raises(ScraperError):
+        scraper.get_description(first)
+    # No career site is asked for a while.
+    with pytest.raises(ScraperError, match="refused lately"):
+        scraper.get_description(second)
+    assert pages.rendered == [site]
+
+
+def test_without_cloakbrowser_a_page_rendered_in_the_browser_gives_no_text(
+    httpx_mock, pages, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ats_scrapers.scrapers import _cloakbrowser
+
+    monkeypatch.setattr(_cloakbrowser, "is_enabled", lambda: False)
+    scraper, (job,) = _listed(httpx_mock, "detail-19")
+    _career_posting(httpx_mock, "19", _BROWSER_SHELL)
+
+    assert scraper.get_description(job) is None
+    assert pages.made == []
 
 
 # --- live e2e ---------------------------------------------------------------

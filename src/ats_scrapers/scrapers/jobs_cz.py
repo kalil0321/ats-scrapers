@@ -32,9 +32,12 @@ posting's page does: in the redesign (bucket A of the ``beta_bucket``
 cookie) as a JobPosting JSON-LD with the text, ``datePosted`` and
 ``validThrough``; in the classic layout as ``jd-body-richtext`` with no
 date. Postings an employer runs on its own career site (``<name>.jobs.cz``)
-render their text in the browser and get none; their page's address is
-kept in ``raw["career_site"]``. Salary parses from the
-Czech "X 000 – Y 000 Kč" / "X 000 Kč" Tag text.
+redirect there; the site's address is kept in ``raw["career_site"]``.
+``get_description`` reads the posting there: most career sites render it on
+the server, the others in the browser, read in cloakbrowser when it is
+installed. Their firewall allows few requests per address, so these reads
+are paced and ``fetch`` leaves them out. Salary parses from the Czech
+"X 000 – Y 000 Kč" / "X 000 Kč" Tag text.
 
 Single-source scraper: ``company_slug`` is informational and ignored.
 """
@@ -44,20 +47,26 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import threading
+import time
+import weakref
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import parse_qs, urljoin, urlparse
 
+from ats_scrapers.cloud_browser import PageStatusError
 from ats_scrapers.exceptions import ScraperError
+from ats_scrapers.fetch import HostPacer, proxy_url_from_env
 from ats_scrapers.models import ATSType, Job
-from ats_scrapers.scrapers._htmltree import parse_html
+from ats_scrapers.scrapers import _cloakbrowser as cb
+from ats_scrapers.scrapers._htmltree import Node, parse_html
 from ats_scrapers.scrapers._posting_detail import body_text, fill_missing, job_posting
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
     from typing import Any
 
-    from ats_scrapers.fetch import Fetcher
+    from ats_scrapers.fetch import Fetcher, FetchResponse
 
 log = logging.getLogger(__name__)
 
@@ -83,6 +92,52 @@ _LISTING_HOSTS = frozenset({"jobs.cz", "www.jobs.cz"})
 # again, possibly into the redesign.
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _MAX_LISTING_HOPS = 3
+# A career site shows a posting through Alma Career's widget: rendered on the
+# server into ``data-page-rendered="detail"``, or in the browser into
+# ``#vacancy-detail``. The posting's body is the content or description element
+# of the layout's detail block: ``cp-detail__content``, ``b-detail__description``.
+_CAREER_BODY = re.compile(r"^(?:[a-z]+-)?detail__(?:content|description)$")
+# What a career page needs to render: the site, its scripts and the widget's API.
+_CAREER_PAGE_HOSTS = ("jobs.cz", "lmc.cz")
+# While loading, a view shows a loader, or placeholders in the layout's elements.
+_CAREER_LOADING = "cp-is-loading"
+# True once the widget rendered the posting or an error, or the browser-rendered
+# view shows a known body, a message, or anything but a loader.
+_CAREER_READY = f"""() => {{
+  const widget = document.getElementById("widget_container");
+  if (widget) return widget.matches("[data-page-rendered], [data-error-rendered]");
+  const view = document.getElementById("vacancy-detail");
+  if (!view) return true;
+  if (view.querySelector(".{_CAREER_LOADING}")) return false;
+  const body = /{_CAREER_BODY.pattern}/;
+  if (view.querySelector(".cp-message")
+    || [...view.querySelectorAll("[class*='detail__']")].some(
+      (node) => [...node.classList].some((name) => body.test(name)))) {{
+    return true;
+  }}
+  const children = [...view.children];
+  return children.length > 0
+    && !children.some((child) => /loader/.test(child.getAttribute("class") || ""));
+}}"""
+# The widget rendered on the server: the posting or an error.
+_SERVER_RENDERED = re.compile(r"\sdata-(?:page|error)-rendered=")
+# The career sites share one firewall. It refuses an address for about five
+# minutes once it sends them some 100 requests within a few minutes (14 Dec):
+# each scraper starts their requests, its pages' included, this far apart,
+# and sends none for five minutes after a refusal. Pages render two at once,
+# a second apart.
+CAREER_REQUESTS_PER_SECOND = 0.2
+CAREER_PAGES = 2
+CAREER_SPACING = 1.0
+CAREER_REST = 300.0
+# A page whose scripts are not fetched yet waits for the pace on each of them.
+CAREER_RENDER_SECONDS = 180.0
+_REFUSALS = frozenset({403, 429})
+_DETAIL_HOPS = 8
+
+
+class _CareerRefusedError(ScraperError):
+    """The career sites refuse this address: the posting is read again later."""
 
 
 class ListingMovedError(ScraperError):
@@ -186,11 +241,26 @@ class JobsCzScraper(BaseScraper):
         self.location_seeds: tuple[str, ...] = (
             _LOCATION_SEEDS if location_seeds is None else tuple(location_seeds)
         )
+        self._career_lock = threading.Lock()
+        self._career_pages: cb.CloakPages | None = None
+        # Closes the browser once: on close(), or when the scraper is dropped.
+        self._career_closer: weakref.finalize[Any, Any] | None = None
+        self._career_rest_until = 0.0
+        self._career_pacer = HostPacer(CAREER_REQUESTS_PER_SECOND, key=lambda _host: "career")
 
     def get_description(self, job: Job) -> str | None:
+        """Reads the posting on its career site too. Raises when that page
+        refused this address or could not be rendered."""
         if not job.description:
-            self._run_sync(self._enrich_descriptions([job]))
+            self._run_sync(self._enrich_descriptions([job], career_pages=True))
         return job.description
+
+    def close(self) -> None:
+        """Release the browser that renders career pages."""
+        with self._career_lock:
+            closer, self._career_closer, self._career_pages = self._career_closer, None, None
+        if closer is not None:
+            closer()
 
     async def afetch(self) -> list[Job]:
         seen: set[str] = set()
@@ -225,21 +295,94 @@ class JobsCzScraper(BaseScraper):
             await self._enrich_descriptions(all_jobs)
         return all_jobs
 
-    async def _enrich_descriptions(self, jobs: list[Job]) -> None:
+    async def _enrich_descriptions(self, jobs: list[Job], *, career_pages: bool = False) -> None:
         headers = {**type(self).default_headers, "Cookie": _REDESIGN_COOKIE}
-        async with self.make_fetcher(headers=headers) as fetcher:
+        async with self.make_fetcher(headers=headers, follow_redirects=False) as fetcher:
             async def enrich(job: Job) -> None:
                 try:
-                    response = await fetcher.request("GET", str(job.url), handled={403, 404, 410})
+                    response, url = await self._read_detail(fetcher, str(job.url), career_pages)
+                except _CareerRefusedError:
+                    raise
                 except ScraperError as exc:
                     log.debug("jobs.cz: no detail page for %s: %s", job.url, exc)
                     return
-                if response.status_code == 200:
-                    _apply_detail(job, response.text)
-                    if not job.description and (site := _career_site(response.url)):
-                        job.raw = {**(job.raw or {}), "career_site": site}
+                site = _career_site(url)
+                if response.status_code != 200:
+                    return
+                _apply_detail(job, response.text)
+                if job.description or not site:
+                    return
+                job.raw = {**(job.raw or {}), "career_site": site}
+                # The widget shows the posting the address names.
+                if not career_pages or _posting_id(site) != job.ats_id:
+                    return
+                job.description = _career_text(response.text)
+                if job.description is None and _career_view(response.text):
+                    job.description = await self._render_career_text(job, site, response.text)
 
             await fill_missing(jobs, enrich, DETAIL_CONCURRENCY)
+
+    async def _read_detail(
+        self, fetcher: Fetcher, url: str, career_pages: bool,
+    ) -> tuple[FetchResponse, str]:
+        """The page ``url`` leads to and its address. With ``career_pages``,
+        each request to a career site waits for the career pace, and one
+        refused raises."""
+        for _ in range(_DETAIL_HOPS):
+            handled = {*_REDIRECT_STATUSES, 403, 404, 410}
+            if career_pages and _career_site(url):
+                self._check_career_rest(url)
+                await self._career_pacer.wait(url)
+                handled.add(429)
+            response = await fetcher.request("GET", url, handled=handled)
+            if career_pages and _career_site(url) and response.status_code in _REFUSALS:
+                self._rest_career(f"{url} answered {response.status_code}")
+            location = response.headers.get("location")
+            if response.status_code not in _REDIRECT_STATUSES or not location:
+                return response, url
+            url = urljoin(url, location)
+        raise ScraperError(f"jobs.cz: {url} redirects more than {_DETAIL_HOPS} times")
+
+    def _check_career_rest(self, url: str) -> None:
+        if time.monotonic() < self._career_rest_until:
+            raise _CareerRefusedError(f"jobs.cz: career sites refused lately, {url} left for later")
+
+    def _rest_career(self, why: str) -> None:
+        """No request to career sites for ``CAREER_REST`` seconds: they refused
+        this address. Raises, so the posting is read again later."""
+        self._career_rest_until = time.monotonic() + CAREER_REST
+        log.warning("jobs.cz: %s; career sites rest %.0f s", why, CAREER_REST)
+        raise _CareerRefusedError(f"jobs.cz: {why}")
+
+    async def _render_career_text(self, job: Job, site: str, html: str) -> str | None:
+        """The text of ``job``'s career page ``site``, rendered from its HTML
+        ``html``: the browser then asks the site only for its scripts."""
+        pages = self._career_browser()
+        if pages is None:
+            return None
+        self._check_career_rest(site)
+        try:
+            page = await pages.render(site, _CAREER_READY, html=html)
+        except PageStatusError as exc:
+            if exc.status in _REFUSALS:
+                self._rest_career(str(exc))
+            raise
+        return _career_text(page.html) if _posting_id(page.url) == job.ats_id else None
+
+    def _career_browser(self) -> cb.CloakPages | None:
+        if not cb.is_enabled():
+            return None
+        with self._career_lock:
+            if self._career_pages is None:
+                # The address the posting pages are read through.
+                proxy = self.proxy if self.proxy is not None else proxy_url_from_env()
+                self._career_pages = cb.CloakPages(
+                    hosts=_CAREER_PAGE_HOSTS, proxy=proxy, pages=CAREER_PAGES,
+                    spacing=CAREER_SPACING, timeout=max(self.timeout, CAREER_RENDER_SECONDS),
+                    refuse=_similar_postings, pacer=self._career_pacer,
+                )
+                self._career_closer = weakref.finalize(self, self._career_pages.close)
+            return self._career_pages
 
     async def _run_seed(
         self,
@@ -443,6 +586,50 @@ def _career_site(url: str | None) -> str | None:
     """``url`` when it is a page of an employer's career site."""
     host = (urlparse(url).hostname or "").lower() if url else ""
     return url if host.endswith(".jobs.cz") and host not in _BOARD_HOSTS else None
+
+
+def _posting_id(url: str) -> str:
+    return (parse_qs(urlparse(url).query).get("id") or [""])[0]
+
+
+def _career_view(page: str) -> bool:
+    """Whether a career page leaves the widget's view to the browser."""
+    if 'id="widget_container"' in page:
+        return not _SERVER_RENDERED.search(page)
+    return 'id="vacancy-detail"' in page
+
+
+def _career_text(page: str) -> str | None:
+    """The body of the posting a career page shows; None unless the widget's
+    view holds exactly one body element of a known layout."""
+    views = [
+        node for node in parse_html(page).walk()
+        if node.attrs.get("id") == "vacancy-detail"
+        or node.attrs.get("data-page-rendered") == "detail"
+    ]
+    # A view may hold another: each body is counted once, and a body inside
+    # another is part of it.
+    bodies: dict[int, Node] = {}
+    inside: set[int] = set()
+    for view in views:
+        for node in view.walk():
+            if _CAREER_LOADING in node.classes:
+                return None
+            if id(node) not in inside and any(map(_CAREER_BODY.match, node.classes)):
+                bodies[id(node)] = node
+                inside.update(id(child) for child in node.walk())
+    found = [node for key, node in bodies.items() if key not in inside]
+    if len(found) != 1:
+        return None
+    return found[0].lines()[:25_000] or None
+
+
+def _similar_postings(request: Any) -> bool:
+    """The widget's query for other postings, shown beside the one read."""
+    try:
+        return request.method == "POST" and "LISTING_QUERY" in (request.post_data or "")
+    except Exception:
+        return False
 
 
 def _detail_time(value: object) -> datetime | None:

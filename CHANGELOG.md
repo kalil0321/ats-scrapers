@@ -214,6 +214,15 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   "Show/Hide" toggle gets that text. `include_descriptions=False` keeps the
   listing's texts and reads no attachment; `get_description` reads one
   posting's attachments.
+- jobs.cz: `get_description` reads a posting that moves to its employer's
+  career site (`<name>.jobs.cz`) there. Most of these sites render the
+  posting on the server; the others are rendered in cloakbrowser, when
+  installed, with one browser kept for the scraper until `close()`. Only the
+  body of the one posting the page shows is taken: a page in another layout,
+  or of another posting, gives no text. The sites refuse an address that
+  sends them about 100 requests in a few minutes, so each scraper sends
+  them one request every 5 s, and a refused or failed read raises. `fetch()`
+  leaves these pages out and keeps their address in `raw["career_site"]`.
 - Places follow one rule across scrapers. `location` names every place a
   posting lists: Lever, Ashby, Breezy, OnApply and the Workable marketplace
   gave only the primary place, and now add the others after it (Wellfound
