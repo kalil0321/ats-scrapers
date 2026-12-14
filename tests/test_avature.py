@@ -2531,6 +2531,42 @@ def test_a_values_call_refused_in_one_browser_is_asked_at_once_in_another(
     assert time.monotonic() - started < 10
 
 
+@pytest.mark.parametrize("failure", ["timeout", "error"])
+def test_a_values_call_that_fails_in_one_browser_is_asked_in_another(
+    challenged, offset_cap, failure: str,
+) -> None:
+    jobs = [{"id": str(i), "731[]": "6040" if i % 2 else "6041"} for i in range(40)]
+    board = CappedBoard(jobs, {"731[]": ["6040", "6041"]}, cap=offset_cap, typed=("731[]",))
+
+    class Failing(PageBrowser):
+        async def run_page(self, action):
+            if failure == "timeout":
+                raise TimeoutError("page timed out")
+
+            class Broken:
+                async def goto(self, url: str, **kwargs):
+                    return SimpleNamespace(status=200, headers={})
+
+                async def evaluate(self, script: str, arg):
+                    return {"status": 500, "text": ""}
+
+            return await action(Broken())
+
+    class Routed(PageBrowser):
+        proxy = "http://route-1"
+
+    routed = Routed(board)
+
+    read = AvatureScraper(
+        "acme", cloud_browser=Failing(board), include_descriptions=False,
+        proxies=["http://route-1"], pacers=[_BusyPacer()], detail_browsers=[routed],
+    ).fetch()
+
+    assert _ids(read) == {str(i) for i in range(40)}
+    assert board.value_requests == ["731"]
+    assert routed.opened == [_url("acme", 0)]
+
+
 def test_browser_that_runs_no_page_code_keeps_to_the_values_the_form_lists(
     challenged, offset_cap, caplog,
 ) -> None:

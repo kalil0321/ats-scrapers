@@ -1818,9 +1818,10 @@ def _paced(
     calls: Sequence[tuple[_OptionsFetch | None, _BrowserPace | _RoutePace]],
 ) -> _OptionsFetch | None:
     """The values API of each browser, at its pace: a call loads a page in the
-    browser that would start one first. A refused call rests that browser's
-    pace and goes to another one, or, refused in all, is asked again after a
-    wait: a filter whose values never come is left out of the split."""
+    browser that would start one first. A call that fails in one browser goes
+    to another one; a refusal also rests that browser's pace. Refused in every
+    browser it is asked again after a wait. A filter whose values never come
+    is left out of the split."""
     usable = [(fetch, pace) for fetch, pace in calls if fetch is not None]
     if not usable:
         return None
@@ -1830,23 +1831,36 @@ def _paced(
     async def paced(endpoint: str, body: dict[str, Any]) -> Any:
         waits = iter(BROWSER_RETRY_WAITS)
         refused: set[int] = set()
+        failed: set[int] = set()
         while True:
-            place = _first_turn(paces, refused, next(turns))
+            place = _first_turn(paces, refused | failed, next(turns))
             fetch, pace = usable[place]
             await pace.turn()
+            error: Exception | None = None
             try:
-                return await fetch(endpoint, body)
+                answer = await fetch(endpoint, body)
             except PageStatusError as exc:
-                if exc.status not in _REFUSED_STATUSES:
-                    raise
-                pace.rest()
-                refused.add(place)
-                if len(refused) < len(usable):
-                    continue
-                refused.clear()
-                wait = next(waits, None)
-                if wait is None:
-                    raise
+                error = exc
+                if exc.status in _REFUSED_STATUSES:
+                    pace.rest()
+                    refused.add(place)
+                else:
+                    failed.add(place)
+            except Exception as exc:
+                error = exc
+                failed.add(place)
+            else:
+                if answer is not None:
+                    return answer
+                failed.add(place)
+            if len(refused | failed) < len(usable):
+                continue
+            wait = next(waits, None) if refused else None
+            if wait is None:
+                if error is not None:
+                    raise error
+                return None
+            refused.clear()
             await asyncio.sleep(wait)
 
     return paced
