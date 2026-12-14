@@ -117,7 +117,9 @@ with BrowserbaseBrowser() as browser:
 
 The session starts on the first page a scraper cannot read and is stopped when
 the block ends (`async with` and `aclose()` work too); `session_options` is
-sent as the provider's session settings. For any other browser, subclass
+sent as the provider's session settings. `CloakBrowserBrowser("http://user:pass@host:port")`
+runs a stealth Chromium on your machine through that proxy instead, with no
+account. For any other browser, subclass
 `CloudBrowser` and implement `async def render(self, url) -> RenderedPage`.
 
 ## Search the jobs we already scraped

@@ -461,6 +461,51 @@ def test_one_browser_serves_sync_calls_across_event_loops(httpx_mock, cdp: FakeC
     assert len(cdp.connections) == 1
 
 
+async def test_cloakbrowser_launches_one_local_browser_through_its_proxy(
+    monkeypatch: pytest.MonkeyPatch, httpx_mock, cdp: FakeCDP,
+) -> None:
+    import types
+
+    launches: list[dict[str, Any]] = []
+
+    async def launch_async(**options: Any) -> Any:
+        launches.append(options)
+        playwright, browser = await cdp.connect("local")
+        close = browser.close
+
+        async def close_and_stop() -> None:
+            await close()
+            await playwright.stop()
+
+        browser.close = close_and_stop
+        return browser
+
+    monkeypatch.setitem(sys.modules, "cloakbrowser", types.SimpleNamespace(launch_async=launch_async))
+    monkeypatch.setattr(cb.importlib.util, "find_spec", lambda name: object())
+
+    async with cb.CloakBrowserBrowser("http://user:pass@pool:8000", launch_options={"humanize": True}) as browser:
+        first = await browser.render("https://acme.example/jobs")
+        await browser.render("https://acme.example/jobs/1")
+
+    assert browser.proxy == "http://user:pass@pool:8000"
+    assert first.html == "<html>https://acme.example/jobs</html>"
+    assert launches == [{"headless": True, "humanize": True, "proxy": "http://user:pass@pool:8000"}]
+    [connection] = cdp.connections
+    assert connection.closed and connection.stopped
+    assert httpx_mock.get_requests() == []
+
+
+def test_hosted_browsers_have_no_proxy_of_their_own() -> None:
+    assert BrowserbaseBrowser("key").proxy is None
+
+
+def test_cloakbrowser_needs_the_package(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cb.importlib.util, "find_spec", lambda name: None)
+
+    with pytest.raises(ImportError, match=r"ats-scrapers\[scrapers\]"):
+        cb.CloakBrowserBrowser("http://pool:8000")
+
+
 def test_a_browser_that_never_rendered_starts_no_session(httpx_mock) -> None:
     with BrowserbaseBrowser("key"):
         pass

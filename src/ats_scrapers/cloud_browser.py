@@ -3,7 +3,8 @@
 :class:`CloudBrowser` is what a scraper calls. :class:`BrowserbaseBrowser`,
 :class:`BrowserUseBrowser`, :class:`KernelBrowser` and :class:`NotteBrowser`
 rent a browser from those services with your own API key; they need the
-``cloud-browser`` extra (Playwright).
+``cloud-browser`` extra (Playwright). :class:`CloakBrowserBrowser` runs a
+stealth Chromium on this machine, through a proxy of your choice.
 """
 
 from __future__ import annotations
@@ -50,6 +51,11 @@ class CloudBrowser(ABC):
     Scrapers never open or close the browser: close it yourself, with
     ``aclose()`` or an ``async with`` block.
     """
+
+    #: The proxy every page leaves through, for a browser that has one of its
+    #: own; None when the provider picks the address. Scrapers that pace pages
+    #: per address pace a browser with a proxy apart from the others.
+    proxy: str | None = None
 
     @abstractmethod
     async def render(self, url: str) -> RenderedPage:
@@ -244,14 +250,18 @@ class CDPCloudBrowser(CloudBrowser):
                 if self._session_id is not None:
                     # Release a session whose stop failed before renting another.
                     await self._end_session_now()
-                async with httpx.AsyncClient(timeout=self.timeout) as client:
-                    self._session_id, cdp_url = await self.start_session(client)
-                try:
-                    self._playwright, self._browser = await _connect_over_cdp(cdp_url)
-                except BaseException:
-                    await self._end_session_now()
-                    raise
+                self._playwright, self._browser = await self._open()
             return self._browser
+
+    async def _open(self) -> tuple[Any, Any]:
+        """Start a session and connect to it: ``(playwright, browser)``."""
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            self._session_id, cdp_url = await self.start_session(client)
+        try:
+            return await _connect_over_cdp(cdp_url)
+        except BaseException:
+            await self._end_session_now()
+            raise
 
     async def _end_session(self) -> None:
         # Waits for a session being started, so closing never strands it.
@@ -415,6 +425,48 @@ class NotteBrowser(CDPCloudBrowser):
             f"{self.api_url}/{session_id}/stop", headers=self._headers,
         )
         self._expect(response, "session stop")
+
+
+class CloakBrowserBrowser(CDPCloudBrowser):
+    """Pages in `cloakbrowser <https://pypi.org/project/cloakbrowser/>`_, a
+    stealth Chromium launched on this machine, through ``proxy`` when given
+    (``http://user:password@host:port``).
+
+    The browser starts at the first page and stops when closed. It has no
+    session on a service, so it costs nothing while idle.
+    """
+
+    provider = "cloakbrowser"
+
+    def __init__(
+        self,
+        proxy: str | None = None,
+        *,
+        launch_options: Mapping[str, Any] | None = None,
+        timeout: float = 30.0,
+    ) -> None:
+        if importlib.util.find_spec("cloakbrowser") is None:
+            raise ImportError(
+                f"{type(self).__name__} needs cloakbrowser: pip install 'ats-scrapers[scrapers]'"
+            )
+        super().__init__(timeout=timeout)
+        self.proxy = proxy or None
+        self.launch_options = dict(launch_options or {})
+
+    async def start_session(self, client: httpx.AsyncClient) -> tuple[str, str]:
+        raise NotImplementedError("a local browser has no session on a service")
+
+    async def stop_session(self, client: httpx.AsyncClient, session_id: str) -> None:
+        raise NotImplementedError("a local browser has no session on a service")
+
+    async def _open(self) -> tuple[Any, Any]:
+        from cloakbrowser import launch_async  # type: ignore[import-untyped]
+
+        options: dict[str, Any] = {"headless": True, **self.launch_options}
+        if self.proxy:
+            options["proxy"] = self.proxy
+        # cloakbrowser stops its Playwright when the browser closes.
+        return None, await launch_async(**options)
 
 
 def _api_key(value: str | None, env_var: str, owner: str) -> str:

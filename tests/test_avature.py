@@ -49,6 +49,7 @@ def _fast_retries(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(av, "RATE_LIMIT_WAITS", (0.0, 0.0))
     monkeypatch.setattr(av, "BROWSER_RETRY_WAITS", ())
     monkeypatch.setattr(av, "BROWSER_PAGE_INTERVAL", 0.0)
+    monkeypatch.setattr(av, "_BROWSER_PACES", {})
 
 
 # Avature now enriches each job with a per-job ``/careers/JobDetail/...``
@@ -1054,16 +1055,27 @@ def test_pages_of_a_board_start_the_interval_apart(monkeypatch) -> None:
     assert min(later - earlier for earlier, later in itertools.pairwise(starts)) >= 0.04
 
 
-def test_boards_read_on_one_loop_share_the_browser_pace() -> None:
+def test_browsers_share_a_pace_by_proxy_or_else_by_provider() -> None:
     import ats_scrapers.scrapers.avature as av
 
-    async def twice() -> tuple[object, object]:
-        return av._browser_pace(), av._browser_pace()
+    class Proxied(FakeBrowser):
+        def __init__(self, proxy: str) -> None:
+            super().__init__({})
+            self.proxy = proxy
 
-    first, second = asyncio.run(twice())
+    hosted = av._browser_pace(FakeBrowser({}))
+    first = av._browser_pace(Proxied("http://route-1"))
+    first.rest()
 
-    assert first is second
-    assert asyncio.run(twice())[0] is not first
+    async def turn(pace: object) -> None:
+        await asyncio.wait_for(pace.turn(), 1)  # type: ignore[attr-defined]
+
+    asyncio.run(turn(av._browser_pace(Proxied("http://route-2"))))
+    asyncio.run(turn(hosted))
+
+    assert av._browser_pace(FakeBrowser({})) is hosted
+    assert av._browser_pace(Proxied("http://route-1")) is first
+    assert av._browser_pace(Proxied("http://route-2")) not in (first, hosted)
 
 
 def test_a_refusal_holds_a_page_already_waiting_for_its_turn(monkeypatch) -> None:
@@ -1419,8 +1431,6 @@ def test_job_pages_take_turns_with_every_browser_page(monkeypatch) -> None:
     main, *extra = [TimedBrowser(pages) for _ in range(3)]
     scraper = AvatureScraper("acme", cloud_browser=main, detail_browsers=extra)
     scraper._reader = "browser"
-    # The listing's pace, which the board's job pages share.
-    scraper._page_pace = av._BrowserPace()
     jobs = scraper._parse_page(
         "".join(f'<a href="{url}">Engineer {i}</a>' for i, url in enumerate(urls)),
         "https://acme.avature.net", "acme",
@@ -1448,13 +1458,80 @@ def test_a_job_page_refused_with_406_rests_every_browser_page(monkeypatch) -> No
 
     scraper = AvatureScraper("acme", cloud_browser=RefusingBrowser({}))
     scraper._reader = "browser"
-    scraper._page_pace = pace = av._BrowserPace()
     [job] = scraper._parse_page(
         '<a href="/careers/JobDetail/Engineer/1">Engineer</a>', "https://acme.avature.net", "acme",
     )
 
     assert scraper.get_description(job) is None
-    assert pace._rest_until > time.monotonic() + 30
+    assert av._browser_pace(RefusingBrowser({}))._rest_until > time.monotonic() + 30
+
+
+class _RecordingPacer:
+    def __init__(self) -> None:
+        self.waits: list[str] = []
+        self.holds: list[tuple[str, float]] = []
+
+    async def wait(self, url: str, **_: object) -> None:
+        self.waits.append(url)
+
+    def wait_sync(self, url: str, **_: object) -> None:
+        self.waits.append(url)
+
+    def hold(self, url: str, seconds: float) -> None:
+        self.holds.append((url, seconds))
+
+    def expected_wait(self, url: str) -> float:
+        return 0.0
+
+
+def test_a_browser_on_a_route_of_the_board_paces_and_rests_with_its_requests(monkeypatch) -> None:
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    import ats_scrapers.scrapers.avature as av
+    from ats_scrapers.cloud_browser import PageStatusError
+
+    monkeypatch.setattr(av, "ROUTE_REST_SECONDS", 60.0)
+    urls = [f"https://acme.avature.net/careers/JobDetail/Engineer/{i}" for i in range(2)]
+    pages = {url: RenderedPage(html=_detail_page(f"Posting {i}."), url=url) for i, url in enumerate(urls)}
+
+    class Proxied(_OneAtATimeBrowser):
+        proxy = "http://route-1"
+
+    class Refused(FakeBrowser):
+        proxy = "http://route-2"
+
+        async def render(self, url: str) -> RenderedPage:
+            raise PageStatusError(f"answered 406 for {url}", status=406)
+
+    first, second = _RecordingPacer(), _RecordingPacer()
+    scraper = AvatureScraper(
+        "acme", cloud_browser=Proxied(pages), proxies=["http://route-1", "http://route-2"],
+        pacers=[first, second],
+    )
+    scraper._reader = "browser"
+    jobs = scraper._parse_page(
+        "".join(f'<a href="{url}">Engineer {i}</a>' for i, url in enumerate(urls)),
+        "https://acme.avature.net", "acme",
+    )
+
+    with ThreadPoolExecutor(2) as pool:
+        texts = list(pool.map(scraper.get_description, jobs))
+    refused = AvatureScraper(
+        "acme", cloud_browser=Refused({}), proxies=["http://route-1", "http://route-2"],
+        pacers=[first, second],
+    )
+    refused._reader = "browser"
+    assert refused.get_description(jobs[0].model_copy(update={"description": None})) is None
+
+    assert texts == ["Posting 0.", "Posting 1."]
+    assert sorted(first.waits) == urls
+    assert second.waits == [urls[0]]
+    assert second.holds == [(urls[0], 60.0)]
+    rested = {route.proxy: route.rested_until > time.monotonic() + 30 for route in refused._routes}
+    assert rested == {"http://route-1": False, "http://route-2": True}
+    # Neither browser took the turns of the pace of browsers without a route.
+    assert av._BROWSER_PACES == {}
 
 
 def test_detail_browsers_must_be_cloud_browsers() -> None:
