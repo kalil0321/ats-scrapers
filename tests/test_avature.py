@@ -2695,11 +2695,14 @@ def test_job_body_loaded_from_the_detail_widget_is_read(httpx_mock) -> None:
     assert job.location == "Taipa Showroom"
 
 
-def test_board_listed_on_an_all_jobs_page_is_read(httpx_mock) -> None:
-    base = "https://careers.example.org/careersmarketplace/AllJobs"
+@pytest.mark.parametrize(
+    "base",
+    ["https://careers.example.org/careersmarketplace/AllJobs", "https://careers.example.org/careers/OpenRoles"],
+)
+def test_board_listed_on_an_all_jobs_page_is_read(httpx_mock, base: str) -> None:
     httpx_mock.add_response(
         url=f"{base}/?jobOffset=0&jobRecordsPerPage=12",
-        text='<a href="https://careers.example.org/careersmarketplace/PipelineDetail/Nurse/7">Nurse</a>',
+        text=f'<a href="{base.rsplit("/", 1)[0]}/PipelineDetail/Nurse/7">Nurse</a>',
     )
 
     [job] = AvatureScraper(base, include_descriptions=False).fetch()
