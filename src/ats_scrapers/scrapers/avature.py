@@ -1707,6 +1707,8 @@ def _options_in_browser(
     async def options(endpoint: str, body: dict[str, Any]) -> Any:
         async def post(page: Any) -> Any:
             response = await page.goto(start, wait_until="domcontentloaded", timeout=ms)
+            if getattr(response, "status", None) == 406:
+                raise PageStatusError(f"Avature: answered 406 for {start}", status=406)
             if response is not None and response.headers.get("x-amzn-waf-action") == "challenge":
                 # The challenge solves itself, then reloads the page. A page
                 # that never goes quiet is asked all the same.
@@ -1715,6 +1717,8 @@ def _options_in_browser(
             return await page.evaluate(_POST_JSON_IN_PAGE, [endpoint, body, ms])
 
         answer = await run_page(post)
+        if isinstance(answer, dict) and answer.get("status") == 406:
+            raise PageStatusError(f"Avature: answered 406 for {endpoint}", status=406)
         if not isinstance(answer, dict) or answer.get("status") != 200:
             return None
         return json.loads(str(answer.get("text") or ""))
@@ -1723,14 +1727,27 @@ def _options_in_browser(
 
 
 def _paced(options: _OptionsFetch | None, pace: _BrowserPace) -> _OptionsFetch | None:
-    """``options`` taking turns with the board's pages: each call loads one."""
+    """``options`` taking turns with the board's pages: each call loads one.
+    A call refused (406) is asked again once the pace has rested: a filter
+    whose values never come is left out of the split."""
     if options is None:
         return None
     fetch = options
 
     async def paced(endpoint: str, body: dict[str, Any]) -> Any:
-        await pace.turn()
-        return await fetch(endpoint, body)
+        waits = iter(BROWSER_RETRY_WAITS)
+        while True:
+            await pace.turn()
+            try:
+                return await fetch(endpoint, body)
+            except PageStatusError as exc:
+                if exc.status != 406:
+                    raise
+                pace.rest()
+                wait = next(waits, None)
+                if wait is None:
+                    raise
+            await asyncio.sleep(wait)
 
     return paced
 
