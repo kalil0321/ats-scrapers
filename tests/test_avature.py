@@ -164,6 +164,13 @@ def test_parses_bloomberg_style_article(httpx_mock) -> None:
     assert str(jobs[0].url) == "https://acme.avature.net/careers/JobDetail/Streaming-Operator/19445"
 
 
+@pytest.mark.parametrize(("listed", "company"), [("DHL Group", "DHL Group"), (" ", "Acme"), (None, "Acme")])
+def test_jobs_take_the_listed_name_else_the_address(httpx_mock, listed, company) -> None:
+    httpx_mock.add_response(url=_url("acme", 0), text=BLOOMBERG_PAGE)
+    jobs = AvatureScraper("acme", company_name=listed).fetch()
+    assert [j.company for j in jobs] == [company]
+
+
 def test_parses_ibm_style_div_with_data_job_id(httpx_mock) -> None:
     httpx_mock.add_response(url=_url("acme", 0), text=IBM_PAGE)
     jobs = AvatureScraper("acme").fetch()

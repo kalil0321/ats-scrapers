@@ -476,6 +476,7 @@ class AvatureScraper(BaseScraper):
         self,
         company_slug: str,
         *,
+        company_name: str | None = None,
         timeout: float = 30.0,
         include_descriptions: bool = True,
         proxy: str | None = None,
@@ -507,6 +508,9 @@ class AvatureScraper(BaseScraper):
                     f"not {type(browser).__name__}"
                 )
         self.detail_browsers = tuple(detail_browsers)
+        # The portal names no employer: without this, jobs take the tenant's
+        # address ("Dpdhlgroup").
+        self.company_name = (company_name or "").strip() or None
         self.pacer = pacer
         self._routes = [
             _Route(
@@ -665,7 +669,7 @@ class AvatureScraper(BaseScraper):
 
     async def afetch(self) -> list[Job]:
         base = self._resolve_base_url()
-        company = _company_from_base(base) or self.company_slug
+        company = self.company_name or _company_from_base(base) or self.company_slug
 
         try:
             return await self._fetch_direct(base, company)
