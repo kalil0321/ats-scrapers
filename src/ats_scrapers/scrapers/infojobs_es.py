@@ -60,6 +60,11 @@ the total of page 1, raises :class:`ScraperError`, unless it missed at
 most ``MAX_MISSING_PERCENT`` of the catalogue: then what it read is
 returned with a warning.
 
+With ``changed_since``, the whole listing is read newest first, and the
+read ends after the first page whose postings were all published before
+that time: a few dozen pages for a few hours. ``changes_complete`` is False
+when it stopped before that page.
+
 Single-source scraper: ``company_slug`` is informational and ignored.
 """
 
@@ -203,6 +208,7 @@ class InfoJobsSpainScraper(BaseScraper):
       cannot read.
     - ``proxies``: routes the browser sessions move over, one per session
       (``None`` is the direct connection).
+    - ``changed_since``: read only the postings published since then.
     """
 
     ats = ATSType.INFOJOBSES
@@ -218,6 +224,7 @@ class InfoJobsSpainScraper(BaseScraper):
         max_pages: int = DEFAULT_MAX_PAGES,
         listing_url: str = LISTING_URL,
         cloud_browser: CDPCloudBrowser | None = None,
+        changed_since: datetime | None = None,
     ) -> None:
         super().__init__(
             company_slug,
@@ -230,6 +237,10 @@ class InfoJobsSpainScraper(BaseScraper):
                 "cloud_browser must be a CDPCloudBrowser (InfoJobs Spain drives the page), "
                 f"not {type(cloud_browser).__name__}"
             )
+        if changed_since is not None and changed_since.utcoffset() is None:
+            raise ValueError("changed_since needs a time zone")
+        self.changed_since = changed_since
+        self.changes_complete = True
         self.max_pages = max(1, max_pages)
         self.listing_url = listing_url
         self.cloud_browser = cloud_browser
@@ -257,15 +268,19 @@ class InfoJobsSpainScraper(BaseScraper):
 
         state = _Catalogue(
             max_pages=self.max_pages,
-            sliced="provinceIds" not in dict(parse_qsl(urlsplit(self.listing_url).query)),
+            sliced=(
+                self.changed_since is None
+                and "provinceIds" not in dict(parse_qsl(urlsplit(self.listing_url).query))
+            ),
+            since=self.changed_since,
         )
         if has_httpcloak:
             try:
                 await self._paginate(state, self._fetch_page)
-                return _read_to_the_end(state)
+                return self._ended(state)
             except ScraperError as exc:
                 if not has_browser:
-                    return _kept_or_raised(state, _stopped(state, exc))
+                    return self._stopped_with(state, _stopped(state, exc))
                 log.info(
                     "InfoJobs Spain: plain requests stopped at %s (%s); "
                     "reading on in a browser.",
@@ -274,8 +289,32 @@ class InfoJobsSpainScraper(BaseScraper):
         try:
             await self._read_in_browser(state)
         except ScraperError as exc:
-            return _kept_or_raised(state, exc)
-        return _read_to_the_end(state)
+            return self._stopped_with(state, exc)
+        return self._ended(state)
+
+    def _ended(self, state: _Catalogue) -> list[Job]:
+        if self.changed_since is None:
+            return _read_to_the_end(state)
+        # Out of pages before a page older than the cut.
+        self.changes_complete = state.complete or state.consecutive_empty >= 3
+        if not self.changes_complete:
+            log.warning(
+                "InfoJobs Spain: the read of the changes reached max_pages (%d) at %s",
+                state.max_pages, state.where,
+            )
+        return state.jobs
+
+    def _stopped_with(self, state: _Catalogue, error: ScraperError) -> list[Job]:
+        if self.changed_since is None:
+            return _kept_or_raised(state, error)
+        if not state.jobs:
+            raise error
+        self.changes_complete = False
+        log.warning(
+            "InfoJobs Spain: kept the %s changes read before %s: %s",
+            f"{len(state.jobs):,}", state.where, error,
+        )
+        return state.jobs
 
     async def _paginate(
         self,
@@ -570,6 +609,8 @@ class _Catalogue:
     slice: int = 0
     reads: int = 0
     planned: bool = False
+    # Read the listing until a page published wholly before this.
+    since: datetime | None = None
 
     @property
     def by_province(self) -> bool:
@@ -634,6 +675,8 @@ class _Catalogue:
         # published during the read leave a gap the empty-page count closes.
         if self.total is not None and len(self.jobs) >= self.total:
             self.complete = True
+        if self.since is not None and _published_before(offers, self.since):
+            self.complete = True
         self.page += 1
 
     @property
@@ -648,6 +691,17 @@ class _Catalogue:
         if self.total is None or (missing := self.missing) is None:
             return True
         return missing * 100 > self.total * MAX_MISSING_PERCENT
+
+
+def _published_before(offers: list[Any], since: datetime) -> bool:
+    """Whether every dated offer was published before ``since``, with at
+    least one dated."""
+    dates = [
+        _parse_published_at(offer.get("publishedAt"))
+        for offer in offers if isinstance(offer, dict)
+    ]
+    dated = [date for date in dates if date is not None]
+    return bool(dated) and max(dated) < since
 
 
 def _province_slices(payload: dict[str, Any]) -> list[_Slice]:

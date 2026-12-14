@@ -24,7 +24,7 @@ import asyncio
 import json
 import logging
 import os
-from datetime import UTC
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -1154,3 +1154,79 @@ def test_a_session_that_reads_resets_the_count_of_idle_ones(
 
     assert [j.ats_id for j in jobs] == ["p1", "p2", "p3", "p4"]
     assert sessions == ["http://a:1", "http://b:2", "http://a:1", "http://b:2"]
+
+
+# --- changes since ----------------------------------------------------------
+
+
+_SINCE = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
+
+
+def _dated(code: str, published_at: str) -> dict[str, Any]:
+    return _offer(code=code, published_at=published_at)
+
+
+def test_a_read_of_the_changes_ends_after_the_first_page_older_than_the_cut(
+    fake_httpcloak,
+) -> None:
+    fake_httpcloak.queue(html=_listing_html(
+        [_dated("n1", "2026-12-14T15:00:00Z"), _dated("n2", "2026-12-14T13:00:00Z")],
+        total=40, provinces=_PROVINCES, pages=20,
+    ))
+    fake_httpcloak.queue(html=_listing_html(
+        [_dated("n3", "2026-12-14T12:30:00Z"), _dated("o1", "2026-12-14T11:00:00Z")],
+        page=2, pages=20,
+    ))
+    fake_httpcloak.queue(html=_listing_html(
+        [_dated("o2", "2026-12-14T10:00:00Z"), _dated("o3", "2026-12-14T09:00:00Z")],
+        page=3, pages=20,
+    ))
+    scraper = InfoJobsSpainScraper("any", changed_since=_SINCE)
+
+    jobs = scraper.fetch()
+
+    assert [j.ats_id for j in jobs] == ["n1", "n2", "n3", "o1", "o2", "o3"]
+    assert scraper.changes_complete
+    assert fake_httpcloak.calls == [
+        f"https://www.infojobs.net/ofertas-trabajo?page={n}" for n in (1, 2, 3)
+    ]
+
+
+def test_a_read_of_the_changes_that_stops_keeps_what_it_read(fake_httpcloak) -> None:
+    fake_httpcloak.queue(html=_listing_html(
+        [_dated("n1", "2026-12-14T15:00:00Z")], total=40, pages=20,
+    ))
+    fake_httpcloak.queue_status(500)
+    scraper = InfoJobsSpainScraper("any", changed_since=_SINCE)
+
+    jobs = scraper.fetch()
+
+    assert [j.ats_id for j in jobs] == ["n1"]
+    assert not scraper.changes_complete
+
+
+def test_a_read_of_the_changes_that_reads_nothing_raises(fake_httpcloak) -> None:
+    fake_httpcloak.queue_status(403)
+
+    with pytest.raises(ScraperError):
+        InfoJobsSpainScraper("any", changed_since=_SINCE).fetch()
+
+
+def test_a_read_of_the_changes_out_of_pages_before_the_cut_is_incomplete(
+    fake_httpcloak,
+) -> None:
+    for n in (1, 2):
+        fake_httpcloak.queue(html=_listing_html(
+            [_dated(f"n{n}", "2026-12-14T15:00:00Z")], page=n, pages=20,
+        ))
+    scraper = InfoJobsSpainScraper("any", changed_since=_SINCE, max_pages=2)
+
+    jobs = scraper.fetch()
+
+    assert [j.ats_id for j in jobs] == ["n1", "n2"]
+    assert not scraper.changes_complete
+
+
+def test_changed_since_needs_a_time_zone() -> None:
+    with pytest.raises(ValueError, match="time zone"):
+        InfoJobsSpainScraper("any", changed_since=datetime(2026, 12, 14, 12, 0))
