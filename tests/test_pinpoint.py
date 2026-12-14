@@ -130,6 +130,7 @@ def test_workplace_type_remote_maps_to_is_remote(httpx_mock) -> None:
     assert by_id["r"].is_remote is True
     assert by_id["o"].is_remote is False
     assert by_id["h"].is_remote is None  # hybrid: ambiguous
+    assert [by_id[k].workplace_type for k in "roh"] == ["remote", "onsite", "hybrid"]
 
 
 def test_html_description_preserved(httpx_mock) -> None:

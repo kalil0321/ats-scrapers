@@ -15,7 +15,7 @@ from urllib.parse import urljoin, urlparse
 from pydantic import HttpUrl
 
 from ats_scrapers.exceptions import ScraperError
-from ats_scrapers.models import ATSType, Job
+from ats_scrapers.models import ATSType, Job, WorkplaceType
 from ats_scrapers.scrapers._source_timestamp import source_timestamp
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -24,6 +24,9 @@ if TYPE_CHECKING:
 
 PAGE_SIZE = 50
 DETAIL_CONCURRENCY = 8
+# ``JobLocationType``, read from live boards: 0 is hybrid (a third of these postings say so), 1 on-site
+# (store and plant jobs), 2 remote (``CA Remote``).
+_WORKPLACES: dict[int, WorkplaceType] = {0: "hybrid", 1: "onsite", 2: "remote"}
 _HOST_RE = re.compile(r"^recruiting\d*\.ultipro\.(?:com|ca)$", re.IGNORECASE)
 _TENANT_RE = re.compile(r"^[A-Za-z0-9]+$")
 _UUID_RE = re.compile(
@@ -298,6 +301,7 @@ class UKGProScraper(BaseScraper):
 
         location, country_iso, lat, lon = _locations(item.get("Locations"))
         location_type = item.get("JobLocationType")
+        workplace = _WORKPLACES.get(location_type) if isinstance(location_type, int) else None
         is_remote = (
             True
             if location_type == 2
@@ -326,6 +330,7 @@ class UKGProScraper(BaseScraper):
             lat=lat,
             lon=lon,
             is_remote=is_remote,
+            workplace_type=workplace,
             employment_type=employment_type,
             commitment=(
                 "Full Time"
@@ -423,8 +428,11 @@ def _apply_detail(job: Job, detail: dict[str, Any]) -> None:
     if lat is not None and lon is not None:
         job.lat = lat
         job.lon = lon
-    if detail.get("JobLocationType") == 2:
+    location_type = detail.get("JobLocationType")
+    if location_type == 2:
         job.is_remote = True
+    if isinstance(location_type, int) and location_type in _WORKPLACES:
+        job.workplace_type = _WORKPLACES[location_type]
     _apply_compensation(job, detail)
 
 

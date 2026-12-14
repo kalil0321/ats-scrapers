@@ -479,3 +479,18 @@ def test_join_com_job_described_on_its_own_keeps_what_its_page_gives(httpx_mock)
     assert job.employment_type == "FULL_TIME"
     assert job.is_remote is True
     assert (job.salary_min, job.salary_max, job.salary_currency) == (50000, 60000, "EUR")
+
+
+@pytest.mark.parametrize(
+    ("workplace", "expected"),
+    [("REMOTE", "remote"), ("ONSITE", "onsite"), ("HYBRID", "hybrid"), ("SOMETHING_NEW", None), (None, None)],
+)
+def test_join_com_workplace_type_is_kept(httpx_mock, workplace: object, expected: str | None) -> None:
+    _company_page(httpx_mock)
+    item = _item(1)
+    item["workplaceType"] = workplace
+    httpx_mock.add_response(method="POST", url=GRAPHQL, json=_listing([item]))
+
+    [job] = _scraper().fetch()
+
+    assert job.workplace_type == expected

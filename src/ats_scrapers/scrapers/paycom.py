@@ -26,6 +26,7 @@ from urllib.parse import urlparse
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType, EmploymentType, Job, SalaryPeriod
+from ats_scrapers.scrapers._job_places import workplace_type
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -348,6 +349,7 @@ class PaycomScraper(BaseScraper):
             ats_id=f"{client_code}:{job_id}",
             location=location,
             is_remote=_is_remote(remote_type, location),
+            workplace_type=workplace_type(remote_type),
             employment_type=_employment_type(position_type),
             commitment=position_type,
             apply_url=job_url,
@@ -549,6 +551,8 @@ def _apply_detail(job: Job, payload: object) -> None:
     remote = _is_remote(remote_type, job.location)
     if remote is not None:
         job.is_remote = remote
+    if workplace := workplace_type(remote_type):
+        job.workplace_type = workplace
 
     salary_summary = _string(detail.get("salaryRange"))
     if salary_summary:

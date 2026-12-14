@@ -185,10 +185,10 @@ def test_employment_type_mapping(httpx_mock, vacancy_type, expected) -> None:
 
 
 @pytest.mark.parametrize(
-    ("workplace_type", "expected"),
-    [("remote", True), ("on-site", False), ("hybrid", None), (None, None)],
+    ("workplace_type", "expected", "workplace"),
+    [("remote", True, "remote"), ("on-site", False, "onsite"), ("hybrid", None, "hybrid"), (None, None, None)],
 )
-def test_remote_mapping(httpx_mock, workplace_type, expected) -> None:
+def test_remote_mapping(httpx_mock, workplace_type, expected, workplace) -> None:
     item = {
         **PAGE_PROPS["jobs"][0],
         "workplace": {
@@ -199,6 +199,7 @@ def test_remote_mapping(httpx_mock, workplace_type, expected) -> None:
     httpx_mock.add_response(url=URL, text=wrap({**PAGE_PROPS, "jobs": [item]}))
     job = GupyScraper("petz", include_descriptions=False).fetch()[0]
     assert job.is_remote is expected
+    assert job.workplace_type == workplace
 
 
 def test_404_raises_company_not_found(httpx_mock) -> None:
