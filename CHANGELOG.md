@@ -111,6 +111,15 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   latest read (kept from an earlier read while the board failed), no longer
   a posting dated over a year before the snapshot. A job still listed is not
   stale however old its posting; filter on `posted_at` for that.
+- AppliTrack: a posting whose text is only in attached files gets the text of
+  those PDFs (read with pypdf, now in the `scrapers` extra), after the short
+  text the listing shows for it. Scans, documents besides the posting's own
+  (salary schedules, handbooks, benefit guides) and text that reads as no
+  prose give none. When some files are named as the job description or
+  posting, only those are read. A posting that shows its text without a
+  "Show/Hide" toggle gets that text. `include_descriptions=False` keeps the
+  listing's texts and reads no attachment; `get_description` reads one
+  posting's attachments.
 - Places follow one rule across scrapers. `location` names every place a
   posting lists: Lever, Ashby, Breezy, OnApply and the Workable marketplace
   gave only the primary place, and now add the others after it (Wellfound
@@ -151,6 +160,9 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Fixed
 
+- AppliTrack: the script the listing writes once between two of its
+  document.write calls no longer ends up in the posting it lands in (225
+  descriptions in December 2026 carried `function setUpPageBreaks()`).
 - Mercor: a listing refused to httpx (403 or 406) is read again through httpcloak.
   The API's load balancer refuses httpx since December 2026.
 - Pandapé: a list page refused (403) is asked for again after 30 s, then

@@ -218,7 +218,7 @@ def test_explicit_company_is_used_when_job_omits_employer(httpx_mock) -> None:
     assert job.company == "Leander ISD"
 
 
-def test_listing_only_mode_omits_description(httpx_mock) -> None:
+def test_listing_only_mode_keeps_the_listing_text(httpx_mock) -> None:
     httpx_mock.add_response(url=LISTING_URL, text=_payload(_posting()))
 
     job = AppliTrackScraper(
@@ -226,7 +226,30 @@ def test_listing_only_mode_omits_description(httpx_mock) -> None:
         include_descriptions=False,
     ).fetch()[0]
 
-    assert job.description is None
+    assert job.description == "Teach & support students."
+
+
+# As the listing writes it, cut short.
+PAGE_BREAKS = (
+    "');\nfunction setUpPageBreaks(){h = 0; try{AppliTrack_$('p10217_h').className = "
+    "'noprint'; if (h + AppliTrack_$('p10217_').clientHeight > 775){h = 0; } "
+    "h = h + AppliTrack_$('p10217_').clientHeight; }catch(ex){}}\nvar h = 0\n"
+    'setTimeout("setUpPageBreaks()",100)\ndocument.write(\''
+)
+
+
+@pytest.mark.parametrize("include_descriptions", [True, False])
+def test_the_page_break_script_is_not_part_of_a_description(
+    httpx_mock, include_descriptions: bool
+) -> None:
+    httpx_mock.add_response(
+        url=LISTING_URL,
+        text=_payload(_posting(description=f"<p>Teach &amp; support{PAGE_BREAKS} students.</p>")),
+    )
+
+    job = AppliTrackScraper(TENANT, include_descriptions=include_descriptions).fetch()[0]
+
+    assert job.description == "Teach & support students."
 
 
 def test_empty_board_returns_no_jobs(httpx_mock) -> None:
