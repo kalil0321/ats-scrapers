@@ -775,6 +775,7 @@ def _apply_card(job: Job, card: str) -> None:
             label for label in (html.unescape(x).strip() for x in labels)
             if label and not _PLACE_COUNT_RE.fullmatch(label)
         ]
+        labels = [label for label in labels if not _office_word(_card_place(label))]
         if job.is_remote:
             labels = [label for label in labels if not _fully_remote(_card_place(label))]
         if labels:
@@ -806,6 +807,19 @@ def _fully_remote(place: JobLocation | None) -> bool:
         return False
     city = place.city or (place.label or "").split(",")[0]
     return city.strip().casefold() == "fully"
+
+
+# Built In reads an office written as a word, not a town ("NYC Head Office", "Headquarters"),
+# as a place of that name: Office in Machaze, Mozambique or in Lilongwe, Malawi, Headquarters
+# in Arizona.
+_OFFICE_WORDS = frozenset({"office", "head office", "main office", "corporate office", "headquarters", "hq"})
+
+
+def _office_word(place: JobLocation | None) -> bool:
+    if place is None:
+        return False
+    city = place.city or (place.label or "").split(",")[0]
+    return city.strip().casefold() in _OFFICE_WORDS
 
 
 def _drop_fully(job: Job) -> None:
@@ -847,7 +861,8 @@ def _apply_posting(job: Job, posting: dict[str, Any]) -> None:
             break
     _apply_salary(job, posting.get("baseSalary"))
     places = posting.get("jobLocation")
-    places = [p for p in (places if isinstance(places, list) else [places]) if isinstance(p, dict)]
+    places = [p for p in (places if isinstance(places, list) else [places])
+              if isinstance(p, dict) and not _office_word(_posting_place(p))]
     if job.is_remote or posting.get("jobLocationType") == "TELECOMMUTE":
         places = [p for p in places if not _fully_remote(_posting_place(p))]
         _drop_fully(job)
