@@ -66,7 +66,7 @@ from urllib.parse import parse_qs, parse_qsl, urlencode, urljoin, urlparse, urlu
 
 import httpx
 
-from ats_scrapers.cloud_browser import CloudBrowser
+from ats_scrapers.cloud_browser import CloudBrowser, PageStatusError
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.fetch import HostPacer, certificate_error
 from ats_scrapers.models import ATSType, Job
@@ -108,6 +108,10 @@ ROUTE_REST_SECONDS = 300.0
 DETAIL_CONCURRENCY = 6
 # Listing pages a cloud browser renders at once.
 BROWSER_DETAIL_CONCURRENCY = 4
+# Seconds between the starts of page loads in cloud browsers, all boards
+# together. Avature refused an address after a minute of some 80 pages, and
+# took 55 a minute for half an hour.
+BROWSER_PAGE_INTERVAL = 1.5
 # Listing pages requested at once; slices of a large board are read in parallel.
 LISTING_CONCURRENCY = 4
 # Tenants that cap the listing answer 406 to an offset at or past this, or
@@ -128,6 +132,9 @@ _SORT_KEY = "postedDate"
 _SORT_PARAM_RE = re.compile(r'\bname="((?:job|pipeline|project|folder)Sort)"')
 # Every portal page names itself in ``<meta name="avature.portal.id">`` and the like.
 _PORTAL_META_RE = re.compile(r"""name=["']avature\.portal\.""", re.IGNORECASE)
+# The AWS WAF challenge page, which reloads itself as the page asked for once
+# its script has run.
+_WAF_CHALLENGE_RE = re.compile(r"\b(?:gokuProps|awsWafCookieDomainList)\b")
 # Serves the values of a search filter that the form loads as you type.
 _OPTIONS_API = "_wizardPortalDatasetSingleColumnOptionsSearchApi"
 
@@ -248,6 +255,49 @@ class _ChallengedTenantError(Exception):
 
 class _UntrustedTenantError(Exception):
     """The tenant's certificate could not be verified."""
+
+
+class _BrowserPace:
+    """Spaces page loads in cloud browsers, and holds them all while Avature
+    refuses the browsers' address: pages retried one by one through the
+    refusal keep the address refused."""
+
+    def __init__(self) -> None:
+        self._next = 0.0
+        self._rest_until = 0.0
+
+    def rest(self) -> None:
+        self._rest_until = time.monotonic() + ROUTE_REST_SECONDS
+
+    async def turn(self) -> None:
+        while True:
+            now = time.monotonic()
+            if self._rest_until > now:
+                await asyncio.sleep(self._rest_until - now)
+                continue
+            start = max(now, self._next)
+            self._next = start + BROWSER_PAGE_INTERVAL
+            await asyncio.sleep(start - now)
+            # A refusal while this page waited for its turn holds it too.
+            if self._rest_until <= time.monotonic():
+                return
+
+
+# Sessions of a browser provider leave through shared addresses, picked by
+# destination: boards read in separate sessions still load their pages from
+# one address, which Avature counts and refuses for all of them.
+_BROWSER_PACES: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _BrowserPace] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _browser_pace() -> _BrowserPace:
+    """The pace of every board read in a cloud browser on the running loop."""
+    loop = asyncio.get_running_loop()
+    pace = _BROWSER_PACES.get(loop)
+    if pace is None:
+        pace = _BROWSER_PACES[loop] = _BrowserPace()
+    return pace
 
 
 class _OffsetCapError(Exception):
@@ -839,6 +889,7 @@ class AvatureScraper(BaseScraper):
         lists can split a capped board.
         """
         sem = asyncio.Semaphore(BROWSER_DETAIL_CONCURRENCY)
+        pace = _browser_pace()
 
         async def page(url: str, offset: int) -> tuple[str, str]:
             at_cap = offset >= OFFSET_CAP
@@ -849,9 +900,17 @@ class AvatureScraper(BaseScraper):
             while True:
                 try:
                     async with sem:
+                        await pace.turn()
                         rendered = await browser.render(url)
+                    if not at_cap and _is_waf_challenge(rendered.html):
+                        # The render ended before the challenge reloaded the
+                        # page, as the first one in a new session can.
+                        raise ScraperError(f"Avature ({base}): the AWS WAF challenge did not pass")
                     return rendered.html, rendered.url or url
                 except Exception as exc:
+                    # Past the cap, 406 is the cap's answer.
+                    if not at_cap and isinstance(exc, PageStatusError) and exc.status == 406:
+                        pace.rest()
                     wait = next(waits, None)
                     if wait is None:
                         # The bundled browsers raise on the 406 refusal.
@@ -864,7 +923,9 @@ class AvatureScraper(BaseScraper):
                     # render. The wait leaves the browser to other pages.
                     await asyncio.sleep(wait)
 
-        options = _options_in_browser(browser, _paginated_search_url(base, 0), self.timeout)
+        options = _paced(
+            _options_in_browser(browser, _paginated_search_url(base, 0), self.timeout), pace,
+        )
         all_jobs = await self._read_board(page, options, base, company)
         self._reader = "browser"
 
@@ -1574,6 +1635,19 @@ def _options_in_browser(
     return options
 
 
+def _paced(options: _OptionsFetch | None, pace: _BrowserPace) -> _OptionsFetch | None:
+    """``options`` taking turns with the board's pages: each call loads one."""
+    if options is None:
+        return None
+    fetch = options
+
+    async def paced(endpoint: str, body: dict[str, Any]) -> Any:
+        await pace.turn()
+        return await fetch(endpoint, body)
+
+    return paced
+
+
 def _datasources(soup: Any) -> dict[str, dict[str, Any]]:
     """Settings of the values API for each form field id that uses it."""
     meta = soup.find("meta", attrs={"name": "avature.wizard.registrars"})
@@ -1692,6 +1766,10 @@ def _is_detail_href(href: str) -> bool:
         return False
     path = f"{parsed.path}/"
     return any(f"/{page}/" in path for page in _DETAIL_PAGES)
+
+
+def _is_waf_challenge(html_text: str) -> bool:
+    return bool(_WAF_CHALLENGE_RE.search(html_text)) and not _PORTAL_META_RE.search(html_text)
 
 
 def _check_empty_listing(html_text: str, page_url: str, base: str) -> None:
