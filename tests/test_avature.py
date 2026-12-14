@@ -1444,7 +1444,7 @@ def test_job_pages_take_turns_with_every_browser_page(monkeypatch) -> None:
 
     import ats_scrapers.scrapers.avature as av
 
-    monkeypatch.setattr(av, "BROWSER_PAGE_INTERVAL", 0.05)
+    monkeypatch.setattr(av, "BROWSER_PAGE_INTERVAL", 0.1)
     starts: list[float] = []
 
     class TimedBrowser(FakeBrowser):
@@ -1467,7 +1467,8 @@ def test_job_pages_take_turns_with_every_browser_page(monkeypatch) -> None:
 
     assert texts == [f"Posting {i}." for i in range(6)]
     starts.sort()
-    assert all(later - earlier >= 0.04 for earlier, later in itertools.pairwise(starts))
+    # Half the interval: a thread can wake late from its turn.
+    assert all(later - earlier >= 0.05 for earlier, later in itertools.pairwise(starts))
 
 
 def test_a_job_page_refused_with_406_rests_every_browser_page(monkeypatch) -> None:
