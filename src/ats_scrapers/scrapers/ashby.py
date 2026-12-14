@@ -106,8 +106,7 @@ _EMPLOYMENT_TYPE_MAP = {
 @ScraperRegistry.register(ATSType.ASHBY)
 class AshbyScraper(BaseScraper):
     ats = ATSType.ASHBY
-    # Only the API read is conditional: a board read from its embed view
-    # carries no validators.
+    # Only the API read is conditional.
     conditional_reads = True
 
     async def afetch(self) -> list[Job]:
@@ -115,15 +114,16 @@ class AshbyScraper(BaseScraper):
         board_url = BOARD_TEMPLATE.format(slug=quote(self.company_slug, safe="%"))
         async with self.make_fetcher() as fetch:
             organization: dict[str, Any] | None = None
+            # A board read from its embed view carries none.
+            validators: dict[str, str] | None = None
             try:
                 response = await conditional_get(fetch, url, self.validators)
                 payload = response.json()
-                self.validators = response_validators(response)
+                validators = response_validators(response)
             except CompanyNotFoundError:
                 # The API is off for this board, or the board is gone. The
                 # embed view tells which: it answers 404 for a board that no
                 # longer exists.
-                self.validators = None
                 data = _app_data(await fetch.get_text(board_url + EMBED_QUERY), board_url)
                 organization = data.get("organization")
                 items = await self._hosted_board_items(fetch, board_url, data.get("jobBoard"))
@@ -140,6 +140,7 @@ class AshbyScraper(BaseScraper):
                 organization = organization or hosted_organization
         jobs = [self._parse_job(item) for item in items]
         with_company_website(jobs, (organization or {}).get("publicWebsite"))
+        self.validators = validators
         return jobs
 
     def get_description(self, job: Job) -> str | None:

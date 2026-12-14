@@ -75,7 +75,8 @@ class BaseScraper(ABC):
     #: The listing read honours ``validators``: given those of the last read
     #: (``etag``, ``last_modified``), it raises
     #: :class:`~ats_scrapers.exceptions.NotModifiedError` while the listing is
-    #: unchanged, and after a full read ``validators`` holds the board's new ones.
+    #: unchanged. Once a full read returns its jobs, ``validators`` holds the
+    #: board's new ones; a read that raises leaves them as they were.
     conditional_reads: ClassVar[bool] = False
 
     def __init__(

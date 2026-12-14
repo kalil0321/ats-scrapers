@@ -77,11 +77,12 @@ class GreenhouseScraper(BaseScraper):
         async with self.make_fetcher() as fetch:
             response = await conditional_get(fetch, url, self.validators)
             payload = response.json()
-            self.validators = response_validators(response)
             items = payload.get("jobs", [])
             if items and not self.company_name:
                 self.company_name = await self._board_name(fetch)
-        return [self._parse_job(item) for item in items]
+        jobs = [self._parse_job(item) for item in items]
+        self.validators = response_validators(response)
+        return jobs
 
     async def _board_name(self, fetch: Any) -> str | None:
         try:

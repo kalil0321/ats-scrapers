@@ -156,13 +156,14 @@ class LeverScraper(BaseScraper):
                     f"jobs.eu.lever.co needs region='eu')"
                 ) from exc
             payload = response.json()
-        self.validators = response_validators(response)
         if payload and await self._board_page_is_gone():
             raise CompanyNotFoundError(
                 f"Lever still lists postings for {self.tenant!r}, "
                 f"but its board page is closed"
             )
-        return [self._parse_job(item) for item in payload]
+        jobs = [self._parse_job(item) for item in payload]
+        self.validators = response_validators(response)
+        return jobs
 
     async def _board_page_is_gone(self) -> bool:
         async with self.make_fetcher(retries=PAGE_CHECK_ATTEMPTS) as probe:

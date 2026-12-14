@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 
-from ats_scrapers import NotModifiedError
+from ats_scrapers import CompanyNotFoundError, NotModifiedError
 from ats_scrapers.scrapers import AshbyScraper, GreenhouseScraper, LeverScraper
 from ats_scrapers.scrapers._conditional import conditional_headers
 
@@ -111,3 +112,44 @@ def test_lever_full_read_keeps_the_new_validators(httpx_mock):
     jobs = scraper.fetch()
     assert [job.ats_id for job in jobs] == ["l1"]
     assert scraper.validators == {"etag": ETAG}
+
+
+OLD = {"etag": 'W/"old"'}
+BAD_URL = "not a url"
+
+
+def test_lever_closed_board_page_keeps_the_previous_validators(httpx_mock):
+    httpx_mock.add_response(url=LEVER, json=[LEVER_JOB], headers={"ETag": ETAG})
+    httpx_mock.add_response(url=LEVER_BOARD, status_code=404)
+    scraper = LeverScraper("acme", validators=OLD)
+    with pytest.raises(CompanyNotFoundError):
+        scraper.fetch()
+    assert scraper.validators == OLD
+
+
+def test_ashby_board_gone_keeps_the_previous_validators(httpx_mock):
+    httpx_mock.add_response(url=ASHBY, status_code=404)
+    httpx_mock.add_response(url=ASHBY_BOARD + "?embed=js", status_code=404)
+    scraper = AshbyScraper("acme", validators=OLD)
+    with pytest.raises(CompanyNotFoundError):
+        scraper.fetch()
+    assert scraper.validators == OLD
+
+
+@pytest.mark.parametrize("scraper", ["greenhouse", "ashby", "lever"])
+def test_a_listing_that_fails_to_parse_keeps_the_previous_validators(httpx_mock, scraper):
+    if scraper == "greenhouse":
+        httpx_mock.add_response(url=GREENHOUSE, json={"jobs": [{**GREENHOUSE_JOB, "absolute_url": BAD_URL}]},
+                                headers={"ETag": ETAG})
+        read = GreenhouseScraper("acme", company_name="Acme", validators=OLD)
+    elif scraper == "ashby":
+        httpx_mock.add_response(url=ASHBY, json={"jobs": [{**ASHBY_JOB, "jobUrl": BAD_URL}]}, headers={"ETag": ETAG})
+        httpx_mock.add_response(url=ASHBY_BOARD, text="<html></html>")
+        read = AshbyScraper("acme", validators=OLD)
+    else:
+        httpx_mock.add_response(url=LEVER, json=[{**LEVER_JOB, "hostedUrl": BAD_URL}], headers={"ETag": ETAG})
+        httpx_mock.add_response(url=LEVER_BOARD, text="<html>Acme jobs</html>")
+        read = LeverScraper("acme", validators=OLD)
+    with pytest.raises(ValidationError):
+        read.fetch()
+    assert read.validators == OLD
