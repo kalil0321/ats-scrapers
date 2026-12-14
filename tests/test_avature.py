@@ -1281,6 +1281,187 @@ def test_a_browser_fetch_counts_widget_renders_against_the_cap(
     assert sum(1 for job in read if job.description) == 2
 
 
+class _SharedLoad:
+    """Pages loading at once across several browsers."""
+
+    def __init__(self) -> None:
+        self.now = 0
+        self.most = 0
+
+
+class _CountedBrowser(_OneAtATimeBrowser):
+    """One page at a time, counting with the other browsers of ``load``."""
+
+    def __init__(self, pages: dict[str, RenderedPage], load: _SharedLoad) -> None:
+        super().__init__(pages)
+        self.load = load
+
+    async def render(self, url: str) -> RenderedPage:
+        self.load.now += 1
+        self.load.most = max(self.load.most, self.load.now)
+        try:
+            return await super().render(url)
+        finally:
+            self.load.now -= 1
+
+
+def test_job_pages_spread_over_the_detail_sessions_one_at_a_time_each() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    urls = [f"https://acme.avature.net/careers/JobDetail/Engineer/{i}" for i in range(9)]
+    pages = {url: RenderedPage(html=_detail_page(f"Posting {i}."), url=url) for i, url in enumerate(urls)}
+    load = _SharedLoad()
+    main, *extra = [_CountedBrowser(pages, load) for _ in range(3)]
+    scraper = AvatureScraper("acme", cloud_browser=main, detail_browsers=extra)
+    scraper._reader = "browser"
+    jobs = scraper._parse_page(
+        "".join(f'<a href="{url}">Engineer {i}</a>' for i, url in enumerate(urls)),
+        "https://acme.avature.net", "acme",
+    )
+
+    with ThreadPoolExecutor(3) as pool:
+        texts = list(pool.map(scraper.get_description, jobs))
+
+    assert texts == [f"Posting {i}." for i in range(9)]
+    assert load.most > 1
+    assert all(browser.requested for browser in (main, *extra))
+
+
+def test_a_detail_session_that_cannot_load_the_board_leaves_the_pool() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    urls = [f"https://acme.avature.net/careers/JobDetail/Engineer/{i}" for i in range(4)]
+    main = _OneAtATimeBrowser(
+        {url: RenderedPage(html=_detail_page(f"Posting {i}."), url=url) for i, url in enumerate(urls)}
+    )
+    broken = FakeBrowser({})
+    scraper = AvatureScraper("acme", cloud_browser=main, detail_browsers=[broken])
+    scraper._reader = "browser"
+    jobs = scraper._parse_page(
+        "".join(f'<a href="{url}">Engineer {i}</a>' for i, url in enumerate(urls)),
+        "https://acme.avature.net", "acme",
+    )
+
+    with ThreadPoolExecutor(2) as pool:
+        texts = list(pool.map(scraper.get_description, jobs))
+
+    assert texts == [f"Posting {i}." for i in range(4)]
+    assert len(broken.requested) == 1
+
+
+def test_a_detail_session_left_on_the_challenge_leaves_the_pool() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    urls = [f"https://acme.avature.net/careers/JobDetail/Engineer/{i}" for i in range(4)]
+    pages = {url: RenderedPage(html=_detail_page(f"Posting {i}."), url=url) for i, url in enumerate(urls)}
+    main = _OneAtATimeBrowser(pages)
+
+    class Challenged(FakeBrowser):
+        async def render(self, url: str) -> RenderedPage:
+            self.requested.append(url)
+            return RenderedPage(html=_WAF_CHALLENGE_PAGE, url=url)
+
+    challenged = Challenged({})
+    scraper = AvatureScraper("acme", cloud_browser=main, detail_browsers=[challenged])
+    scraper._reader = "browser"
+    jobs = scraper._parse_page(
+        "".join(f'<a href="{url}">Engineer {i}</a>' for i, url in enumerate(urls)),
+        "https://acme.avature.net", "acme",
+    )
+
+    with ThreadPoolExecutor(2) as pool:
+        texts = list(pool.map(scraper.get_description, jobs))
+
+    assert texts == [f"Posting {i}." for i in range(4)]
+    # Loaded twice to let the challenge pass, then left out.
+    assert len(challenged.requested) == 2
+
+
+def test_a_board_read_in_the_browser_reads_its_job_pages_in_every_detail_session(
+    refused_to_httpcloak,
+) -> None:
+    listing = "https://acme.avature.net/careers/SearchJobs/?jobOffset=0&jobRecordsPerPage=12"
+    urls = [f"https://acme.avature.net/careers/JobDetail/Engineer/{i}" for i in range(8)]
+    pages = {
+        listing: RenderedPage(
+            html="".join(f'<a href="{url}">Engineer {i}</a>' for i, url in enumerate(urls)),
+            url=listing,
+        ),
+        **{url: RenderedPage(html=_detail_page(f"Posting {i}."), url=url) for i, url in enumerate(urls)},
+    }
+    load = _SharedLoad()
+    main, *extra = [_CountedBrowser(pages, load) for _ in range(3)]
+
+    read = AvatureScraper("acme", cloud_browser=main, detail_browsers=extra).fetch()
+
+    assert sorted(job.description for job in read) == sorted(f"Posting {i}." for i in range(8))
+    assert load.most > 1
+    # A detail session loads the board before its first job page.
+    assert all(browser.requested[0] == listing for browser in extra)
+
+
+def test_job_pages_take_turns_with_every_browser_page(monkeypatch) -> None:
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    import ats_scrapers.scrapers.avature as av
+
+    monkeypatch.setattr(av, "BROWSER_PAGE_INTERVAL", 0.05)
+    starts: list[float] = []
+
+    class TimedBrowser(FakeBrowser):
+        async def render(self, url: str) -> RenderedPage:
+            starts.append(time.monotonic())
+            return await super().render(url)
+
+    urls = [f"https://acme.avature.net/careers/JobDetail/Engineer/{i}" for i in range(6)]
+    pages = {url: RenderedPage(html=_detail_page(f"Posting {i}."), url=url) for i, url in enumerate(urls)}
+    main, *extra = [TimedBrowser(pages) for _ in range(3)]
+    scraper = AvatureScraper("acme", cloud_browser=main, detail_browsers=extra)
+    scraper._reader = "browser"
+    # The listing's pace, which the board's job pages share.
+    scraper._page_pace = av._BrowserPace()
+    jobs = scraper._parse_page(
+        "".join(f'<a href="{url}">Engineer {i}</a>' for i, url in enumerate(urls)),
+        "https://acme.avature.net", "acme",
+    )
+
+    with ThreadPoolExecutor(3) as pool:
+        texts = list(pool.map(scraper.get_description, jobs))
+
+    assert texts == [f"Posting {i}." for i in range(6)]
+    starts.sort()
+    assert all(later - earlier >= 0.04 for earlier, later in itertools.pairwise(starts))
+
+
+def test_a_job_page_refused_with_406_rests_every_browser_page(monkeypatch) -> None:
+    import time
+
+    import ats_scrapers.scrapers.avature as av
+    from ats_scrapers.cloud_browser import PageStatusError
+
+    monkeypatch.setattr(av, "ROUTE_REST_SECONDS", 60.0)
+
+    class RefusingBrowser(FakeBrowser):
+        async def render(self, url: str) -> RenderedPage:
+            raise PageStatusError(f"answered 406 for {url}", status=406)
+
+    scraper = AvatureScraper("acme", cloud_browser=RefusingBrowser({}))
+    scraper._reader = "browser"
+    scraper._page_pace = pace = av._BrowserPace()
+    [job] = scraper._parse_page(
+        '<a href="/careers/JobDetail/Engineer/1">Engineer</a>', "https://acme.avature.net", "acme",
+    )
+
+    assert scraper.get_description(job) is None
+    assert pace._rest_until > time.monotonic() + 30
+
+
+def test_detail_browsers_must_be_cloud_browsers() -> None:
+    with pytest.raises(TypeError, match="CloudBrowser"):
+        AvatureScraper("acme", detail_browsers=["wss://browser.example"])  # type: ignore[list-item]
+
+
 def test_cloud_browser_must_be_a_cloud_browser() -> None:
     with pytest.raises(TypeError, match="CloudBrowser"):
         AvatureScraper("acme", cloud_browser="wss://browser.example")  # type: ignore[arg-type]
