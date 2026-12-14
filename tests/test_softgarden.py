@@ -216,6 +216,44 @@ def test_duplicate_job_ids_fail_closed(httpx_mock) -> None:
         SoftgardenScraper(TENANT).fetch()
 
 
+def test_a_job_without_url_is_read_from_its_page_id(httpx_mock) -> None:
+    row = _job(1)
+    del row["url"]
+    row["@id"] = "https://abeking.softgarden.io/job/7/Title/?jobDbPVId=9#jobposting"
+    httpx_mock.add_response(url=FEED_URL, json=_feed([row, _job(2)]))
+
+    jobs = SoftgardenScraper(TENANT).fetch()
+
+    assert [(job.ats_id, str(job.url)) for job in jobs] == [
+        ("7", "https://abeking.softgarden.io/job/7/Title/"),
+        ("2", f"https://{TENANT}.career.softgarden.de/jobs/2/Fertigungskoordinator-m-w-d/"),
+    ]
+
+
+def test_a_job_without_url_or_page_id_fails_closed(httpx_mock) -> None:
+    row = _job(1)
+    del row["url"]
+    httpx_mock.add_response(url=FEED_URL, json=_feed([row]))
+
+    with pytest.raises(ScraperError, match="omitted its canonical URL"):
+        SoftgardenScraper(TENANT).fetch()
+
+
+@pytest.mark.parametrize("page_id", [
+    "https://abeking.softgarden.io/#organization",
+    "https://abeking.softgarden.io/about/7/#jobposting",
+    "https://127.0.0.1/jobs/7/title/#jobposting",
+])
+def test_a_page_id_that_names_no_public_job_fails_closed(httpx_mock, page_id: str) -> None:
+    row = _job(1)
+    del row["url"]
+    row["@id"] = page_id
+    httpx_mock.add_response(url=FEED_URL, json=_feed([row]))
+
+    with pytest.raises(ScraperError):
+        SoftgardenScraper(TENANT).fetch()
+
+
 def test_untrusted_job_url_fails_closed(httpx_mock) -> None:
     row = _job(1)
     row["url"] = "https://127.0.0.1/jobs/1/title"
