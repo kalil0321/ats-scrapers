@@ -225,7 +225,13 @@ class SoftgardenScraper(BaseScraper):
         job_id = _job_id(identifier.get("value"))
         title = _required_string(item, "title")
         company = _required_string(organization, "name")
-        job_url = _trusted_job_url(item.get("url"), job_id)
+        url = item.get("url")
+        if _string(url) is None:
+            # A job listed without ``url`` is named by its ``@id``, the same
+            # page with ``#jobposting``. Its ``identifier`` then holds another
+            # number: the page's number is the job's id.
+            url, job_id = _page_of(item.get("@id"))
+        job_url = _trusted_job_url(url, job_id)
         description = _string(item.get("description"))
         location, country_iso = _locations(item.get("jobLocation"))
         employment_raw = _string(item.get("employmentType"))
@@ -294,6 +300,21 @@ def _normalize_tenant(value: str) -> str:
     elif cleaned.lower().endswith(HOST_SUFFIX):
         cleaned = cleaned[: -len(HOST_SUFFIX)]
     return require_host_label(cleaned.lower(), provider="SoftgardenScraper")
+
+
+def _page_of(value: object) -> tuple[str, str]:
+    """The page an ``@id`` names and the job id in its path."""
+    text = _string(value)
+    if not text:
+        raise ScraperError("Softgarden job omitted its canonical URL")
+    page = text.split("#", 1)[0]
+    try:
+        segments = [segment for segment in urlparse(page).path.split("/") if segment]
+    except ValueError as exc:
+        raise ScraperError("Softgarden job returned an untrusted URL") from exc
+    if len(segments) < 2 or segments[0] not in {"job", "jobs"}:
+        raise ScraperError("Softgarden job returned an untrusted URL")
+    return page, _job_id(segments[1])
 
 
 def _trusted_job_url(value: object, job_id: str) -> str:
