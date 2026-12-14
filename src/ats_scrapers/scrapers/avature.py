@@ -1052,6 +1052,12 @@ class AvatureScraper(BaseScraper):
         except Exception:
             return None  # Detail enrichment is best-effort; keep the search row.
 
+    @property
+    def reads_in_browser(self) -> bool:
+        """Whether the board was read in the cloud browser, where its job pages
+        load too."""
+        return self._reader == "browser"
+
     def _pace_of(self, browser: CloudBrowser, url: str) -> _BrowserPace | _RoutePace:
         """The pace of the pages ``browser`` loads from the board at ``url``."""
         if browser.proxy:

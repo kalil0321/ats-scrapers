@@ -97,8 +97,10 @@ def test_uses_joboffset_pagination_not_pagenumber(httpx_mock) -> None:
         url=_url("acme", 0),
         text='<a href="/careers/JobDetail/Engineer/1">Engineer</a>',
     )
-    jobs = AvatureScraper("acme").fetch()
+    scraper = AvatureScraper("acme")
+    jobs = scraper.fetch()
     assert len(jobs) == 1
+    assert not scraper.reads_in_browser
 
 
 # --- Tenant-specific markup -------------------------------------------------
@@ -1404,8 +1406,12 @@ def test_a_board_read_in_the_browser_reads_its_job_pages_in_every_detail_session
     load = _SharedLoad()
     main, *extra = [_CountedBrowser(pages, load) for _ in range(3)]
 
-    read = AvatureScraper("acme", cloud_browser=main, detail_browsers=extra).fetch()
+    scraper = AvatureScraper("acme", cloud_browser=main, detail_browsers=extra)
+    assert not scraper.reads_in_browser
 
+    read = scraper.fetch()
+
+    assert scraper.reads_in_browser
     assert sorted(job.description for job in read) == sorted(f"Posting {i}." for i in range(8))
     assert load.most > 1
     # A detail session loads the board before its first job page.
