@@ -78,10 +78,10 @@ PAGE_SIZE = 12  # Avature's default page size.
 MAP_PAGE_SIZE = 30  # SearchJobsMaps pages use a different offset scheme.
 MAX_PAGES = 1_000  # Runaway guard; a walk also stops on a page with no new jobs.
 # Job pages of a board read in the cloud browser load one at a time in each
-# session, at the turns of the pace every browser page keeps (see
-# BROWSER_PAGE_INTERVAL). ``detail_browsers`` add sessions, so a page loads
-# while the next one waits for its turn. At most this many per scraper: a
-# guard against a runaway board, not a budget.
+# session, at the turns of the pace of the session's address (see
+# BROWSER_PAGE_INTERVAL and ``CloudBrowser.proxy``). ``detail_browsers`` add
+# sessions, so a page loads while the next one waits for its turn. At most
+# this many per scraper: a guard against a runaway board, not a budget.
 BROWSER_DETAIL_PAGES = 20_000
 # Pages a walk asks for ahead of the one it reads, once two pages showed how
 # the search pages: a board of thousands of jobs is otherwise read one page at
@@ -109,9 +109,9 @@ ROUTE_REST_SECONDS = 300.0
 DETAIL_CONCURRENCY = 6
 # Listing pages a cloud browser renders at once.
 BROWSER_DETAIL_CONCURRENCY = 4
-# Seconds between the starts of page loads in cloud browsers, all boards
-# together. Avature refused an address after a minute of some 80 pages, and
-# took 55 a minute for half an hour.
+# Seconds between the starts of page loads from one browser provider's
+# addresses, all boards together. Avature refused an address after a minute
+# of some 80 pages, and took 55 a minute for half an hour.
 BROWSER_PAGE_INTERVAL = 1.5
 # Listing pages requested at once; slices of a large board are read in parallel.
 LISTING_CONCURRENCY = 4
@@ -290,21 +290,40 @@ class _BrowserPace:
                 return
 
 
-# Sessions of a browser provider leave through shared addresses, picked by
+# Sessions of a hosted provider leave through shared addresses, picked by
 # destination: boards read in separate sessions still load their pages from
-# one address, which Avature counts and refuses for all of them.
-_BROWSER_PACES: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _BrowserPace] = (
-    weakref.WeakKeyDictionary()
-)
+# one address, which Avature counts and refuses for all of them. A browser on
+# this machine leaves through its proxy.
+_BROWSER_PACES: dict[str, _BrowserPace] = {}
+_BROWSER_PACES_LOCK = threading.Lock()
 
 
-def _browser_pace() -> _BrowserPace:
-    """The pace of every board read in a cloud browser on the running loop."""
-    loop = asyncio.get_running_loop()
-    pace = _BROWSER_PACES.get(loop)
-    if pace is None:
-        pace = _BROWSER_PACES[loop] = _BrowserPace()
+def _browser_pace(browser: CloudBrowser) -> _BrowserPace:
+    """The pace of every page loaded from ``browser``'s addresses: those of
+    its proxy, or of its provider."""
+    key = browser.proxy or type(browser).__name__
+    with _BROWSER_PACES_LOCK:
+        pace = _BROWSER_PACES.get(key)
+        if pace is None:
+            pace = _BROWSER_PACES[key] = _BrowserPace()
     return pace
+
+
+class _RoutePace:
+    """The pace of a browser whose pages leave through one of the board's
+    routes: they take turns with every request sent through its address, on
+    the route's pacer, and a refusal rests the route for all of them."""
+
+    def __init__(self, scraper: AvatureScraper, route: _Route, url: str) -> None:
+        self._scraper = scraper
+        self._route = route
+        self._url = url
+
+    async def turn(self) -> None:
+        await self._scraper._pace(self._url, self._route)
+
+    def rest(self) -> None:
+        self._scraper._rest(self._route, self._url)
 
 
 class _OffsetCapError(Exception):
@@ -484,9 +503,6 @@ class AvatureScraper(BaseScraper):
         self._warm_browsers: set[int] = set()
         # The board's first search page, which a new detail session loads first.
         self._board_url: str | None = None
-        # The pace of the board's listing: its job pages load from the same
-        # addresses, so they take turns with every browser page.
-        self._page_pace: _BrowserPace | None = None
         slug = company_slug.strip()
         if slug.startswith(("http://", "https://")):
             self.company_slug = require_http_url(slug, provider="AvatureScraper")
@@ -966,7 +982,7 @@ class AvatureScraper(BaseScraper):
         lists can split a capped board.
         """
         sem = asyncio.Semaphore(BROWSER_DETAIL_CONCURRENCY)
-        pace = self._page_pace = _browser_pace()
+        pace = self._pace_of(browser, base)
 
         async def page(url: str, offset: int) -> tuple[str, str]:
             at_cap = offset >= OFFSET_CAP
@@ -1036,12 +1052,24 @@ class AvatureScraper(BaseScraper):
         except Exception:
             return None  # Detail enrichment is best-effort; keep the search row.
 
+    @property
+    def reads_in_browser(self) -> bool:
+        """Whether the board was read in the cloud browser, where its job pages
+        load too."""
+        return self._reader == "browser"
+
+    def _pace_of(self, browser: CloudBrowser, url: str) -> _BrowserPace | _RoutePace:
+        """The pace of the pages ``browser`` loads from the board at ``url``."""
+        if browser.proxy:
+            for route in self._routes:
+                if route.proxy == browser.proxy and route.pacer is not None:
+                    return _RoutePace(self, route, url)
+        return _browser_pace(browser)
+
     async def _render_paced(self, browser: CloudBrowser, url: str) -> RenderedPage:
-        """``url`` rendered at its turn of the board's pace; a 406 rests every
-        browser page."""
-        pace = self._page_pace
-        if pace is None:
-            pace = self._page_pace = _browser_pace()
+        """``url`` rendered at its turn of the pace of ``browser``'s address; a
+        406 rests every page and request sent from it."""
+        pace = self._pace_of(browser, url)
         await pace.turn()
         try:
             return await browser.render(url)
@@ -1726,7 +1754,9 @@ def _options_in_browser(
     return options
 
 
-def _paced(options: _OptionsFetch | None, pace: _BrowserPace) -> _OptionsFetch | None:
+def _paced(
+    options: _OptionsFetch | None, pace: _BrowserPace | _RoutePace,
+) -> _OptionsFetch | None:
     """``options`` taking turns with the board's pages: each call loads one.
     A call refused (406) is asked again once the pace has rested: a filter
     whose values never come is left out of the split."""
