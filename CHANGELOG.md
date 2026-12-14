@@ -107,6 +107,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Changed
 
+- Published files: `is_stale` marks a job not on its board at its source's
+  latest read (kept from an earlier read while the board failed), no longer
+  a posting dated over a year before the snapshot. A job still listed is not
+  stale however old its posting; filter on `posted_at` for that.
 - Places follow one rule across scrapers. `location` names every place a
   posting lists: Lever, Ashby, Breezy, OnApply and the Workable marketplace
   gave only the primary place, and now add the others after it (Wellfound
