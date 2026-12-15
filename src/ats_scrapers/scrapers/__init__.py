@@ -67,6 +67,7 @@ from ats_scrapers.scrapers.jobvite import JobviteScraper
 from ats_scrapers.scrapers.join_com import JoinComScraper
 from ats_scrapers.scrapers.keka import KekaScraper
 from ats_scrapers.scrapers.lever import LeverScraper
+from ats_scrapers.scrapers.magnit import MagnitScraper
 from ats_scrapers.scrapers.manatal import ManatalScraper
 from ats_scrapers.scrapers.manfred import ManfredScraper
 from ats_scrapers.scrapers.mercor import MercorScraper
@@ -98,11 +99,13 @@ from ats_scrapers.scrapers.shopify import ShopifyScraper
 from ats_scrapers.scrapers.smartrecruiters import SmartRecruitersScraper
 from ats_scrapers.scrapers.softgarden import SoftgardenScraper
 from ats_scrapers.scrapers.successfactors import SuccessFactorsScraper
+from ats_scrapers.scrapers.taiwanjobs import TaiwanJobsScraper
 from ats_scrapers.scrapers.talentbrew import TalentBrewScraper
 from ats_scrapers.scrapers.talentio import TalentioScraper
 from ats_scrapers.scrapers.talentsoft import TalentsoftScraper
 from ats_scrapers.scrapers.taleo import TaleoScraper
 from ats_scrapers.scrapers.taleo_enterprise import TaleoEnterpriseScraper
+from ats_scrapers.scrapers.teaching_vacancies import TeachingVacanciesScraper
 from ats_scrapers.scrapers.teamtailor import TeamtailorScraper
 from ats_scrapers.scrapers.tesla import TeslaScraper
 from ats_scrapers.scrapers.thehub import TheHubScraper
@@ -183,6 +186,7 @@ __all__ = [
     "JoinComScraper",
     "KekaScraper",
     "LeverScraper",
+    "MagnitScraper",
     "ManatalScraper",
     "ManfredScraper",
     "MercorScraper",
@@ -215,11 +219,13 @@ __all__ = [
     "SmartRecruitersScraper",
     "SoftgardenScraper",
     "SuccessFactorsScraper",
+    "TaiwanJobsScraper",
     "TalentBrewScraper",
     "TalentioScraper",
     "TalentsoftScraper",
     "TaleoEnterpriseScraper",
     "TaleoScraper",
+    "TeachingVacanciesScraper",
     "TeamtailorScraper",
     "TeslaScraper",
     "TheHubScraper",

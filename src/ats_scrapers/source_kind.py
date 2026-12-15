@@ -32,12 +32,12 @@ HEADLINE_KINDS: Final[frozenset[str]] = frozenset({"ats", "company_site"})
 
 COMPANY_SITES: Final[frozenset[str]] = frozenset({
     "amazon", "apple", "bending_spoons", "bytedance", "career_site", "google", "jd",
-    "meta", "pingan", "shopify", "tesla", "tiktok", "uber",
+    "magnit", "meta", "pingan", "shopify", "tesla", "tiktok", "uber",
 })
 
 GOV_BOARDS: Final[frozenset[str]] = frozenset({
     "arbetsformedlingen", "bundesagentur", "eures", "jobbankca",
-    "mycareersfuture", "usajobs",
+    "mycareersfuture", "taiwanjobs", "teaching_vacancies", "usajobs",
 })
 
 JOB_BOARDS: Final[frozenset[str]] = frozenset({

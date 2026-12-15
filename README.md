@@ -194,11 +194,11 @@ Greeting, Gupy, HERP Hire, HRMOS, Keka, Moka, Ninehire, onapply, onlyfy, Pandap�
 Talentio, Wanted, Wantedly, WinTalent.
 
 **Company career sites:** Amazon, Apple, Bending Spoons, ByteDance, Google, JD.com,
-Meta, Ping An, Shopify, Tesla, TikTok, Uber, and other employers' own sites whose sitemaps
+Magnit, Meta, Ping An, Shopify, Tesla, TikTok, Uber, and other employers' own sites whose sitemaps
 list job pages with schema.org JobPosting data (`career_site`).
 
 **Public employment services:** Arbetsförmedlingen, Bundesagentur für Arbeit,
-EURES, Job Bank Canada, MyCareersFuture, USAJOBS.
+EURES, Job Bank Canada, MyCareersFuture, TaiwanJobs, Teaching Vacancies, USAJOBS.
 
 **Job boards:** BrighterMonday, Built In, Emploitic, Get on Board, InfoJobs,
 Jobberman, jobs.ch, Jobs.cz, Manfred, Mercor, ProgramaThor, Remote OK, SEEK,
@@ -272,6 +272,19 @@ anything, including commercial work. Attribution is appreciated, not required.
 CC0 covers the rights Stapply holds in the dataset; job postings are written by
 the employers that published them. The paid Stapply API is offered under its
 own terms. See [stapply.ai/terms](https://www.stapply.ai/terms).
+
+Two public services release their jobs under an open licence that asks for
+credit. Keep it when you reuse their rows:
+
+- `taiwanjobs`: Workforce Development Agency, Ministry of Labor (Taiwan), 2026,
+  [台灣就業通網站職缺清單](https://data.gov.tw/dataset/44062), under the
+  [Open Government Data License, version 1.0](https://data.gov.tw/license).
+- `teaching_vacancies`: Department for Education (England),
+  [Teaching Vacancies](https://teaching-vacancies.service.gov.uk). Contains
+  public sector information licensed under the
+  [Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/).
+  Its API terms forbid charging anyone for contacting, interviewing or hiring a
+  person who answers one of these listings.
 
 ats-scrapers is built by [Stapply](https://stapply.ai), which also runs
 [data.stapply.ai](https://data.stapply.ai) and [map.stapply.ai](https://map.stapply.ai).
