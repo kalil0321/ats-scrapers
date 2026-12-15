@@ -1037,6 +1037,27 @@ def test_page_refused_on_one_route_goes_out_through_another_at_once(
     assert sleeps == []
 
 
+def test_a_page_refused_on_every_route_waits_a_short_backoff(httpx_mock, monkeypatch) -> None:
+    sleeps = _recorded_sleeps(monkeypatch)
+    refused: list[int] = []
+
+    def refuse(route: int, page: int) -> bool:
+        if page == 2 and len(refused) < 2:
+            refused.append(route)
+            return True
+        return False
+
+    _pages_by_route(httpx_mock, monkeypatch, refuse)
+    scraper = BundesagenturScraper("any", proxies=[None, "http://a.example:3128"])
+
+    jobs = scraper.fetch()
+
+    assert sorted(job.ats_id for job in jobs) == ["1", "2", "3"]
+    assert sorted(refused) == [0, 1]
+    # Every route rests: the page waits before going out again.
+    assert sleeps and max(sleeps) <= 60
+
+
 @pytest.mark.parametrize("status", [403, 503])
 def test_without_proxies_a_failed_page_moves_to_a_retry_route_and_stays(
     httpx_mock, monkeypatch, status
@@ -1063,13 +1084,15 @@ async def test_failing_over_an_unset_route_reads_the_environment_and_a_blank_one
     monkeypatch.setenv("HTTPS_PROXY", "http://env.example:3128")
     url = httpx.URL(ba.API_URL)
     unset = BundesagenturScraper("any")
-    # A blank route is the same address as an unset one.
+    # A blank route stays beside an unset one: the environment may name a proxy.
     unset.retry_routes = ["", "http://b.example:3128"]
-    assert unset._routes() == [None, "http://b.example:3128"]
+    assert unset._routes() == [None, "", "http://b.example:3128"]
     proxied = BundesagenturScraper("any", proxy="http://a.example:3128")
     proxied.retry_routes = [""]
 
-    for scraper, index, reads_environment in ((unset, 0, True), (proxied, 1, False)):
+    for scraper, index, reads_environment in (
+        (unset, 0, True), (unset, 1, False), (proxied, 1, False),
+    ):
         async with scraper._client() as client:
             assert isinstance(client, ba._Failover)
             route = client._route_client(index)
@@ -1592,6 +1615,16 @@ def test_detail_refused_on_one_route_goes_to_the_next_at_once(httpx_mock, monkey
     assert scraper.get_description(_listed("1")) == "Text."
     assert routes == [0, 1]
     assert sleeps == []
+
+
+def test_a_detail_refused_on_every_route_waits_a_short_backoff(httpx_mock, monkeypatch) -> None:
+    sleeps = _recorded_sleeps(monkeypatch)
+    _serve_details(httpx_mock, refuse={0, 1})
+    scraper = BundesagenturScraper("any", proxies=[None, "http://a.example:3128"])
+
+    with pytest.raises(ScraperError, match="refused the detail"):
+        scraper.get_description(_listed("1"))
+    assert sleeps and max(sleeps) <= 60
 
 
 def test_without_proxies_a_refused_detail_fails_over_to_a_retry_route(

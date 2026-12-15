@@ -1994,3 +1994,10 @@ def test_posting_keeps_structured_offices_and_workplace_type() -> None:
     raw["standardizedLocations"] = ["Munich, Germany", "Berlin, Germany"]
     job = EightfoldScraper("example")._parse_job(raw)
     assert [p.label for p in job.locations] == ["Munich, Germany", "Berlin, Germany"]
+
+
+def test_a_direct_retry_route_stays_beside_an_unset_proxy() -> None:
+    from ats_scrapers.scrapers.eightfold import _Routes
+
+    assert _Routes(None, ["", "http://b.test:1"])._routes == [None, "", "http://b.test:1"]
+    assert _Routes("", ["", "http://b.test:1"])._routes == ["", "http://b.test:1"]

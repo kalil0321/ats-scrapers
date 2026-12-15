@@ -507,8 +507,11 @@ class WorkdayScraper(BaseScraper):
         ``retry_routes``. A transport carries every request alone."""
         if self.transport is not None:
             return [None]
-        own = self.proxy or ""
-        return [None, *(route for route in dict.fromkeys(self.retry_routes or ()) if route != own)]
+        # ``""`` stays beside a ``None`` proxy: the environment may name one.
+        return [
+            None,
+            *(route for route in dict.fromkeys(self.retry_routes or ()) if route != self.proxy),
+        ]
 
     def _listing_client(
         self, url: str, route: str | None = None

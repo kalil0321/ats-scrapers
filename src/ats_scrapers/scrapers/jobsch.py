@@ -702,6 +702,7 @@ class JobsChScraper(BaseScraper):
 
     def _retry_routes(self) -> list[str]:
         """``retry_routes`` other than this scraper's own ``proxy``."""
+        # A ``None`` route is the direct one here, as ``""`` is.
         own = self.proxy or ""
         return [route for route in dict.fromkeys(self.retry_routes or ()) if route != own]
 

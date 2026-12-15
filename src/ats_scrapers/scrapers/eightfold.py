@@ -968,7 +968,7 @@ class _Routes:
 
     def __init__(self, own: str | None, others: Sequence[str] | None, **options: Any) -> None:
         self._routes: list[str | None] = [
-            own, *(route for route in dict.fromkeys(others or ()) if route != (own or ""))
+            own, *(route for route in dict.fromkeys(others or ()) if route != own)
         ]
         self._options = options
         self._clients: dict[int, httpx.AsyncClient] = {}

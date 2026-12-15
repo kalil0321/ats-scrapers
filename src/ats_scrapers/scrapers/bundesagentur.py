@@ -642,7 +642,7 @@ class BundesagenturScraper(BaseScraper):
                     f"Bundesagentur refused the detail of {reference} "
                     f"{DETAIL_ATTEMPTS} times (last: {failure})"
                 )
-            if len(routes) > 1:
+            if len(routes) > 1 and _route_awake(self._resting_until):
                 # The route rests: the next attempt goes through another one at once.
                 continue
             delay = _retry_delay(attempts, retry_after)
@@ -661,7 +661,7 @@ class BundesagenturScraper(BaseScraper):
             return self.proxies
         own = self.proxies[0]
         others = dict.fromkeys(self.retry_routes or ())
-        routes = [own, *(route for route in others if route != (own or ""))]
+        routes = [own, *(route for route in others if route != own)]
         if len(self._resting_until) != len(routes):
             self._resting_until[:] = [0.0] * len(routes)
         return routes
@@ -1261,7 +1261,7 @@ class BundesagenturScraper(BaseScraper):
                     f"Bundesagentur returned {r.status_code} for {params} "
                     f"after {transient_attempts} attempts"
                 )
-            if len(self._routes()) > 1:
+            if len(self._routes()) > 1 and _route_awake(self._resting_until):
                 # The route rests: another one carries the request at once.
                 continue
             retry_after = r.headers.get("Retry-After") if r is not None else None

@@ -250,3 +250,12 @@ def test_a_transport_carries_every_request_alone() -> None:
     scraper.retry_routes = [B]
 
     assert scraper._listing_routes() == [None]
+
+
+def test_a_direct_retry_route_stays_beside_an_unset_proxy() -> None:
+    from ats_scrapers.scrapers.workday import WorkdayScraper
+
+    scraper = WorkdayScraper("acme|wd1|External")
+    scraper.retry_routes = ["", "http://b.test:1"]
+
+    assert scraper._listing_routes() == [None, "", "http://b.test:1"]
