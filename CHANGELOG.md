@@ -124,6 +124,14 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Changed
 
+- Dayforce: every board is read from its career site's search on
+  `jobs.dayforcehcm.com`, in each language the site offers, and no longer from
+  the job feed API on `www.dayforcehcm.com`, whose robots.txt disallows every
+  path. The site gives no job family, job function, education or employment
+  indicator: `department`, `team`, `job_category`, `education_requirements`,
+  `employment_type` and `commitment` stay empty, and `location` names the
+  city, state and country without the street. `company` falls back to the
+  name the site gives, and `apply_url` is the posting's apply page.
 - Published files: `is_stale` marks a job not on its board at its source's
   latest read (kept from an earlier read while the board failed), no longer
   a posting dated over a year before the snapshot. A job still listed is not
@@ -211,8 +219,6 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   lapsed is read from SAP's name for it (`*.jobs2web.com`), whose certificate
   is checked. A site that refuses plain httpx (403/406) is read through
   httpcloak.
-- Dayforce: a board whose services API answers only the employer's own
-  addresses is read from the search of its career site.
 - Eightfold: a board that refuses both job listings and has no careers page
   any more is reported as not found.
 - `Fetcher`: escalating to httpcloak leaves the `User-Agent` to httpcloak,

@@ -1,0 +1,336 @@
+{
+ "context": {
+  "isoCultureCodes": [
+   "en-US",
+   "fr-CA",
+   "en-IE"
+  ],
+  "candidateCorrespondenceClientName": "Greenfield Global Inc."
+ },
+ "search": {
+  "en-US": {
+   "jobPostings": [
+    {
+     "clientNamespace": "ggi",
+     "jobBoardId": 1,
+     "jobPostingId": 2695,
+     "jobReqId": 573,
+     "jobTitle": "VP, Supply and Trading and Renewable Energy",
+     "jobDescription": "Job Title: VP, Supply and Trading, Renewable Energy\nDivision: Renewable Energy\nLocation: Toronto (Mississauga office) or Montreal (Varennes office)\nReports To: ",
+     "hasVirtualLocation": false,
+     "postingStartTimestampUTC": "2026-11-20T05:00:00+00:00",
+     "postingExpiryTimestampUTC": null,
+     "isEvergreen": false,
+     "reapplyPeriodDays": null,
+     "postingLocations": [
+      {
+       "formattedAddress": "Varennes, 3300 Marie-Victorin Blvd, Varennes, Quebec, Canada",
+       "locationId": 1040,
+       "locationType": 1,
+       "isoCountryCode": "CA",
+       "stateCode": "QC",
+       "cityName": "Varennes",
+       "coordinates": "lat:45.7082928;lng:-73.42439379999999"
+      },
+      {
+       "formattedAddress": "Mississauga, ON, Canada",
+       "locationId": 11,
+       "locationType": 2,
+       "isoCountryCode": "CA",
+       "stateCode": "ON",
+       "cityName": "Mississauga",
+       "coordinates": "lat:43.5852774;lng:-79.6449916"
+      }
+     ],
+     "postingAppliedStatus": {
+      "jobPostingId": 2695,
+      "hasApplied": false,
+      "canApplyAgain": true
+     },
+     "searchScore": 0
+    },
+    {
+     "clientNamespace": "ggi",
+     "jobBoardId": 1,
+     "jobPostingId": 2675,
+     "jobReqId": 572,
+     "jobTitle": "Director, Channel and Developing Markets",
+     "jobDescription": "\nJob Title: Channel &amp; Developing Markets Sales DirectorLocation: Remote within Canada or the United StatesVacancy status: This posting represents an active ",
+     "hasVirtualLocation": true,
+     "postingStartTimestampUTC": "2026-11-17T05:00:00+00:00",
+     "postingExpiryTimestampUTC": null,
+     "isEvergreen": false,
+     "reapplyPeriodDays": null,
+     "postingLocations": [
+      {
+       "formattedAddress": "Canada",
+       "locationId": 21,
+       "locationType": 2,
+       "isoCountryCode": "CA",
+       "stateCode": null,
+       "cityName": null,
+       "coordinates": "lat:56.130366;lng:-106.346771"
+      },
+      {
+       "formattedAddress": "United States",
+       "locationId": 15,
+       "locationType": 2,
+       "isoCountryCode": "US",
+       "stateCode": null,
+       "cityName": null,
+       "coordinates": "lat:38.7945952;lng:-106.5348379"
+      }
+     ],
+     "postingAppliedStatus": {
+      "jobPostingId": 2675,
+      "hasApplied": false,
+      "canApplyAgain": true
+     },
+     "searchScore": 0
+    },
+    {
+     "clientNamespace": "ggi",
+     "jobBoardId": 1,
+     "jobPostingId": 2632,
+     "jobReqId": 555,
+     "jobTitle": "Benefits and Retirement Manager",
+     "jobDescription": "Job Title:&nbsp;Benefits and Retirement Manager\nDepartment:&nbsp;Total Rewards&nbsp;\nReporting to:&nbsp;VP, Total Rewards\nLocation:&nbsp;Connecticut or Kentucky",
+     "hasVirtualLocation": false,
+     "postingStartTimestampUTC": "2026-10-09T04:00:00+00:00",
+     "postingExpiryTimestampUTC": null,
+     "isEvergreen": false,
+     "reapplyPeriodDays": null,
+     "postingLocations": [
+      {
+       "formattedAddress": "Connecticut, 58 Vale Road, Brookfield, Connecticut, United States of America",
+       "locationId": 1067,
+       "locationType": 1,
+       "isoCountryCode": "US",
+       "stateCode": "CT",
+       "cityName": "Brookfield",
+       "coordinates": "lat:41.4341373;lng:-73.4005674"
+      },
+      {
+       "formattedAddress": "Kentucky, 1101 Isaac Shelby Drive, Shelbyville, Kentucky, United States of America",
+       "locationId": 1068,
+       "locationType": 1,
+       "isoCountryCode": "US",
+       "stateCode": "KY",
+       "cityName": "Shelbyville",
+       "coordinates": "lat:38.20429439999999;lng:-85.27357259999999"
+      }
+     ],
+     "postingAppliedStatus": {
+      "jobPostingId": 2632,
+      "hasApplied": false,
+      "canApplyAgain": true
+     },
+     "searchScore": 0
+    }
+   ],
+   "maxCount": 3,
+   "offset": 0,
+   "count": 3
+  },
+  "fr-CA": {
+   "jobPostings": [
+    {
+     "clientNamespace": "ggi",
+     "jobBoardId": 1,
+     "jobPostingId": 2695,
+     "jobReqId": 573,
+     "jobTitle": "Vice-président(e) – Stratégie commerciale",
+     "jobDescription": "Titre du poste : Vice-pr&eacute;sident(e) &ndash; Strat&eacute;gie commerciale\nDivision : &Eacute;nergie renouvelable \nLieu : Toronto (bureau de Mississauga) ou",
+     "hasVirtualLocation": false,
+     "postingStartTimestampUTC": "2026-11-20T05:00:00+00:00",
+     "postingExpiryTimestampUTC": null,
+     "isEvergreen": false,
+     "reapplyPeriodDays": null,
+     "postingLocations": [
+      {
+       "formattedAddress": "Varennes, 3300 Marie-Victorin Blvd, Varennes, Québec, Canada",
+       "locationId": 1040,
+       "locationType": 1,
+       "isoCountryCode": "CA",
+       "stateCode": "QC",
+       "cityName": "Varennes",
+       "coordinates": "lat:45.7082928;lng:-73.42439379999999"
+      },
+      {
+       "formattedAddress": "Mississauga, ON, Canada",
+       "locationId": 11,
+       "locationType": 2,
+       "isoCountryCode": "CA",
+       "stateCode": "ON",
+       "cityName": "Mississauga",
+       "coordinates": "lat:43.5852774;lng:-79.6449916"
+      }
+     ],
+     "postingAppliedStatus": {
+      "jobPostingId": 2695,
+      "hasApplied": false,
+      "canApplyAgain": true
+     },
+     "searchScore": 0
+    },
+    {
+     "clientNamespace": "ggi",
+     "jobBoardId": 1,
+     "jobPostingId": 2067,
+     "jobReqId": 451,
+     "jobTitle": "Technicien de procédés",
+     "jobDescription": "Greenfield est &agrave; la recherche d&rsquo;un Technicien de proc&eacute;d&eacute;s pour se joindre &agrave; son &eacute;quipe en pleine croissance. \n&nbsp;\nL&",
+     "hasVirtualLocation": false,
+     "postingStartTimestampUTC": "2025-10-20T04:00:00+00:00",
+     "postingExpiryTimestampUTC": null,
+     "isEvergreen": false,
+     "reapplyPeriodDays": null,
+     "postingLocations": [
+      {
+       "formattedAddress": "Varennes, 3300 Marie-Victorin Blvd, Varennes, Québec, Canada",
+       "locationId": 1040,
+       "locationType": 1,
+       "isoCountryCode": "CA",
+       "stateCode": "QC",
+       "cityName": "Varennes",
+       "coordinates": "lat:45.7082928;lng:-73.42439379999999"
+      }
+     ],
+     "postingAppliedStatus": {
+      "jobPostingId": 2067,
+      "hasApplied": false,
+      "canApplyAgain": true
+     },
+     "searchScore": 0
+    }
+   ],
+   "maxCount": 2,
+   "offset": 0,
+   "count": 2
+  },
+  "en-IE": {
+   "jobPostings": [
+    {
+     "clientNamespace": "ggi",
+     "jobBoardId": 1,
+     "jobPostingId": 2695,
+     "jobReqId": 573,
+     "jobTitle": "VP, Supply and Trading and Renewable Energy",
+     "jobDescription": "Job Title: VP, Supply and Trading, Renewable Energy\nDivision: Renewable Energy\nLocation: Toronto (Mississauga office) or Montreal (Varennes office)\nReports To: ",
+     "hasVirtualLocation": false,
+     "postingStartTimestampUTC": "2026-11-20T05:00:00+00:00",
+     "postingExpiryTimestampUTC": null,
+     "isEvergreen": false,
+     "reapplyPeriodDays": null,
+     "postingLocations": [
+      {
+       "formattedAddress": "Varennes, 3300 Marie-Victorin Blvd, Varennes, Quebec, Canada",
+       "locationId": 1040,
+       "locationType": 1,
+       "isoCountryCode": "CA",
+       "stateCode": "QC",
+       "cityName": "Varennes",
+       "coordinates": "lat:45.7082928;lng:-73.42439379999999"
+      },
+      {
+       "formattedAddress": "Mississauga, ON, Canada",
+       "locationId": 11,
+       "locationType": 2,
+       "isoCountryCode": "CA",
+       "stateCode": "ON",
+       "cityName": "Mississauga",
+       "coordinates": "lat:43.5852774;lng:-79.6449916"
+      }
+     ],
+     "postingAppliedStatus": {
+      "jobPostingId": 2695,
+      "hasApplied": false,
+      "canApplyAgain": true
+     },
+     "searchScore": 0
+    },
+    {
+     "clientNamespace": "ggi",
+     "jobBoardId": 1,
+     "jobPostingId": 2675,
+     "jobReqId": 572,
+     "jobTitle": "Director, Channel and Developing Markets",
+     "jobDescription": "\nJob Title: Channel &amp; Developing Markets Sales DirectorLocation: Remote within Canada or the United StatesVacancy status: This posting represents an active ",
+     "hasVirtualLocation": true,
+     "postingStartTimestampUTC": "2026-11-17T05:00:00+00:00",
+     "postingExpiryTimestampUTC": null,
+     "isEvergreen": false,
+     "reapplyPeriodDays": null,
+     "postingLocations": [
+      {
+       "formattedAddress": "Canada",
+       "locationId": 21,
+       "locationType": 2,
+       "isoCountryCode": "CA",
+       "stateCode": null,
+       "cityName": null,
+       "coordinates": "lat:56.130366;lng:-106.346771"
+      },
+      {
+       "formattedAddress": "United States",
+       "locationId": 15,
+       "locationType": 2,
+       "isoCountryCode": "US",
+       "stateCode": null,
+       "cityName": null,
+       "coordinates": "lat:38.7945952;lng:-106.5348379"
+      }
+     ],
+     "postingAppliedStatus": {
+      "jobPostingId": 2675,
+      "hasApplied": false,
+      "canApplyAgain": true
+     },
+     "searchScore": 0
+    },
+    {
+     "clientNamespace": "ggi",
+     "jobBoardId": 1,
+     "jobPostingId": 2632,
+     "jobReqId": 555,
+     "jobTitle": "Benefits and Retirement Manager",
+     "jobDescription": "Job Title:&nbsp;Benefits and Retirement Manager\nDepartment:&nbsp;Total Rewards&nbsp;\nReporting to:&nbsp;VP, Total Rewards\nLocation:&nbsp;Connecticut or Kentucky",
+     "hasVirtualLocation": false,
+     "postingStartTimestampUTC": "2026-10-09T04:00:00+00:00",
+     "postingExpiryTimestampUTC": null,
+     "isEvergreen": false,
+     "reapplyPeriodDays": null,
+     "postingLocations": [
+      {
+       "formattedAddress": "Connecticut, 58 Vale Road, Brookfield, Connecticut, United States of America",
+       "locationId": 1067,
+       "locationType": 1,
+       "isoCountryCode": "US",
+       "stateCode": "CT",
+       "cityName": "Brookfield",
+       "coordinates": "lat:41.4341373;lng:-73.4005674"
+      },
+      {
+       "formattedAddress": "Kentucky, 1101 Isaac Shelby Drive, Shelbyville, Kentucky, United States of America",
+       "locationId": 1068,
+       "locationType": 1,
+       "isoCountryCode": "US",
+       "stateCode": "KY",
+       "cityName": "Shelbyville",
+       "coordinates": "lat:38.20429439999999;lng:-85.27357259999999"
+      }
+     ],
+     "postingAppliedStatus": {
+      "jobPostingId": 2632,
+      "hasApplied": false,
+      "canApplyAgain": true
+     },
+     "searchScore": 0
+    }
+   ],
+   "maxCount": 3,
+   "offset": 0,
+   "count": 3
+  }
+ }
+}
