@@ -4,6 +4,10 @@ Gupy is a large Brazilian ATS. Public tenant boards live at
 ``https://{slug}.gupy.io`` and embed their complete active-job list in the
 Next.js ``__NEXT_DATA__`` payload. Job detail pages carry descriptions and
 publication timestamps.
+
+A job's own page stays up once it leaves the board, with its status: a
+``published`` job whose applications have ended (``registerEndDate`` before
+today) is off the board, as are ``closed``, ``canceled`` and ``frozen`` ones.
 """
 
 from __future__ import annotations
@@ -12,11 +16,19 @@ import asyncio
 import html as html_mod
 import json
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, ClassVar
 
-from ats_scrapers.exceptions import ScraperError
+import httpx
+
+from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._details import (
+    detail_request,
+    response_error,
+    transport_error,
+    with_known,
+)
 from ats_scrapers.scrapers._engagement import engagement_from_label
 from ats_scrapers.scrapers._job_places import workplace_type as workplace_mode
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -35,6 +47,11 @@ _NEXT_DATA_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _TAG_RE = re.compile(r"<[^>]+>")
+_JOB_PATH_RE = re.compile(r"/jobs/(\d+)")
+# Statuses of a job page that say candidates can no longer apply.
+_CLOSED_STATUSES = frozenset({"closed", "canceled", "frozen"})
+# The dates of a job page are Brasília days, an offset kept since 2019.
+_SITE_TIME = timezone(timedelta(hours=-3))
 
 _EMPLOYMENT_TYPE_MAP = {
     "vacancy_type_effective": "FULL_TIME",
@@ -95,12 +112,72 @@ class GupyScraper(BaseScraper):
     def get_description(self, job: Job) -> str | None:
         if job.description:
             return job.description
+        try:
+            _, detail = self._detail_page(job)
+        except (DetailFetchError, PostingClosedError):
+            return None
+        return _compose_description(detail)
 
-        async def run() -> str | None:
-            async with self.make_fetcher() as fetch:
-                return await self._fetch_description(fetch, str(job.url))
+    def get_details(self, job: Job) -> Job:
+        """Read the job's own page once and return a copy of ``job`` with its
+        title, place, attendance, employment type, publication time and
+        description. Never mutates ``job`` and never retries.
 
-        return self._run_sync(run())
+        Raises :class:`PostingClosedError` when the page says candidates can
+        no longer apply (see the module docstring), and
+        :class:`DetailFetchError` when it is not the posting: an id Gupy
+        does not know redirects to its sign-in page, a tenant that does not
+        list the job answers 404.
+        """
+        url, detail = self._detail_page(job)
+        status = detail.get("status")
+        if status in _CLOSED_STATUSES:
+            raise PostingClosedError(f"Gupy job {url} is {status}")
+        if status != "published":
+            raise DetailFetchError(
+                f"Gupy detail returned a job with status {status!r} for {url}",
+                status_code=200, url=url, body=json.dumps(detail)[:2048],
+                error_code=status if isinstance(status, str) else None,
+            )
+        ended = _day(detail.get("registerEndDate"))
+        if ended is not None and ended < datetime.now(_SITE_TIME).date():
+            raise PostingClosedError(f"Gupy job {url}: applications ended on {ended}")
+        try:
+            read = self._parse_job(_listing_item(detail, str(job.url)), _extract_tenant_name(detail) or job.company)
+        except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
+            raise DetailFetchError(
+                f"Gupy detail returned a malformed job for {url}: {exc}",
+                status_code=200, url=url, body=json.dumps(detail)[:2048],
+            ) from exc
+        if read is None:
+            raise DetailFetchError(
+                f"Gupy detail returned a job without a title for {url}",
+                status_code=200, url=url, body=json.dumps(detail)[:2048],
+            )
+        read.description = _compose_description(detail)
+        return with_known(read, job)
+
+    def _detail_page(self, job: Job) -> tuple[str, dict[str, Any]]:
+        """The url of ``job``'s own page and the job it describes. One GET,
+        redirects not followed."""
+        found = _JOB_PATH_RE.search(str(job.url))
+        job_id = job.ats_id or (found.group(1) if found else None)
+        if not job_id or not job_id.isdigit():
+            raise DetailFetchError(f"Gupy job has no job id: {job.url}", status_code=None, url=str(job.url))
+        url = DETAIL_TEMPLATE.format(slug=self.company_slug, job_id=job_id)
+        try:
+            response = detail_request(self, url, follow_redirects=False)
+        except httpx.HTTPError as exc:
+            raise transport_error("Gupy", url, exc) from exc
+        if response.status_code != 200:
+            moved = response.headers.get("location")
+            reason = f"{response.status_code} to {moved}" if moved else None
+            raise response_error("Gupy", url, response, reason=reason)
+        page_props = _safe_extract_page_props(response.text)
+        detail = page_props.get("job") if page_props else None
+        if not isinstance(detail, dict) or str(detail.get("id")) != job_id:
+            raise response_error("Gupy", url, response, reason="a page without the job")
+        return url, detail
 
     async def _enrich_description(
         self,
@@ -277,6 +354,35 @@ def _strip_html(value: str) -> str:
     text = html_mod.unescape(value)
     text = _TAG_RE.sub(" ", text)
     return re.sub(r"\s+", " ", text).strip()
+
+
+def _listing_item(detail: dict[str, Any], url: str) -> dict[str, Any]:
+    """A job page's job in the shape of a board listing entry."""
+    address = {
+        key: detail.get(field)
+        for key, field in (
+            ("city", "addressCity"), ("state", "addressState"),
+            ("stateShortName", "addressStateShortName"), ("country", "addressCountry"),
+        )
+    }
+    return {
+        "id": detail.get("id"),
+        "title": detail.get("name"),
+        "type": detail.get("jobType"),
+        "workplace": {"address": address, "workplaceType": detail.get("workplaceType")},
+        "quickApply": detail.get("quickApply"),
+        "publishedAt": detail.get("publishedAt"),
+        "jobUrl": url,
+    }
+
+
+def _day(value: object) -> date | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return date.fromisoformat(value.strip()[:10])
+    except ValueError:
+        return None
 
 
 def _parse_iso(value: object) -> datetime | None:

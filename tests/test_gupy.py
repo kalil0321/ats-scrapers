@@ -113,7 +113,7 @@ def test_get_description_fetches_one_detail(httpx_mock) -> None:
     job = GupyScraper("petz", include_descriptions=False).fetch()[0]
     httpx_mock.add_response(
         url="https://petz.gupy.io/jobs/1",
-        text=wrap({"job": {"description": "<p>Full body</p>"}}),
+        text=wrap({"job": {"id": 1, "description": "<p>Full body</p>"}}),
     )
 
     assert GupyScraper("petz").get_description(job) == "Full body"
