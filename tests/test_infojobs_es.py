@@ -1379,3 +1379,138 @@ def test_a_direct_retry_route_stays_beside_an_unset_proxy() -> None:
     scraper.retry_routes = ["", "http://b.test:1"]
 
     assert scraper._failover_routes() == [None, "", "http://b.test:1"]
+
+
+# --- provinces read in lanes ------------------------------------------------
+
+
+class _ProvincePage(_FakePage):
+    """A browser page answering ``(province, page)`` reads from ``pages``;
+    a read of a missing one gets a captcha."""
+
+    def __init__(self, pages: dict[tuple[str, int], str]) -> None:
+        super().__init__({})
+        self.pages = pages
+        self.read: list[tuple[str, int]] = []
+
+    async def evaluate(self, script: str, arg: list[object]) -> dict[str, object]:
+        from urllib.parse import parse_qs, urlsplit
+
+        query = parse_qs(urlsplit(str(arg[0])).query)
+        key = (query["provinceIds"][0], int(query["page"][0]))
+        self.read.append(key)
+        if key not in self.pages:
+            return {"status": _CAPTCHA[0], "body": _CAPTCHA[1]}
+        return {"status": 200, "body": self.pages[key]}
+
+
+_THREE_PROVINCES = [("33", "Madrid", 3), ("9", "Barcelona", 2), ("44", "Soria", 1)]
+_PROVINCE_PAGES = {
+    ("33", 1): _listing_html([_offer(code="m1"), _offer(code="m2")], page=1, pages=2, province="33"),
+    ("33", 2): _listing_html([_offer(code="m3")], page=2, pages=2, province="33"),
+    ("9", 1): _listing_html([_offer(code="b1"), _offer(code="b2")], page=1, pages=1, province="9"),
+    ("44", 1): _listing_html([_offer(code="s1")], page=1, pages=1, province="44"),
+}
+
+
+def _planned_then_refused(fake_httpcloak) -> None:
+    """Page 1 read with its provinces, then every plain request refused."""
+    fake_httpcloak.queue(html=_listing_html(
+        [_offer(code="n1")], total=7, provinces=_THREE_PROVINCES, pages=1))
+    for _ in range(3):
+        fake_httpcloak.queue_status(403)
+
+
+def _lane_browsers(monkeypatch: pytest.MonkeyPatch, page_for) -> dict[str, int]:
+    """Like ``_recording_launch``, counting the browsers open at once."""
+    import sys
+    from types import SimpleNamespace
+
+    from ats_scrapers.scrapers import _cloakbrowser
+
+    count = {"open": 0, "most": 0}
+
+    class Browser:
+        def __init__(self, proxy: str | None) -> None:
+            self.proxy = proxy
+
+        async def new_page(self) -> _FakePage:
+            return page_for(self.proxy)
+
+        async def close(self) -> None:
+            count["open"] -= 1
+
+    async def launch_async(**kwargs: object) -> Browser:
+        count["open"] += 1
+        count["most"] = max(count["most"], count["open"])
+        proxy = kwargs.get("proxy")
+        return Browser(proxy if isinstance(proxy, str) else None)
+
+    monkeypatch.setattr(_cloakbrowser, "is_enabled", lambda: True)
+    monkeypatch.setitem(sys.modules, "cloakbrowser", SimpleNamespace(launch_async=launch_async))
+    return count
+
+
+def test_provinces_are_read_in_browsers_at_once_each_on_its_own_route(
+    fake_httpcloak, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _planned_then_refused(fake_httpcloak)
+    pages = {"http://a:1": _ProvincePage(_PROVINCE_PAGES), "http://b:2": _ProvincePage(_PROVINCE_PAGES)}
+    browsers = _lane_browsers(monkeypatch, lambda proxy: pages[proxy])
+
+    jobs = InfoJobsSpainScraper("any", proxies=["http://a:1", "http://b:2"]).fetch()
+
+    assert sorted(j.ats_id for j in jobs) == ["b1", "b2", "m1", "m2", "m3", "n1", "s1"]
+    assert browsers["most"] == 2
+    # Madrid, the largest, on one route; the two others on the second.
+    assert pages["http://a:1"].read == [("33", 1), ("33", 2)]
+    assert pages["http://b:2"].read == [("9", 1), ("44", 1)]
+
+
+def test_a_refused_lane_leaves_its_provinces_to_the_cloud_browser(
+    fake_httpcloak, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _planned_then_refused(fake_httpcloak)
+    refused = _ProvincePage({})
+    _lane_browsers(
+        monkeypatch,
+        lambda proxy: _ProvincePage(_PROVINCE_PAGES) if proxy == "http://a:1" else refused,
+    )
+    cloud = _FakeCloudBrowser(_ProvincePage(_PROVINCE_PAGES))
+
+    jobs = InfoJobsSpainScraper(
+        "any", proxies=["http://a:1", "http://b:2"], cloud_browser=cloud,
+    ).fetch()
+
+    assert sorted(j.ats_id for j in jobs) == ["b1", "b2", "m1", "m2", "m3", "n1", "s1"]
+    assert cloud.page.read == [("9", 1), ("44", 1)]
+
+
+def test_the_pages_of_every_lane_count_against_max_pages(
+    fake_httpcloak, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _planned_then_refused(fake_httpcloak)
+    pages = {"http://a:1": _ProvincePage(_PROVINCE_PAGES), "http://b:2": _ProvincePage(_PROVINCE_PAGES)}
+    _lane_browsers(monkeypatch, lambda proxy: pages[proxy])
+
+    with pytest.raises(ScraperError, match=r"max_pages \(3\)"):
+        InfoJobsSpainScraper("any", proxies=["http://a:1", "http://b:2"], max_pages=3).fetch()
+
+    # Page 1 and two lane pages reach the cap; a page in flight then may land.
+    assert len(pages["http://a:1"].read) + len(pages["http://b:2"].read) <= 3
+
+
+def test_provinces_are_shared_out_by_their_counts() -> None:
+    from ats_scrapers.scrapers.infojobs_es import _Catalogue, _lanes, _Slice
+
+    counts = {"A": 10, "B": 6, "C": 5, "D": 3, "E": 1}
+    state = _Catalogue(
+        max_pages=100, planned=True, page=4,
+        slices=[_Slice(label, label, count) for label, count in counts.items()],
+    )
+
+    lanes = _lanes(state, 2)
+
+    # The province under way stays in the first lane, on its page.
+    assert [[piece.label for piece in lane.slices] for lane in lanes] == [["A", "D"], ["B", "C", "E"]]
+    assert [lane.page for lane in lanes] == [4, 1]

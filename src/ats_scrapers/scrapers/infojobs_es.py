@@ -122,8 +122,13 @@ BROWSER_BLOCK_WAITS = (30.0, 60.0)
 # (cloakbrowser and the cloud browser alike, 25 Nov 2026): a session hands
 # over to a new one before that.
 BROWSER_SESSION_PAGES = 800
-# Local browser sessions one read may open.
+# Local browser sessions one read may open, in each lane.
 MAX_BROWSER_SESSIONS = 12
+# The provinces are shared out over this many local browsers at once, each
+# on its own routes. Imperva also paces the read as a whole (15 Dec 2026, one
+# address each): two browsers read about a page a second with no refusal
+# after their first session; four were refused about every 30 pages.
+BROWSER_LANES = 2
 # Percent of the catalogue a read may miss and still return what it read
 # (with a warning): one small province refused should not drop 59k jobs,
 # and postings that expire during a read leave a small gap.
@@ -337,12 +342,17 @@ class InfoJobsSpainScraper(BaseScraper):
         state: _Catalogue,
         read: Callable[[str], Awaitable[dict[str, Any]]],
         budget: int | None = None,
+        stop: Callable[[], bool] | None = None,
     ) -> None:
         """Read pages from where ``state`` stands, ``budget`` of them at
-        most. A failed read raises and leaves ``state`` on the page to
-        read next."""
+        most, until ``stop`` says so. A failed read raises and leaves
+        ``state`` on the page to read next."""
         done = 0
-        while not state.finished and (budget is None or done < budget):
+        while (
+            not state.finished
+            and (budget is None or done < budget)
+            and (stop is None or not stop())
+        ):
             payload = await read(state.url(self.listing_url))
             state.add_page(payload, self._parse_offer)
             done += 1
@@ -382,14 +392,49 @@ class InfoJobsSpainScraper(BaseScraper):
                 )
 
     async def _read_in_cloakbrowser(self, state: _Catalogue) -> None:
+        """Read in local browsers: with provinces left to read and several
+        routes, in ``BROWSER_LANES`` lanes at once."""
+        routes = self._failover_routes()
+        width = min(BROWSER_LANES, len(routes))
+        # One browser reads until page 1 gives the provinces to share out.
+        await self._read_in_sessions(state, routes, stop=lambda: _can_share(state, width))
+        if state.finished:
+            return
+        lanes = _lanes(state, width)
+        log.info(
+            "InfoJobs Spain: reading %d provinces in %d browsers at once.",
+            len(state.slices) - state.slice, len(lanes),
+        )
+        results = await asyncio.gather(
+            *(
+                self._read_in_sessions(lane, routes[i::len(lanes)])
+                for i, lane in enumerate(lanes)
+            ),
+            return_exceptions=True,
+        )
+        _gather_lanes(state, lanes)
+        for result in results:
+            if isinstance(result, BaseException) and not isinstance(result, Exception):
+                raise result
+        failed = [result for result in results if isinstance(result, Exception)]
+        if failed and not state.finished:
+            # The browser read on after this, the cloud one, takes the rest.
+            raise failed[0]
+
+    async def _read_in_sessions(
+        self, state: _Catalogue, routes: list[str | None],
+        stop: Callable[[], bool] | None = None,
+    ) -> None:
         """Read in local browser sessions, each on the next route: a new
-        one every ``BROWSER_SESSION_PAGES`` pages, or when one is refused.
-        Raises once every route opened a session that read nothing."""
+        one every ``BROWSER_SESSION_PAGES`` pages, or when one is refused;
+        until ``stop`` says so. Raises once every route opened a session
+        that read nothing."""
         from cloakbrowser import launch_async
 
-        routes = self._failover_routes()
         idle = 0
         for session in range(MAX_BROWSER_SESSIONS):
+            if stop is not None and stop():
+                return
             proxy = self._route_proxy(routes[session % len(routes)])
             browser = await launch_async(
                 headless=True, humanize=True, **({"proxy": proxy} if proxy else {}),
@@ -398,7 +443,7 @@ class InfoJobsSpainScraper(BaseScraper):
             try:
                 await self._paginate_in_page(
                     await browser.new_page(), state, BROWSER_SESSION_PAGES,
-                    hand_over=len(routes) > 1,
+                    hand_over=len(routes) > 1, stop=stop,
                 )
             except Exception as exc:
                 idle = 0 if state.reads > start else idle + 1
@@ -413,7 +458,7 @@ class InfoJobsSpainScraper(BaseScraper):
                 await browser.close()
             if state.reads > start:
                 idle = 0
-            if state.finished:
+            if state.finished or (stop is not None and stop()):
                 return
         raise ScraperError(
             f"InfoJobs Spain: {MAX_BROWSER_SESSIONS} browser sessions did not finish the listing"
@@ -421,7 +466,7 @@ class InfoJobsSpainScraper(BaseScraper):
 
     async def _paginate_in_page(
         self, page: Any, state: _Catalogue, budget: int | None = None,
-        *, hand_over: bool = False,
+        *, hand_over: bool = False, stop: Callable[[], bool] | None = None,
     ) -> None:
         """Open the listing in ``page`` so Imperva hands it a cookie, then
         fetch the remaining pages from inside it, ``budget`` at most. With
@@ -456,7 +501,7 @@ class InfoJobsSpainScraper(BaseScraper):
                 log.info("%s; reading it again in %.0f s.", cause, wait)
                 await asyncio.sleep(wait)
 
-        await self._paginate(state, read, budget)
+        await self._paginate(state, read, budget, stop)
 
     async def _fetch_in_page(self, page: Any, url: str) -> dict[str, Any]:
         """``{status, body}`` of ``url`` fetched from inside ``page``; status
@@ -727,6 +772,68 @@ class _Catalogue:
         if self.total is None or (missing := self.missing) is None:
             return True
         return missing * 100 > self.total * MAX_MISSING_PERCENT
+
+
+@dataclass
+class _Lane(_Catalogue):
+    """Some of the provinces of ``parent``, read beside its other lanes.
+    Their pages count against the parent's ``max_pages``, which pages in
+    flight in the other lanes may pass by one each."""
+
+    parent: _Catalogue = field(kw_only=True)
+
+    @property
+    def finished(self) -> bool:
+        return self.done or self.parent.reads >= self.parent.max_pages
+
+    @property
+    def done(self) -> bool:
+        return self.slice >= len(self.slices)
+
+    def add_page(
+        self,
+        payload: dict[str, Any],
+        parse: Callable[[dict[str, Any]], Job | None],
+    ) -> None:
+        super().add_page(payload, parse)
+        self.parent.reads += 1
+
+
+def _can_share(state: _Catalogue, count: int) -> bool:
+    """Whether ``count`` lanes would each get provinces of ``state``."""
+    return count > 1 and state.by_province and len(state.slices) - state.slice > 1
+
+
+def _lanes(state: _Catalogue, count: int) -> list[_Lane]:
+    """The provinces ``state`` has left, shared out over ``count`` lanes by
+    their counts, largest first. The province under way stays first, on
+    its page, in the first lane."""
+    left = state.slices[state.slice:]
+    count = min(count, len(left))
+    lanes = [
+        _Lane(
+            max_pages=state.max_pages, slices=[], planned=True, total=state.total,
+            jobs=state.jobs, seen=state.seen, parent=state,
+        )
+        for _ in range(count)
+    ]
+    lanes[0].page = state.page
+    loads = [0] * count
+    for index, piece in enumerate(left):
+        lane = 0 if index == 0 else loads.index(min(loads))
+        lanes[lane].slices.append(piece)
+        loads[lane] += piece.count or 0
+    return lanes
+
+
+def _gather_lanes(state: _Catalogue, lanes: list[_Lane]) -> None:
+    """Bring ``state`` to where its lanes stopped: the provinces they read,
+    then those left, from the page the first unfinished lane stands on."""
+    read = [piece for lane in lanes for piece in lane.slices[:lane.slice]]
+    stopped = [lane for lane in lanes if not lane.done]
+    state.slices = read + [piece for lane in stopped for piece in lane.slices[lane.slice:]]
+    state.slice = len(read)
+    state.page = stopped[0].page if stopped else 1
 
 
 def _published_before(offers: list[Any], since: datetime) -> bool:
