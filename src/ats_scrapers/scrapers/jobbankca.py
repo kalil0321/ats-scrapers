@@ -56,6 +56,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from ats_scrapers.exceptions import ScraperError
+from ats_scrapers.fetch import MAX_RETRY_AFTER, retry_after_seconds
 from ats_scrapers.models import ATSType, EducationRequirement, Job, RequirementLevel, SalaryPeriod
 from ats_scrapers.scrapers._htmltree import parse_html
 from ats_scrapers.scrapers._job_classification import classification_label
@@ -84,6 +85,11 @@ MAX_PASSES = 4
 # Postings open and close while the pages are read, so a complete scrape can
 # end slightly short of the count the site announces.
 MIN_COVERAGE = 0.995
+# Some hours many connections to Job Bank time out. In a full scrape, a result
+# page still failing after its retries is read again at the end of the pass,
+# while such pages stay under this share of the pass. A page no pass read
+# fails the scrape: its postings would otherwise read as closed.
+MAX_MISSED_PAGE_SHARE = 0.02
 MAX_RETRIES = 4
 RETRY_BASE_DELAY = 1.5
 DEFAULT_USER_AGENT = "Mozilla/5.0"
@@ -325,35 +331,65 @@ class JobBankCAScraper(BaseScraper):
             for job in first_jobs:
                 jobs.setdefault(job.ats_id, job)
 
-            pages = range(2, min(_page_count(announced), self.max_pages) + 1)
+            first_page = 2
             # Pages can announce different counts. The highest one seen in a
             # pass sets the pages it reads and the coverage it must reach.
             counts = [announced]
+            # A page read in any pass holds its postings in ``jobs``.
+            read_once: set[int] = {1}
+            failed: set[int] = set()
+
+            async def read(batch: Sequence[int], missed: list[int], limit: int) -> None:
+                before = len(missed)
+                collect(await self._read_pages(client, batch, missed, limit))
+                failed.update(missed[before:])
+                read_once.update(set(batch) - set(missed[before:]))
+
+            def collect(results: list[tuple[int | None, list[Job]]]) -> None:
+                for page_announced, page_jobs in results:
+                    if page_announced is not None:
+                        counts.append(page_announced)
+                    for job in page_jobs:
+                        jobs.setdefault(job.ats_id, job)
+
             for pass_number in range(1, MAX_PASSES + 1):
                 self._check_page_limit(announced)
-                # The count can grow while a pass runs; the pages it adds
-                # belong to the same pass.
-                while pages:
-                    for page_announced, page_jobs in await self._read_pages(
-                        client, pages
-                    ):
-                        if page_announced is not None:
-                            counts.append(page_announced)
-                        for job in page_jobs:
-                            jobs.setdefault(job.ats_id, job)
+                limit = (
+                    int(_page_count(announced) * MAX_MISSED_PAGE_SHARE)
+                    if self._full_catalogue else 0
+                )
+                missed: list[int] = []
+                next_page, retried = first_page, False
+                while True:
+                    # The count can grow while a pass runs, a page read again
+                    # included; the pages it adds belong to the same pass.
+                    while next_page <= (last_page := min(_page_count(announced), self.max_pages)):
+                        batch, next_page = range(next_page, last_page + 1), last_page + 1
+                        await read(batch, missed, limit)
+                        announced = max(counts, default=announced)
+                        self._check_page_limit(announced)
+                    if retried or not missed:
+                        break
+                    retried = True
+                    again, missed = sorted(missed), []
+                    await read(again, missed, limit)
                     announced = max(counts, default=announced)
                     self._check_page_limit(announced)
-                    last_page = min(_page_count(announced), self.max_pages)
-                    pages = range(pages.stop, last_page + 1)
                 logger.info(
-                    "Job Bank pass %d: %d of %d announced results collected",
-                    pass_number, len(jobs), announced,
+                    "Job Bank pass %d: %d of %d announced results collected, "
+                    "%d pages unread",
+                    pass_number, len(jobs), announced, len(missed),
                 )
                 if not self._full_catalogue or (
                     len(jobs) >= math.ceil(announced * MIN_COVERAGE)
                 ):
+                    if unread := sorted(failed - read_once):
+                        raise ScraperError(
+                            f"Job Bank result pages never read: {unread[:10]}"
+                            f" ({len(unread)} in all)"
+                        )
                     return list(jobs.values())
-                pages = range(1, _page_count(announced) + 1)
+                first_page = 1
                 counts = []
         raise ScraperError(
             f"Job Bank collected {len(jobs)} of the {announced} announced "
@@ -370,12 +406,25 @@ class JobBankCAScraper(BaseScraper):
     async def _read_pages(
         self,
         client: _Lanes,
-        pages: range,
+        pages: Sequence[int],
+        missed: list[int],
+        limit: int,
     ) -> list[tuple[int | None, list[Job]]]:
-        tasks = [
-            asyncio.create_task(self._read_page(client, page))
-            for page in pages
-        ]
+        """Read ``pages`` at once. A page still unavailable after its retries
+        goes to ``missed`` while ``missed`` holds fewer than ``limit`` pages;
+        past that it fails the read."""
+
+        async def read(page: int) -> tuple[int | None, list[Job]]:
+            try:
+                return await self._read_page(client, page)
+            except _PageUnavailableError as exc:
+                if len(missed) >= limit:
+                    raise
+                missed.append(page)
+                logger.warning("Job Bank page=%d unread in this round: %s", page, exc)
+                return None, []
+
+        tasks = [asyncio.create_task(read(page)) for page in pages]
         try:
             return await asyncio.gather(*tasks)
         except BaseException:
@@ -435,24 +484,30 @@ class JobBankCAScraper(BaseScraper):
             if r.status_code == 429 or 500 <= r.status_code < 600:
                 failed = index
                 if attempt == MAX_RETRIES:
-                    raise ScraperError(
+                    raise _PageUnavailableError(
                         f"Job Bank Canada returned {r.status_code} on page={page} "
                         f"after {MAX_RETRIES} retries"
                     )
-                retry_after = r.headers.get("Retry-After")
-                delay = (
-                    float(retry_after) if retry_after and retry_after.isdigit()
-                    else RETRY_BASE_DELAY * (2 ** attempt)
-                )
-                await asyncio.sleep(delay)
+                asked = retry_after_seconds(r.headers)
+                if asked is not None and asked > MAX_RETRY_AFTER:
+                    # Not waited for: the next attempt goes through another
+                    # route, and with no other the page is unavailable.
+                    if len(lanes) < 2:
+                        raise _PageUnavailableError(
+                            f"Job Bank Canada returned {r.status_code} on page={page} "
+                            f"and asked to retry after {asked:,.0f}s"
+                        )
+                    continue
+                await asyncio.sleep(asked if asked is not None else RETRY_BASE_DELAY * (2 ** attempt))
                 continue
             if r.status_code == 200:
                 return r.text
             raise ScraperError(
                 f"Job Bank Canada returned {r.status_code} on page={page}"
             )
-        raise ScraperError(
-            f"Job Bank Canada exhausted retries on page={page}: {last_exc}"
+        raise _PageUnavailableError(
+            f"Job Bank Canada exhausted retries on page={page}: "
+            f"{type(last_exc).__name__}: {last_exc}"
         )
 
     # --- parsing ------------------------------------------------------------
@@ -618,6 +673,10 @@ def _apply_classification(job: Job, posting: Node) -> None:
     job.raw = raw or None
 
 
+class _PageUnavailableError(ScraperError):
+    """A result page that kept failing with a network error, a 429 or a 5xx."""
+
+
 class _Lanes:
     """Clients, one per route, each carrying two requests at once."""
 
@@ -626,6 +685,9 @@ class _Lanes:
         self._slots = [asyncio.Semaphore(MAX_CONCURRENCY) for _ in clients]
         self._busy = [0] * len(clients)
         self._turn = itertools.count()
+
+    def __len__(self) -> int:
+        return len(self._clients)
 
     @contextlib.asynccontextmanager
     async def lease(

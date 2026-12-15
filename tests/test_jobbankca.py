@@ -464,6 +464,108 @@ def test_failed_page_fails_the_scrape(httpx_mock) -> None:
         JobBankCAScraper("any").fetch()
 
 
+def _hundred_pages(httpx_mock, failing: dict[int, int], pages: int = 100) -> Counter[int]:
+    """``pages`` pages of two results; page ``p`` times out its first
+    ``failing[p]`` requests. Returns how often each page was requested."""
+    served: Counter[int] = Counter()
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        page = int(request.url.params["page"])
+        served[page] += 1
+        if served[page] <= failing.get(page, 0):
+            raise httpx.ReadTimeout("timed out", request=request)
+        return httpx.Response(200, text=_ids(str(page * 1000 + 1), str(page * 1000 + 2), total=str(2 * pages)))
+
+    httpx_mock.add_callback(serve, url=_SEARCH_RE, is_reusable=True)
+    return served
+
+
+@pytest.mark.usefixtures("_two_per_page")
+def test_a_page_failing_its_retries_is_read_again_at_the_end_of_the_pass(httpx_mock) -> None:
+    served = _hundred_pages(httpx_mock, {7: 2, 40: 2})
+
+    jobs = JobBankCAScraper("any").fetch()
+
+    assert len(jobs) == 200
+    assert served[7] == served[40] == 3
+    assert sum(served.values()) == 100 + 4
+
+
+@pytest.mark.usefixtures("_two_per_page")
+def test_a_page_no_pass_reads_fails_the_scrape(httpx_mock) -> None:
+    """Its two postings are within the coverage the scrape needs, but they
+    would read as closed."""
+    _hundred_pages(httpx_mock, {7: 99}, pages=500)
+
+    with pytest.raises(ScraperError, match=r"result pages never read: \[7\]"):
+        JobBankCAScraper("any").fetch()
+
+
+@pytest.mark.usefixtures("_two_per_page")
+def test_a_page_read_again_can_add_pages_to_the_pass(httpx_mock) -> None:
+    """Page 50 recovers announcing one more result than coverage needs."""
+    served: Counter[int] = Counter()
+    total = {"now": 1000}
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        page = int(request.url.params["page"])
+        served[page] += 1
+        if page == 50 and served[page] <= 2:
+            raise httpx.ReadTimeout("timed out", request=request)
+        if page == 50:
+            total["now"] = 1001
+        ids = [str(page * 1000 + 1), str(page * 1000 + 2)][: max(0, total["now"] - (page - 1) * 2)]
+        return httpx.Response(200, text=_ids(*ids, total=str(total["now"])))
+
+    httpx_mock.add_callback(serve, url=_SEARCH_RE, is_reusable=True)
+
+    jobs = JobBankCAScraper("any").fetch()
+
+    assert served[501] == 1
+    assert len(jobs) == 1001
+
+
+@pytest.mark.usefixtures("_two_per_page")
+def test_a_page_read_in_an_earlier_pass_is_not_unread(httpx_mock) -> None:
+    """The first pass misses a posting on pages 30 and 31; page 7 fails in the
+    second."""
+    served: Counter[int] = Counter()
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        page = int(request.url.params["page"])
+        served[page] += 1
+        if page == 7 and served[page] > 1:
+            raise httpx.ReadTimeout("timed out", request=request)
+        ids = [str(page * 1000 + 1), str(page * 1000 + 2)]
+        if page in (30, 31) and served[page] == 1:
+            ids = ids[:1]
+        return httpx.Response(200, text=_ids(*ids, total="200"))
+
+    httpx_mock.add_callback(serve, url=_SEARCH_RE, is_reusable=True)
+
+    jobs = JobBankCAScraper("any").fetch()
+
+    assert served[1] == 2
+    assert served[7] == 1 + 2 + 2
+    assert len(jobs) == 200
+
+
+@pytest.mark.usefixtures("_two_per_page")
+def test_more_failing_pages_than_a_pass_allows_fail_the_scrape(httpx_mock) -> None:
+    _hundred_pages(httpx_mock, {5: 99, 6: 99, 7: 99})
+
+    with pytest.raises(ScraperError, match=r"exhausted retries on page=\d+: ReadTimeout"):
+        JobBankCAScraper("any").fetch()
+
+
+@pytest.mark.usefixtures("_two_per_page")
+def test_a_bounded_scrape_fails_on_its_first_failing_page(httpx_mock) -> None:
+    _hundred_pages(httpx_mock, {3: 99})
+
+    with pytest.raises(ScraperError, match="exhausted retries on page=3"):
+        JobBankCAScraper("any", max_pages=10).fetch()
+
+
 def test_fetch_respects_max_pages_cap(httpx_mock) -> None:
     """``max_pages=1`` stops after a single page even if more remain."""
     served = _serve_pages(httpx_mock, {1: [_ids("42", total="62,139")]})
@@ -872,6 +974,54 @@ def test_result_pages_move_off_a_failing_route(monkeypatch) -> None:
 
     assert sorted(job.ats_id for job in jobs) == ["1001", "1002", "2001", "2002"]
     assert used[None] == 2 and used["http://down"] >= 1
+
+
+@pytest.mark.usefixtures("_two_per_page")
+def test_a_long_retry_after_moves_the_page_to_another_route(monkeypatch) -> None:
+    import time
+
+    import ats_scrapers.scrapers.jobbankca as jb
+
+    pages = {1: _ids("1001", "1002", total="4"), 2: _ids("2001", "2002", total="4")}
+    used: Counter[str | None] = Counter()
+
+    class AsyncClient:
+        def __init__(self, *, proxy=None, **_kw) -> None:
+            self.proxy = proxy
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc) -> None:
+            return None
+
+        async def get(self, url, *, params, **_kw):
+            used[self.proxy] += 1
+            if self.proxy == "http://busy":
+                return httpx.Response(429, headers={"Retry-After": "600"})
+            return httpx.Response(200, text=pages[params["page"]])
+
+    monkeypatch.setattr(jb.httpx, "AsyncClient", AsyncClient)
+    started = time.monotonic()
+    jobs = JobBankCAScraper("any", proxies=[None, "http://busy"]).fetch()
+
+    assert sorted(job.ats_id for job in jobs) == ["1001", "1002", "2001", "2002"]
+    assert used["http://busy"] >= 1
+    assert time.monotonic() - started < 5
+
+
+@pytest.mark.usefixtures("_two_per_page")
+def test_a_long_retry_after_on_the_only_route_fails_the_page(httpx_mock) -> None:
+    def serve(request: httpx.Request) -> httpx.Response:
+        page = int(request.url.params["page"])
+        if page == 2:
+            return httpx.Response(429, headers={"Retry-After": "600"})
+        return httpx.Response(200, text=_ids(f"{page}1", f"{page}2", total="8"))
+
+    httpx_mock.add_callback(serve, url=_SEARCH_RE, is_reusable=True)
+
+    with pytest.raises(ScraperError, match="page=2 and asked to retry after 600s"):
+        JobBankCAScraper("any", max_pages=3).fetch()
 
 
 def test_a_failed_posting_read_is_tried_on_another_route(monkeypatch) -> None:
