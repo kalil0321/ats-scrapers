@@ -92,6 +92,15 @@ def test_without_a_name_the_posting_names_the_employer(httpx_mock) -> None:
     assert job.company == "25hours Hotel Bikini Berlin"
 
 
+def test_reads_a_posting_whose_script_type_writes_its_plus_as_a_reference(httpx_mock) -> None:
+    httpx_mock.add_response(url=SITEMAP, text=_urlset(PAGE_A))
+    httpx_mock.add_response(url=PAGE_A, text=_page().replace("ld+json", "ld&#x2B;json"))
+
+    (job,) = CareerSiteScraper(PREFIX, sitemap=SITEMAP, company_name="Yard House").fetch()
+
+    assert (job.title, job.company, job.country_iso) == ("Commis de cuisine (m/f/d)", "Yard House", "DE")
+
+
 def _epam_page(fields: dict[str, object]) -> str:
     # The schema.org data of a careers.epam.com vacancy, read 2026-12-15.
     posting = {
