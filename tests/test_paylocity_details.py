@@ -94,6 +94,37 @@ def test_page_without_a_location_keeps_the_callers(httpx_mock) -> None:
     assert read.locations == job.locations
 
 
+def _paid_job() -> Job:
+    return _job(
+        salary_min=100000,
+        salary_max=130000,
+        salary_currency="USD",
+        salary_period="YEAR",
+        salary_summary="$100,000 - $130,000 a year",
+    )
+
+
+def test_page_pay_replaces_the_jobs_whole(httpx_mock) -> None:
+    page = _detail().replace('"minValue": 100000, "maxValue": 130000', '"minValue": 150000')
+    assert page != _detail()
+    httpx_mock.add_response(url=DETAIL_URL, text=page)
+
+    read = PaylocityScraper(BOARD_ID).get_details(_paid_job())
+
+    assert (read.salary_min, read.salary_max) == (150000, None)
+    assert (read.salary_currency, read.salary_period, read.salary_summary) == ("USD", "YEAR", None)
+
+
+def test_page_without_pay_keeps_the_jobs(httpx_mock) -> None:
+    httpx_mock.add_response(url=DETAIL_URL, text=_legacy_detail())
+    job = _paid_job()
+
+    read = PaylocityScraper(BOARD_ID).get_details(job)
+
+    pay = ("salary_min", "salary_max", "salary_currency", "salary_period", "salary_summary")
+    assert [getattr(read, name) for name in pay] == [getattr(job, name) for name in pay]
+
+
 def test_legacy_page_is_read(httpx_mock) -> None:
     httpx_mock.add_response(url=DETAIL_URL, text=_legacy_detail())
 

@@ -49,6 +49,10 @@ _DETAIL_PATH_RE = re.compile(r"/recruiting/jobs/details/(\d+)/?$", re.I)
 _PLACE_FIELDS = (
     "location", "country_iso", "region", "lat", "lon", "locations", "is_remote", "workplace_type",
 )
+_PAY_FIELDS = (
+    "salary_min", "salary_max", "salary_currency", "salary_period", "salary_summary",
+    "compensation_components",
+)
 _EMPLOYMENT_TYPE_MAP: dict[str, EmploymentType] = {
     "FULL_TIME": "FULL_TIME",
     "FULLTIME": "FULL_TIME",
@@ -216,7 +220,10 @@ class PaylocityScraper(BaseScraper):
         except ScraperError as exc:
             raise response_error("Paylocity", url, response, reason=str(exc)) from exc
         read.fetched_at = datetime.now(tz=UTC)
-        return with_known(read, job)
+        # ``read`` holds a whole pay already, the page's or else the caller's:
+        # ``with_known`` must not fill a bound the page left out.
+        known = with_known(read, job)
+        return known.model_copy(update={name: getattr(read, name) for name in _PAY_FIELDS})
 
     def _parse_listing(self, payload: dict[str, Any]) -> list[Job]:
         rows = payload.get("Jobs")
@@ -590,16 +597,18 @@ def _apply_salary(job: Job, value: object) -> None:
     maximum = _to_float(
         salary_value.get("maxValue") or salary_value.get("value")
     )
+    if minimum is None and maximum is None:
+        return
     currency = _string(value.get("currency"))
     unit = _string(salary_value.get("unitText"))
-    if minimum is not None:
-        job.salary_min = minimum
-    if maximum is not None:
-        job.salary_max = maximum
-    if currency and len(currency) == 3:
-        job.salary_currency = currency.upper()
-    if unit and (period := _SALARY_PERIOD_MAP.get(unit.upper())):
-        job.salary_period = period
+    # The page's pay replaces the job's whole: no bound, currency, period or
+    # summary of another pay stays beside it.
+    job.salary_min = minimum
+    job.salary_max = maximum
+    job.salary_currency = currency.upper() if currency and len(currency) == 3 else None
+    job.salary_period = _SALARY_PERIOD_MAP.get(unit.upper()) if unit else None
+    job.salary_summary = None
+    job.compensation_components = None
 
 
 def _parse_date(value: object) -> datetime | None:
