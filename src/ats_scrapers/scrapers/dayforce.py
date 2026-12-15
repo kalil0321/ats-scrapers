@@ -9,15 +9,18 @@ from __future__ import annotations
 
 import contextlib
 import html
+import json
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import urlparse
 
+import httpx
 from pydantic import HttpUrl, ValidationError
 
-from ats_scrapers.exceptions import ScraperError
+from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
 from ats_scrapers.models import ATSType, EmploymentType, Job, JobLocation
+from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
 from ats_scrapers.scrapers._job_classification import classification_label, education_level
 from ats_scrapers.scrapers._job_places import job_location
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -33,6 +36,17 @@ _IP_RESTRICTED = "SYS_IP_RESTRICTED"
 _SITE_MAX_PAGES = 400
 _SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 _LOCALE_RE = re.compile(r"^[A-Za-z]{2}(?:-[A-Za-z]{2})?$")
+_NEXT_DATA_RE = re.compile(
+    r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', re.S
+)
+# A job page asked for under another locale redirects to the posting's own;
+# every page of a career site its tenant turned off redirects here.
+_DISABLED_SITE = "disabledsite"
+# ``postingStatus`` of a job page, as the career site names them: it shows a
+# posting as deleted unless it is Posted (1) and not past its expiry.
+# Unknown (0) and Pending (3) are not taken for closed.
+_POSTED = 1
+_CLOSED_STATUSES = {2: "expired", 4: "deleted", 5: "closed", 6: "inactive"}
 
 _EMPLOYMENT_TYPE_MAP: tuple[tuple[str, EmploymentType], ...] = (
     ("full time", "FULL_TIME"),
@@ -168,6 +182,105 @@ class DayforceScraper(BaseScraper):
             _select_job_variant(ats_id, variants)
             for ats_id, variants in variants_by_id.items()
         ]
+
+    def get_details(self, job: Job) -> Job:
+        """Read ``job``'s page on the career site and return a filled copy;
+        never mutates ``job``.
+
+        Raises :class:`PostingClosedError` when the page says the posting is
+        deleted, closed, inactive or expired, and :class:`DetailFetchError` on
+        any other failed request or a page without the posting. One request,
+        and the redirect to the posting's own locale when the url names
+        another; no retry.
+        """
+        return self._read_posting(job)
+
+    def get_description(self, job: Job) -> str | None:
+        if job.description:
+            return job.description
+        try:
+            return self._read_posting(job).description
+        except (DetailFetchError, PostingClosedError):
+            return None
+
+    def _read_posting(self, job: Job) -> Job:
+        """GET one job page, following its redirect to the posting's own
+        locale, and return ``job``'s copy filled from it."""
+        reference, url = self._posting_address(job)
+        try:
+            response = detail_request(self, url)
+        except httpx.HTTPError as exc:
+            raise transport_error("Dayforce", url, exc) from exc
+        final_path = urlparse(str(response.url)).path.rstrip("/")
+        if final_path.rpartition("/")[2].casefold() == _DISABLED_SITE:
+            # Its job feed can still list the posting.
+            raise response_error("Dayforce", url, response, reason="a disabled career site")
+        if response.status_code != 200:
+            raise response_error("Dayforce", url, response)
+        data = _page_posting(response.text)
+        title = _string(data.get("jobTitle")) if data else None
+        if data is None or _string(data.get("jobPostingId")) != reference or not title:
+            raise response_error(
+                "Dayforce", url, response, reason="a page that does not name the posting"
+            )
+        if data.get("postingType") not in (None, 0):
+            raise response_error(
+                "Dayforce", url, response,
+                reason=f"a posting of type {data.get('postingType')!r}",
+            )
+        status = data.get("postingStatus")
+        if status in _CLOSED_STATUSES:
+            raise PostingClosedError(
+                f"Dayforce posting {url} is {_CLOSED_STATUSES[status]}"
+            )
+        if status not in (None, _POSTED):
+            raise response_error(
+                "Dayforce", url, response, reason=f"a posting with status {status!r}"
+            )
+        expiry = _parse_date(data.get("postingExpiryTimestampUTC"))
+        if expiry is not None and expiry < datetime.now(UTC):
+            raise PostingClosedError(
+                f"Dayforce posting {url} expired on {expiry.isoformat()}"
+            )
+        read = job.model_copy(deep=True)
+        try:
+            _apply_posting(read, data, title)
+        except (TypeError, ValueError) as exc:  # ValidationError included
+            raise response_error("Dayforce", url, response, reason="a malformed posting") from exc
+        read.fetched_at = datetime.now(UTC)
+        return read
+
+    def _posting_address(self, job: Job) -> tuple[str, str]:
+        """The posting's reference and the page to read: the job's own url
+        when it is a career-site posting page, else this board's."""
+        url = str(job.url)
+        parsed = urlparse(url)
+        segments = [segment for segment in parsed.path.split("/") if segment]
+        # A locale leads only a five-segment path: "fi" and "gm" are tenants too.
+        if len(segments) == 5 and _LOCALE_RE.fullmatch(segments[0]):
+            segments = segments[1:]
+        if (
+            parsed.scheme == "https"
+            and parsed.hostname == CAREERS_HOST
+            and parsed.port in (None, 443)
+            and len(segments) == 4
+            and _SEGMENT_RE.fullmatch(segments[0])
+            and _SEGMENT_RE.fullmatch(segments[1])
+            and segments[2].casefold() == "jobs"
+            and segments[3].isascii()
+            and segments[3].isdigit()
+        ):
+            return segments[3], url
+        reference = (job.ats_id or "").rpartition(":")[2]
+        if not (reference.isascii() and reference.isdigit()):
+            raise DetailFetchError(
+                f"Dayforce job has no posting reference: {job.ats_id!r}",
+                status_code=None,
+                url=url,
+            )
+        return reference, (
+            f"https://{CAREERS_HOST}/en-US/{self.tenant}/{self.board}/jobs/{reference}"
+        )
 
     async def _career_site_rows(self, fetch: Fetcher) -> list[dict[str, Any]]:
         """The board's postings from its career site's search, as feed rows."""
@@ -329,6 +442,65 @@ def _feed_rows(posting: dict[str, Any]) -> list[dict[str, Any]]:
         }
         for location in locations
     ] or [row]
+
+
+def _page_posting(page: str) -> dict[str, Any] | None:
+    """The posting a career-site job page carries in its Next.js data."""
+    match = _NEXT_DATA_RE.search(page)
+    if match is None:
+        return None
+    try:
+        data = json.loads(match[1])
+    except ValueError:
+        return None
+    props = data.get("props") if isinstance(data, dict) else None
+    page_props = props.get("pageProps") if isinstance(props, dict) else None
+    posting = page_props.get("jobData") if isinstance(page_props, dict) else None
+    return posting if isinstance(posting, dict) else None
+
+
+def _apply_posting(job: Job, data: dict[str, Any], title: str) -> None:
+    job.title = title
+    content = data.get("jobPostingContent")
+    if isinstance(content, dict):
+        parts = (
+            content.get(key)
+            for key in ("jobDescriptionHeader", "jobDescription", "jobDescriptionFooter")
+        )
+        text = "\n".join(part for part in parts if isinstance(part, str) and part.strip())
+        if description := _clean_description(text):
+            job.description = description
+    if posted := _parse_date(data.get("postingStartTimestampUTC")):
+        job.posted_at = posted
+    labels: list[str] = []
+    places: list[JobLocation] = []
+    for row in _feed_rows(data):
+        label = _location(row)
+        if label and label.casefold() not in {known.casefold() for known in labels}:
+            labels.append(label)
+            if place := _place(row, label):
+                places.append(place)
+    moved = bool(labels) and "; ".join(labels) != job.location
+    if labels:
+        # The page's places replace the job's whole: none of another location stays.
+        location = "; ".join(labels)
+        if moved:
+            job.lat = None
+            job.lon = None
+        country = places[0].country_iso if places else None
+        job.location = location
+        job.locations = places or None
+        job.country_iso = country
+        job.region = _CONTINENTS.get(country) if country else None
+    virtual = data.get("hasVirtualLocation")
+    if isinstance(virtual, bool):
+        job.is_remote = virtual
+        # An attendance the flag contradicts does not stay beside it.
+        if job.workplace_type == ("onsite" if virtual else "remote"):
+            job.workplace_type = None
+    elif moved:
+        # The old location's attendance goes with it.
+        job.is_remote = job.workplace_type = None
 
 
 def _select_job_variant(
