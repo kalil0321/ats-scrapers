@@ -475,8 +475,7 @@ class EightfoldScraper(BaseScraper):
         a 429 is left to the pace instead."""
         last_exc: Exception | None = None
         for attempt in range(1, MAX_RETRIES + 1):
-            generation = await pace.wait() if pace is not None else 0
-            await routes.ready()
+            generation = await _listing_slot(routes, pace)
             sent_on = routes.moves
             t0 = asyncio.get_event_loop().time()
             try:
@@ -572,8 +571,7 @@ class EightfoldScraper(BaseScraper):
     ) -> dict[str, Any]:
         last_exc: Exception | None = None
         for attempt in range(1, MAX_RETRIES + 1):
-            generation = await pace.wait() if pace is not None else 0
-            await routes.ready()
+            generation = await _listing_slot(routes, pace)
             sent_on = routes.moves
             try:
                 response = await routes.client().get(
@@ -957,6 +955,18 @@ class _ListingPace:
         )
 
 
+async def _listing_slot(routes: _Routes, pace: _ListingPace | None) -> int:
+    """Wait for the route, then for the pace's slot, so requests a rest frees
+    together still go out spaced. A rest begun meanwhile is waited out and a
+    new slot taken. Returns the pace generation, as ``_ListingPace.wait``."""
+    while True:
+        await routes.ready()
+        waited_out = routes.rest_end()
+        generation = await pace.wait() if pace is not None else 0
+        if routes.rest_end() <= waited_out:
+            return generation
+
+
 class _Routes:
     """The addresses one read sends its requests through: the scraper's
     ``proxy``, then its ``retry_routes`` (``""`` is a direct connection).
@@ -1020,6 +1030,10 @@ class _Routes:
             await asyncio.sleep(left)
             if self._current == current:
                 return
+
+    def rest_end(self) -> float:
+        """When the rest of the route in use ends, in loop time."""
+        return self._resting_until.get(self._current, 0.0)
 
     def move(self, sent_on: int, *, rest: float = 0.0) -> bool:
         """Move later requests to the next route after a request sent when

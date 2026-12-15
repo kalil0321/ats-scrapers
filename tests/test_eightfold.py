@@ -17,6 +17,7 @@ These tests pin four contracts:
 from __future__ import annotations
 
 import asyncio
+import itertools
 import re
 import sys
 from datetime import UTC, datetime
@@ -1389,9 +1390,9 @@ def test_a_paced_429_rests_only_the_refused_route_at_most_the_cap(
 
     assert len(jobs) == 11
     # A refused, B took the page at once and was refused too: the page waits
-    # for the end of A's rest, the shorter one, and is read there.
+    # for the end of A's rest, the shorter one, then for its paced slot.
     assert sent_routes == [A, A, B, A]
-    assert sleeps == pytest.approx([ef.RATE_LIMITED_INTERVAL, rest], abs=0.1)
+    assert sleeps == pytest.approx([rest, ef.RATE_LIMITED_INTERVAL], abs=0.1)
 
 
 @pytest.mark.parametrize(
@@ -1438,6 +1439,30 @@ def test_a_wait_for_a_rest_also_waits_out_the_route_moved_to_meanwhile(monkeypat
     waits = asyncio.run(run())
 
     assert waits == [pytest.approx(30.0, abs=0.5), pytest.approx(60.0, abs=0.5)]
+
+
+def test_listing_requests_freed_by_a_rest_go_out_at_the_pace() -> None:
+    import ats_scrapers.scrapers.eightfold as ef
+
+    async def run() -> list[float]:
+        loop = asyncio.get_running_loop()
+        pace = ef._ListingPace("acme")
+        pace.interval = 0.02
+        sent: list[float] = []
+        async with ef._Routes(A, [B]) as routes:
+            now = loop.time()
+            routes._resting_until = {0: now + 0.15, 1: now + 0.3}
+
+            async def one() -> None:
+                await ef._listing_slot(routes, pace)
+                sent.append(loop.time())
+
+            await asyncio.gather(*(one() for _ in range(6)))
+        return sorted(sent)
+
+    sent = asyncio.run(run())
+
+    assert min(later - earlier for earlier, later in itertools.pairwise(sent)) >= 0.015
 
 
 def test_requests_in_flight_on_a_failed_route_move_it_once() -> None:
