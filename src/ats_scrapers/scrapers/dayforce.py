@@ -480,10 +480,11 @@ def _apply_posting(job: Job, data: dict[str, Any], title: str) -> None:
             labels.append(label)
             if place := _place(row, label):
                 places.append(place)
+    moved = bool(labels) and "; ".join(labels) != job.location
     if labels:
         # The page's places replace the job's whole: none of another location stays.
         location = "; ".join(labels)
-        if location != job.location:
+        if moved:
             job.lat = None
             job.lon = None
         country = places[0].country_iso if places else None
@@ -494,6 +495,12 @@ def _apply_posting(job: Job, data: dict[str, Any], title: str) -> None:
     virtual = data.get("hasVirtualLocation")
     if isinstance(virtual, bool):
         job.is_remote = virtual
+        # An attendance the flag contradicts does not stay beside it.
+        if job.workplace_type == ("onsite" if virtual else "remote"):
+            job.workplace_type = None
+    elif moved:
+        # The old location's attendance goes with it.
+        job.is_remote = job.workplace_type = None
 
 
 def _select_job_variant(

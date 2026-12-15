@@ -108,6 +108,33 @@ def test_virtual_flag_sets_remote_either_way(httpx_mock, virtual: bool) -> None:
     assert read.is_remote is virtual
 
 
+@pytest.mark.parametrize(("virtual", "stored"), [(True, "onsite"), (False, "remote")])
+def test_virtual_flag_drops_an_attendance_it_contradicts(httpx_mock, virtual: bool, stored: str) -> None:
+    httpx_mock.add_response(url=PAGE_URL, text=_page(_posting(hasVirtualLocation=virtual)))
+
+    read = _scraper().get_details(_job(is_remote=not virtual, workplace_type=stored))
+
+    assert (read.is_remote, read.workplace_type) == (virtual, None)
+
+
+def test_virtual_flag_keeps_hybrid(httpx_mock) -> None:
+    httpx_mock.add_response(url=PAGE_URL, text=_page(_posting(hasVirtualLocation=False)))
+
+    read = _scraper().get_details(_job(workplace_type="hybrid"))
+
+    assert (read.is_remote, read.workplace_type) == (False, "hybrid")
+
+
+def test_page_naming_another_location_without_the_flag_drops_the_old_attendance(httpx_mock) -> None:
+    posting = _posting()
+    del posting["hasVirtualLocation"]
+    httpx_mock.add_response(url=PAGE_URL, text=_page(posting))
+
+    read = _scraper().get_details(_job(location="Remote, GB", is_remote=True, workplace_type="remote"))
+
+    assert (read.is_remote, read.workplace_type) == (None, None)
+
+
 def test_page_naming_another_location_drops_the_old_places(httpx_mock) -> None:
     httpx_mock.add_response(url=PAGE_URL, text=_page(_posting()))
     job = _job(location="Leeds, England, GB", lat=53.8, lon=-1.55, country_iso="GB")
