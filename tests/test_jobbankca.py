@@ -464,6 +464,59 @@ def test_failed_page_fails_the_scrape(httpx_mock) -> None:
         JobBankCAScraper("any").fetch()
 
 
+def _hundred_pages(httpx_mock, failing: dict[int, int], pages: int = 100) -> Counter[int]:
+    """``pages`` pages of two results; page ``p`` times out its first
+    ``failing[p]`` requests. Returns how often each page was requested."""
+    served: Counter[int] = Counter()
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        page = int(request.url.params["page"])
+        served[page] += 1
+        if served[page] <= failing.get(page, 0):
+            raise httpx.ReadTimeout("timed out", request=request)
+        return httpx.Response(200, text=_ids(str(page * 1000 + 1), str(page * 1000 + 2), total=str(2 * pages)))
+
+    httpx_mock.add_callback(serve, url=_SEARCH_RE, is_reusable=True)
+    return served
+
+
+@pytest.mark.usefixtures("_two_per_page")
+def test_a_page_failing_its_retries_is_read_again_at_the_end_of_the_pass(httpx_mock) -> None:
+    served = _hundred_pages(httpx_mock, {7: 2, 40: 2})
+
+    jobs = JobBankCAScraper("any").fetch()
+
+    assert len(jobs) == 200
+    assert served[7] == served[40] == 3
+    assert sum(served.values()) == 100 + 4
+
+
+@pytest.mark.usefixtures("_two_per_page")
+def test_a_page_no_pass_reads_fails_the_scrape(httpx_mock) -> None:
+    """Its two postings are within the coverage the scrape needs, but they
+    would read as closed."""
+    _hundred_pages(httpx_mock, {7: 99}, pages=500)
+
+    with pytest.raises(ScraperError, match=r"result pages never read: \[7\]"):
+        JobBankCAScraper("any").fetch()
+
+
+@pytest.mark.usefixtures("_two_per_page")
+def test_more_failing_pages_than_a_pass_allows_fail_the_scrape(httpx_mock) -> None:
+    _hundred_pages(httpx_mock, {5: 99, 6: 99, 7: 99})
+
+    with pytest.raises(ScraperError, match=r"exhausted retries on page=\d+: ReadTimeout"):
+        JobBankCAScraper("any").fetch()
+
+
+@pytest.mark.usefixtures("_two_per_page")
+def test_a_bounded_scrape_fails_on_its_first_failing_page(httpx_mock) -> None:
+    _hundred_pages(httpx_mock, {3: 99})
+
+    with pytest.raises(ScraperError, match="exhausted retries on page=3"):
+        JobBankCAScraper("any", max_pages=10).fetch()
+
+
 def test_fetch_respects_max_pages_cap(httpx_mock) -> None:
     """``max_pages=1`` stops after a single page even if more remain."""
     served = _serve_pages(httpx_mock, {1: [_ids("42", total="62,139")]})
