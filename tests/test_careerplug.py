@@ -296,7 +296,7 @@ def test_a_paced_posting_page_read_again_is_paced_again(httpx_mock) -> None:
     url = "https://acme.careerplug.com/jobs/7"
     httpx_mock.add_response(url=LIST_URL, status_code=302, headers={"location": "/jobs/7"})
     httpx_mock.add_response(url=url, status_code=503)
-    httpx_mock.add_response(url=url, status_code=429, headers={"Retry-After": "300"})
+    httpx_mock.add_response(url=url, status_code=429, headers={"Retry-After": "45"})
     httpx_mock.add_response(url=url, text=_posting_html(7))
     pacer = _Pacer(httpx_mock)
 
@@ -305,7 +305,20 @@ def test_a_paced_posting_page_read_again_is_paced_again(httpx_mock) -> None:
     assert job.ats_id == "7"
     assert pacer.asked == [(url, 0), (url, 1), (url, 2)]
     # Every page behind the same pacer waits as long as the site asked.
-    assert pacer.held == [(url, 300.0)]
+    assert pacer.held == [(url, 45.0)]
+
+
+def test_a_paced_posting_page_asked_to_wait_long_fails_at_once(httpx_mock) -> None:
+    url = "https://acme.careerplug.com/jobs/7"
+    httpx_mock.add_response(url=LIST_URL, status_code=302, headers={"location": "/jobs/7"})
+    httpx_mock.add_response(url=url, status_code=429, headers={"Retry-After": "1800"})
+    pacer = _Pacer(httpx_mock)
+
+    with pytest.raises(ScraperError, match="asked to retry after 1,800s"):
+        CareerPlugScraper("acme", include_descriptions=False, pacer=pacer).fetch()
+    assert pacer.asked == [(url, 0)]
+    # The other pages behind the pacer wait no longer than the cap.
+    assert pacer.held == [(url, 60.0)]
 
 
 def test_a_paced_posting_page_refused_on_every_try_is_an_error(httpx_mock) -> None:
@@ -325,18 +338,18 @@ def test_a_429_on_the_last_paced_try_holds_the_pacer(httpx_mock) -> None:
     httpx_mock.add_response(url=LIST_URL, status_code=302, headers={"location": "/jobs/7"})
     httpx_mock.add_response(url=url, status_code=503)
     httpx_mock.add_response(url=url, status_code=503)
-    httpx_mock.add_response(url=url, status_code=429, headers={"Retry-After": "600"})
+    httpx_mock.add_response(url=url, status_code=429, headers={"Retry-After": "50"})
     pacer = _Pacer(httpx_mock)
 
     with pytest.raises(ScraperError, match="returned 429 after 3 attempts"):
         CareerPlugScraper("acme", include_descriptions=False, pacer=pacer).fetch()
-    assert pacer.held == [(url, 600.0)]
+    assert pacer.held == [(url, 50.0)]
 
 
 def test_a_paced_posting_page_waits_the_retry_after_of_a_5xx(httpx_mock, monkeypatch) -> None:
     url = "https://acme.careerplug.com/jobs/7"
     httpx_mock.add_response(url=LIST_URL, status_code=302, headers={"location": "/jobs/7"})
-    httpx_mock.add_response(url=url, status_code=503, headers={"Retry-After": "120"})
+    httpx_mock.add_response(url=url, status_code=503, headers={"Retry-After": "40"})
     httpx_mock.add_response(url=url, text=_posting_html(7))
     pacer = _Pacer(httpx_mock)
     # Each pacer start and each sleep, with the requests already sent.
@@ -356,7 +369,7 @@ def test_a_paced_posting_page_waits_the_retry_after_of_a_5xx(httpx_mock, monkeyp
     (job,) = CareerPlugScraper("acme", include_descriptions=False, pacer=pacer).fetch()
 
     assert job.ats_id == "7"
-    assert events == [("wait", 0), ("sleep 120", 1), ("wait", 1)]
+    assert events == [("wait", 0), ("sleep 40", 1), ("wait", 1)]
     # The other pages of the pacer were not asked to wait.
     assert pacer.held == []
 

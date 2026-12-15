@@ -200,6 +200,18 @@ def test_a_paced_site_that_keeps_refusing_fails_and_holds_the_pacer(httpx_mock) 
     assert pacer.held == [(PAGE_A, 30.0)] * 3
 
 
+def test_a_paced_site_that_asks_a_long_wait_fails_at_once(httpx_mock) -> None:
+    httpx_mock.add_response(url=SITEMAP, text=_sitemap(PAGE_A))
+    httpx_mock.add_response(url=PAGE_A, status_code=429, headers={"Retry-After": "3600"})
+    pacer = _CountingPacer()
+
+    with pytest.raises(RetryExhaustedError, match="asked to retry after 3,600s"):
+        BiteScraper(SITE, pacer=pacer).fetch()  # type: ignore[arg-type]
+
+    # The other sites behind the pacer wait no longer than a minute.
+    assert pacer.held == [(PAGE_A, 60.0)]
+
+
 def test_lists_a_posting_once_and_only_on_its_own_host(httpx_mock) -> None:
     httpx_mock.add_response(url=SITEMAP, text=_sitemap(
         PAGE_A, PAGE_A, f"https://jobs.b-ite.com/jobposting/{HASH_B}", f"{SITE}/jobposting/{HASH_B}/apply",

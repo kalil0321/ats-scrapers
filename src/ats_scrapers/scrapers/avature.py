@@ -68,7 +68,13 @@ import httpx
 
 from ats_scrapers.cloud_browser import CloudBrowser, PageStatusError, RenderedPage
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
-from ats_scrapers.fetch import HostPacer, certificate_error
+from ats_scrapers.fetch import (
+    MAX_RETRY_AFTER,
+    HostPacer,
+    RetryExhaustedError,
+    certificate_error,
+    retry_after_seconds,
+)
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._posting_detail import body_text, job_posting
 from ats_scrapers.scrapers._slug import require_host_label, require_http_url
@@ -1292,6 +1298,17 @@ class AvatureScraper(BaseScraper):
                     await asyncio.sleep(RATE_LIMIT_WAITS[min(attempt, len(RATE_LIMIT_WAITS)) - 1])
                 continue
             if response.status_code == 429 or 500 <= response.status_code < 600:
+                seconds = retry_after_seconds(response.headers)
+                if seconds is not None and seconds > MAX_RETRY_AFTER:
+                    if self._refused(route, list_url, switches):
+                        # Asked to wait long: another address sends it now.
+                        switches += 1
+                        attempt -= 1
+                        continue
+                    raise RetryExhaustedError(
+                        f"Avature ({base}) returned {response.status_code} at "
+                        f"offset={offset} and asked to retry after {seconds:,.0f}s"
+                    )
                 if attempt == MAX_RETRIES:
                     if offset >= OFFSET_CAP and _is_error_page(
                         response.status_code, response.text,
@@ -1301,12 +1318,9 @@ class AvatureScraper(BaseScraper):
                         f"Avature ({base}) returned {response.status_code} at "
                         f"offset={offset} after {MAX_RETRIES} retries"
                     )
-                retry_after = response.headers.get("Retry-After")
-                delay = (
-                    float(retry_after) if retry_after and retry_after.isdigit()
-                    else RETRY_BASE_DELAY * (2 ** attempt)
+                await asyncio.sleep(
+                    seconds if seconds is not None else RETRY_BASE_DELAY * (2 ** attempt)
                 )
-                await asyncio.sleep(delay)
                 continue
             raise ScraperError(
                 f"Avature ({base}) returned {response.status_code} at offset={offset}"

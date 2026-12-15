@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import urljoin, urlparse
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
-from ats_scrapers.fetch import RetryExhaustedError
+from ats_scrapers.fetch import MAX_RETRY_AFTER, RetryExhaustedError, retry_after_seconds
 from ats_scrapers.models import ATSType, EmploymentType, Job, SalaryPeriod
 from ats_scrapers.scrapers._htmltree import parse_html
 from ats_scrapers.scrapers._posting_detail import body_text, fill_missing, job_posting
@@ -319,11 +319,15 @@ class CareerPlugScraper(BaseScraper):
                 continue
             if response.status_code not in _AGAIN:
                 return response
-            wait = response.headers.get("Retry-After") or response.headers.get("retry-after")
-            seconds = float(wait) if isinstance(wait, str) and wait.isdigit() else None
+            seconds = retry_after_seconds(response.headers)
             if response.status_code == 429 and seconds is not None:
                 # Held on the last try too: the other pages behind this pacer wait.
-                self.pacer.hold(url, seconds)
+                self.pacer.hold(url, min(seconds, MAX_RETRY_AFTER))
+            if seconds is not None and seconds > MAX_RETRY_AFTER:
+                raise RetryExhaustedError(
+                    f"{fetch.label}: {url} returned {response.status_code} and asked "
+                    f"to retry after {seconds:,.0f}s"
+                )
             if last:
                 raise RetryExhaustedError(
                     f"{fetch.label}: {url} returned {response.status_code} "

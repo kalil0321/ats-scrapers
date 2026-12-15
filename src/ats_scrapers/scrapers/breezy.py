@@ -207,15 +207,14 @@ class BreezyScraper(BaseScraper):
                         f"BreezyHR returned 403 for {self.company_slug} "
                         f"after {retries} retries"
                     )
-                retry_after = response.headers.get("Retry-After")
-                delay = (
-                    float(retry_after) if retry_after and retry_after.isdigit()
-                    else min(
+                await asyncio.sleep(fetch_layer.retry_after_wait(
+                    response.headers,
+                    min(
                         fetch_layer.DEFAULT_RETRY_BASE_DELAY * 2 ** (attempt - 1),
                         fetch_layer.DEFAULT_MAX_RETRY_DELAY,
-                    )
-                )
-                await asyncio.sleep(delay)
+                    ),
+                    f"BreezyHR returned 403 for {self.company_slug}",
+                ))
                 continue
             try:
                 return response.json()

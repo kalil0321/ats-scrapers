@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 import httpx
 
 from ats_scrapers.exceptions import ScraperError
-from ats_scrapers.fetch import proxy_url_from_env
+from ats_scrapers.fetch import proxy_url_from_env, retry_after_wait
 from ats_scrapers.models import (
     ATSType,
     EmploymentType,
@@ -274,7 +274,7 @@ class PandapeScraper(BaseScraper):
     def _get(self, url: str) -> httpx.Response:
         client = self._detail_client()
         for attempt in range(1, DETAIL_ATTEMPTS + 1):
-            retry_after = None
+            delay = DETAIL_RETRY_DELAY * 2 ** (attempt - 1)
             try:
                 response = client.get(url)
             except httpx.HTTPError as error:
@@ -285,11 +285,11 @@ class PandapeScraper(BaseScraper):
             else:
                 if response.status_code not in _PASSING or attempt == DETAIL_ATTEMPTS:
                     return response
-                retry_after = response.headers.get("Retry-After")
-            time.sleep(
-                float(retry_after) if retry_after and retry_after.isdigit()
-                else DETAIL_RETRY_DELAY * 2 ** (attempt - 1)
-            )
+                delay = retry_after_wait(
+                    response.headers, delay,
+                    f"Pandapé ({self.company_slug}): {url} returned {response.status_code}",
+                )
+            time.sleep(delay)
         raise AssertionError("unreachable")
 
     def _parse_list(self, page_html: str) -> _Page:

@@ -45,7 +45,7 @@ from ats_scrapers.exceptions import (
     PostingClosedError,
     ScraperError,
 )
-from ats_scrapers.fetch import RetryExhaustedError
+from ats_scrapers.fetch import MAX_RETRY_AFTER, RetryExhaustedError
 from ats_scrapers.models import ATSType, EmploymentType, Job, SalaryPeriod, primary_country
 from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
 from ats_scrapers.scrapers._job_places import country_from_name, distinct_places, job_location
@@ -197,7 +197,7 @@ class BiteScraper(BaseScraper):
             raise PostingClosedError(f"BITE posting {url} is gone ({response.status_code})")
         seconds = _retry_after(response.headers)
         if response.status_code == 429 and seconds is not None and self.pacer is not None:
-            self.pacer.hold(url, seconds)
+            self.pacer.hold(url, min(seconds, MAX_RETRY_AFTER))
         if response.status_code != 200:
             raise response_error("BITE", url, response)
         posting = job_posting(response.text)
@@ -361,7 +361,12 @@ class BiteScraper(BaseScraper):
             seconds = _retry_after(response.headers)
             if response.status_code == 429 and seconds is not None:
                 # Held on the last try too: the other sites behind this pacer wait.
-                self.pacer.hold(url, seconds)
+                self.pacer.hold(url, min(seconds, MAX_RETRY_AFTER))
+            if seconds is not None and seconds > MAX_RETRY_AFTER:
+                raise RetryExhaustedError(
+                    f"{fetch.label}: {url} returned {response.status_code} and asked "
+                    f"to retry after {seconds:,.0f}s"
+                )
             if last:
                 break
             if response.status_code != 429 and seconds is not None:
