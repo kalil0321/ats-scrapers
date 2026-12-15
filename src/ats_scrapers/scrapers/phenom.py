@@ -84,6 +84,8 @@ _PAGE_BASE_URL_RE = re.compile(r'"baseUrl"\s*:\s*"(https?://[^"]+)"')
 _DDO_RE = re.compile(r"phApp\.ddo\s*=\s*")
 # A job link's site path and posting id: /{country}/{lang}/job/{id}[/{slug}]
 _JOB_PATH_RE = re.compile(r"^(/[a-z]{2,6}/[a-z]{2})/job/([^/?#]+)")
+# ``raw`` key of the link a listing row gave itself.
+_OWN_LINK = "jobUrl"
 # Values of a served posting's ``postingStatus`` that say it is closed.
 _CLOSED_POSTING_STATUSES = frozenset({"closed", "expired", "filled"})
 # Fields a detail read leaves as the caller's job has them.
@@ -228,9 +230,10 @@ class PhenomScraper(BaseScraper):
         """Read ``job``'s page and return a filled copy: title, location,
         category, dates and the full description. Never mutates ``job``.
 
-        Raises :class:`DetailFetchError` when the answer is not the posting
-        (410 for a removed one) and :class:`PostingClosedError` when the
-        posting's own status says it is closed.
+        Raises :class:`PostingClosedError` when the posting's own status
+        says it is closed, or when its page answers 410 with no job (a
+        removed posting), and :class:`DetailFetchError` when the answer is
+        not the posting otherwise.
         """
         read = self._read_page(job)
         updates = {
@@ -247,8 +250,11 @@ class PhenomScraper(BaseScraper):
         # A removed posting's page answers 410 with no job in its data
         # (``phApp.ddo.jobDetail`` with ``hits: 0``). A live posting asked for
         # under a /{country}/{lang} it is not published in answers the same,
-        # so the path comes from the job's own link. The "job has been filled"
-        # notice is in the markup of every job page, live ones included.
+        # so the path comes from the job's link, and such a page is a closed
+        # posting only at the link the listing row gave itself (``raw``): a
+        # link built from the scraper's site path proves nothing. The "job has
+        # been filled" notice is in the markup of every job page, live ones
+        # included.
         path = urlparse(str(job.url)).path
         match = _JOB_PATH_RE.match(path)
         job_id = (unquote(match.group(2)) if match else "") or job.ats_id or ""
@@ -263,6 +269,15 @@ class PhenomScraper(BaseScraper):
         except httpx.HTTPError as exc:
             raise transport_error("Phenom", url, exc) from exc
         if response.status_code != 200:
+            if (
+                response.status_code == 410
+                and match is not None
+                and _own_link_is(job, site_path, job_id)
+                and _no_job(response.text)
+            ):
+                raise PostingClosedError(
+                    f"Phenom posting {url} is removed: its page answers 410 with no job"
+                )
             raise response_error("Phenom", url, response)
         posting = _posting_of(_page_job_detail(response.text), job_id)
         # The posting's own status says it is closed, with or without its title.
@@ -549,12 +564,16 @@ class PhenomScraper(BaseScraper):
             or "Untitled"
         )
         url = item.get("jobUrl") or item.get("url")
+        raw: dict[str, Any] = {}
         if not url or not isinstance(url, str):
             url = self._job_url(ats_id)
-        elif not url.startswith(("http://", "https://")):
-            url = f"{self.base_url}{url if url.startswith('/') else '/' + url}"
+        else:
+            # The row's own link: only there does a removed posting's page
+            # prove it closed (``get_details``).
+            raw[_OWN_LINK] = url
+            if not url.startswith(("http://", "https://")):
+                url = f"{self.base_url}{url if url.startswith('/') else '/' + url}"
 
-        raw: dict[str, Any] = {}
         for k in ("category", "subCategory", "businessUnit",
                   "jobType", "jobFamily", "remoteType",
                   "jobSeqNo", "internalCategoryName"):
@@ -667,6 +686,24 @@ def _page_job_detail(page: str) -> object:
     except ValueError:
         return None
     return ddo.get("jobDetail") if isinstance(ddo, dict) else None
+
+
+def _own_link_is(job: Job, site_path: str, job_id: str) -> bool:
+    """Whether the listing row's own link (``raw``) is the page at
+    ``site_path`` for ``job_id``."""
+    own = (job.raw or {}).get(_OWN_LINK)
+    match = _JOB_PATH_RE.match(urlparse(own).path) if isinstance(own, str) else None
+    return match is not None and match.group(1) == site_path and unquote(match.group(2)) == job_id
+
+
+def _no_job(page: str) -> bool:
+    """Whether a job page's ``jobDetail`` found no job (``hits: 0``)."""
+    detail = _page_job_detail(page)
+    return (
+        isinstance(detail, dict)
+        and detail.get("hits") == 0
+        and not (detail.get("data") or {}).get("job")
+    )
 
 
 def _titled(posting: dict[str, Any] | None) -> bool:

@@ -162,6 +162,13 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Fixed
 
+- Phenom: `get_details` raises `PostingClosedError` for a removed posting,
+  whose page answers 410 with no job in its data (`hits: 0`), when that page
+  is the link its listing row gave itself, now kept as `raw["jobUrl"]`. A
+  link built from the scraper's site path stays a `DetailFetchError`: a live
+  posting not published under that path answers the same. The body a
+  `DetailFetchError` keeps (2,048 characters) ends before that data on real
+  pages (about 31,000 characters in).
 - jobs.cz: a listing page past a city's last one ends that city's walk. Its
   redirect is no longer followed: the session cookies it sets replaced the
   cookie that asks for the classic listing, and the read failed when the
