@@ -11,6 +11,7 @@ import pytest
 
 from ats_scrapers.exceptions import DetailFetchError, PostingClosedError
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._job_places import job_location
 from ats_scrapers.scrapers.paylocity import PaylocityScraper
 from tests.test_paylocity import BOARD_ID, _detail, _legacy_detail
 
@@ -27,8 +28,7 @@ def _job(ats_id: str | None = f"{BOARD_ID}:{JOB_ID}", **extra: object) -> Job:
         company="Acme",
         ats_type=ATSType.PAYLOCITY,
         ats_id=ats_id,
-        location="Houston, TX, US",
-        **extra,
+        **{"location": "Houston, TX, US", **extra},
     )
 
 
@@ -48,6 +48,50 @@ def test_live_posting_returns_a_filled_copy(httpx_mock) -> None:
     assert read.country_iso == "US"
     assert (read.salary_min, read.salary_max, read.salary_period) == (100000, 130000, "YEAR")
     assert read.ats_id == job.ats_id
+
+
+def _placed_job(location: str, city: str) -> Job:
+    return _job(
+        location=location,
+        lat=29.76,
+        lon=-95.37,
+        locations=[job_location(location, city=city, region="TX", country="US")],
+        region="North America",
+        workplace_type="onsite",
+    )
+
+
+def test_page_naming_another_location_drops_the_old_places(httpx_mock) -> None:
+    httpx_mock.add_response(url=DETAIL_URL, text=_detail())
+
+    read = PaylocityScraper(BOARD_ID).get_details(_placed_job("Houston, TX, US", "Houston"))
+
+    assert read.location == "Austin, TX, US"
+    assert read.country_iso == "US"
+    assert (read.lat, read.lon, read.locations, read.region) == (None, None, None, None)
+    assert read.workplace_type is None
+
+
+def test_page_naming_the_same_location_keeps_its_places(httpx_mock) -> None:
+    httpx_mock.add_response(url=DETAIL_URL, text=_detail())
+    job = _placed_job("Austin, TX, US", "Austin")
+
+    read = PaylocityScraper(BOARD_ID).get_details(job)
+
+    assert (read.lat, read.lon, read.region) == (29.76, -95.37, "North America")
+    assert read.locations == job.locations
+    assert read.workplace_type == "onsite"
+
+
+def test_page_without_a_location_keeps_the_callers(httpx_mock) -> None:
+    httpx_mock.add_response(url=DETAIL_URL, text=_legacy_detail())
+    job = _placed_job("Houston, TX, US", "Houston")
+
+    read = PaylocityScraper(BOARD_ID).get_details(job)
+
+    assert read.location == "Houston, TX, US"
+    assert (read.lat, read.lon) == (29.76, -95.37)
+    assert read.locations == job.locations
 
 
 def test_legacy_page_is_read(httpx_mock) -> None:

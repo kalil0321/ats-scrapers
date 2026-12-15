@@ -22,7 +22,12 @@ from ats_scrapers.exceptions import (
     ScraperError,
 )
 from ats_scrapers.models import ATSType, EmploymentType, Job, SalaryPeriod
-from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
+from ats_scrapers.scrapers._details import (
+    detail_request,
+    response_error,
+    transport_error,
+    with_known,
+)
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -41,6 +46,9 @@ DETAIL_URL = f"{BASE_URL}/Recruiting/Jobs/Details/{{job_id}}"
 _BOARD_NOT_FOUND_PATH = "/recruiting/jobs/jobnotfound"
 _REDIRECTS = frozenset({301, 302, 303, 307, 308})
 _DETAIL_PATH_RE = re.compile(r"/recruiting/jobs/details/(\d+)/?$", re.I)
+_PLACE_FIELDS = (
+    "location", "country_iso", "region", "lat", "lon", "locations", "is_remote", "workplace_type",
+)
 _EMPLOYMENT_TYPE_MAP: dict[str, EmploymentType] = {
     "FULL_TIME": "FULL_TIME",
     "FULLTIME": "FULL_TIME",
@@ -200,13 +208,15 @@ class PaylocityScraper(BaseScraper):
             )
         if response.status_code != 200:
             raise response_error("Paylocity", url, response)
-        read = job.model_copy(deep=True)
+        # The caller's places and attendance come back only while the page
+        # names the same location (``with_known``).
+        read = job.model_copy(deep=True, update=dict.fromkeys(_PLACE_FIELDS))
         try:
             _apply_detail(read, response.text)
         except ScraperError as exc:
             raise response_error("Paylocity", url, response, reason=str(exc)) from exc
         read.fetched_at = datetime.now(tz=UTC)
-        return read
+        return with_known(read, job)
 
     def _parse_listing(self, payload: dict[str, Any]) -> list[Job]:
         rows = payload.get("Jobs")
