@@ -228,9 +228,10 @@ class PhenomScraper(BaseScraper):
         """Read ``job``'s page and return a filled copy: title, location,
         category, dates and the full description. Never mutates ``job``.
 
-        Raises :class:`DetailFetchError` when the answer is not the posting
-        (410 for a removed one) and :class:`PostingClosedError` when the
-        posting's own status says it is closed.
+        Raises :class:`PostingClosedError` when the posting's own status
+        says it is closed, or when its page answers 410 with no job (a
+        removed posting), and :class:`DetailFetchError` when the answer is
+        not the posting otherwise.
         """
         read = self._read_page(job)
         updates = {
@@ -247,8 +248,9 @@ class PhenomScraper(BaseScraper):
         # A removed posting's page answers 410 with no job in its data
         # (``phApp.ddo.jobDetail`` with ``hits: 0``). A live posting asked for
         # under a /{country}/{lang} it is not published in answers the same,
-        # so the path comes from the job's own link. The "job has been filled"
-        # notice is in the markup of every job page, live ones included.
+        # so the path comes from the job's own link, and only then is such a
+        # page a closed posting. The "job has been filled" notice is in the
+        # markup of every job page, live ones included.
         path = urlparse(str(job.url)).path
         match = _JOB_PATH_RE.match(path)
         job_id = (unquote(match.group(2)) if match else "") or job.ats_id or ""
@@ -263,6 +265,10 @@ class PhenomScraper(BaseScraper):
         except httpx.HTTPError as exc:
             raise transport_error("Phenom", url, exc) from exc
         if response.status_code != 200:
+            if response.status_code == 410 and match is not None and _no_job(response.text):
+                raise PostingClosedError(
+                    f"Phenom posting {url} is removed: its page answers 410 with no job"
+                )
             raise response_error("Phenom", url, response)
         posting = _posting_of(_page_job_detail(response.text), job_id)
         # The posting's own status says it is closed, with or without its title.
@@ -667,6 +673,16 @@ def _page_job_detail(page: str) -> object:
     except ValueError:
         return None
     return ddo.get("jobDetail") if isinstance(ddo, dict) else None
+
+
+def _no_job(page: str) -> bool:
+    """Whether a job page's ``jobDetail`` found no job (``hits: 0``)."""
+    detail = _page_job_detail(page)
+    return (
+        isinstance(detail, dict)
+        and detail.get("hits") == 0
+        and not (detail.get("data") or {}).get("job")
+    )
 
 
 def _titled(posting: dict[str, Any] | None) -> bool:

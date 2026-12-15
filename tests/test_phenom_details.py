@@ -1,6 +1,9 @@
 """Phenom ``get_details`` on recorded job pages of www.jobs-ups.com: a live
 posting, a removed one (410) and failures. The bot challenge and the closed
-``postingStatus`` are synthesized: neither was seen live."""
+``postingStatus`` are synthesized: neither was seen live. ``ups_removed_410.html``
+is the page a removed posting answered on 2026-12-15, trimmed: its page data
+keeps the order and size that put ``jobDetail`` past the start of the body a
+``DetailFetchError`` keeps."""
 
 from __future__ import annotations
 
@@ -10,7 +13,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from ats_scrapers.exceptions import DetailFetchError, PostingClosedError
+from ats_scrapers.exceptions import DETAIL_BODY_LIMIT, DetailFetchError, PostingClosedError
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers import PhenomScraper
 
@@ -120,16 +123,42 @@ def test_a_job_without_a_posting_id_is_not_requested(httpx_mock) -> None:
     assert httpx_mock.get_requests() == []
 
 
-def test_removed_posting_answers_410(httpx_mock) -> None:
-    httpx_mock.add_response(url=CLOSED_PAGE, status_code=410, text=_fixture("ups_closed.html"))
+def test_a_removed_postings_410_page_is_a_closed_posting(httpx_mock) -> None:
+    page = _fixture("ups_removed_410.html")
+    assert page.index('"hits":0') > DETAIL_BODY_LIMIT
+    httpx_mock.add_response(url=CLOSED_PAGE, status_code=410, text=page)
+
+    with pytest.raises(PostingClosedError, match="410"):
+        PhenomScraper(UPS).get_details(_job(url=CLOSED_PAGE, ats_id=CLOSED_ID))
+
+
+def test_a_410_under_the_scrapers_own_path_is_not_taken_for_closed(httpx_mock) -> None:
+    """The link names no site path: a live posting not published under the
+    scraper's answers the same page."""
+    httpx_mock.add_response(
+        url=f"{UPS}/ca/en/job/{CLOSED_ID}", status_code=410, text=_fixture("ups_removed_410.html")
+    )
+    scraper = PhenomScraper(UPS, locale="en_ca", country="ca")
+
+    with pytest.raises(DetailFetchError) as excinfo:
+        scraper.get_details(_job(url=f"{UPS}/job/{CLOSED_ID}", ats_id=CLOSED_ID))
+
+    assert excinfo.value.status_code == 410
+    assert excinfo.value.url == f"{UPS}/ca/en/job/{CLOSED_ID}"
+
+
+@pytest.mark.parametrize(
+    "page",
+    ["Gone", _fixture("ups_live.html"), _fixture("incapsula_challenge.html")],
+    ids=["no-page-data", "a-job", "challenge"],
+)
+def test_a_410_whose_page_holds_no_empty_job_detail_is_a_failure(httpx_mock, page) -> None:
+    httpx_mock.add_response(url=CLOSED_PAGE, status_code=410, text=page)
 
     with pytest.raises(DetailFetchError) as excinfo:
         PhenomScraper(UPS).get_details(_job(url=CLOSED_PAGE, ats_id=CLOSED_ID))
 
     assert excinfo.value.status_code == 410
-    assert excinfo.value.url == CLOSED_PAGE
-    assert excinfo.value.body is not None
-    assert '"jobDetail":{"status":200,"hits":0' in excinfo.value.body
 
 
 def test_a_closed_posting_status_is_a_closed_posting(httpx_mock) -> None:
