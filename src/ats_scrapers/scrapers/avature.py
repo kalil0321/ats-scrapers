@@ -83,6 +83,10 @@ MAX_PAGES = 1_000  # Runaway guard; a walk also stops on a page with no new jobs
 # sessions, so a page loads while the next one waits for its turn. At most
 # this many per scraper: a guard against a runaway board, not a budget.
 BROWSER_DETAIL_PAGES = 20_000
+# Sessions a job page is tried in before it is left without text. A session
+# can fail every page for minutes (its proxy address stops connecting, or the
+# challenge comes back), faster than the others load theirs.
+DETAIL_PAGE_SESSIONS = 3
 # Pages a walk asks for ahead of the one it reads, once two pages showed how
 # the search pages: a board of thousands of jobs is otherwise read one page at
 # a time, a page every few seconds. Pages past the end are not read.
@@ -529,7 +533,10 @@ class AvatureScraper(BaseScraper):
         # Sessions free to load a job page: get_description runs in threads.
         self._detail_pool = threading.Condition()
         self._idle_browsers: list[CloudBrowser] | None = None
-        self._warm_browsers: set[int] = set()
+        # Detail sessions that could not load the board.
+        self._left_pool: set[int] = set()
+        # Sessions past the challenge: the board's own read the board.
+        self._warm_browsers: set[int] = {id(cloud_browser)} if cloud_browser is not None else set()
         # The board's first search page, which a new detail session loads first.
         self._board_url: str | None = None
         slug = company_slug.strip()
@@ -561,7 +568,11 @@ class AvatureScraper(BaseScraper):
     def _read_detail_in_pool(self, main: CloudBrowser, job: Job) -> None:
         """Read ``job``'s page in a session no other job page is loading in. A
         detail session that cannot load the board leaves the pool; ``main``
-        never does, so the read always finds one."""
+        never does. A page that does not load is tried in another session, up
+        to DETAIL_PAGE_SESSIONS of them, and the one it failed in is taken last."""
+        sessions = (main, *self.detail_browsers)
+        # Sessions the page did not load in.
+        failed: set[int] = set()
         while True:
             with self._detail_pool:
                 if self._idle_browsers is None:
@@ -569,42 +580,64 @@ class AvatureScraper(BaseScraper):
                     # then the main session. Its provider's pace serves the
                     # listings of boards still being read.
                     self._idle_browsers = [main, *reversed(self.detail_browsers)]
-                while not self._idle_browsers:
+                while (browser := self._take_idle(failed)) is None:
+                    if all(id(each) in failed or id(each) in self._left_pool for each in sessions):
+                        return
                     self._detail_pool.wait()
-                browser = self._idle_browsers.pop()
-            usable = False
+            outcome: bool | None = False
             try:
                 with self._browser_detail_lock:
                     capped = self._browser_details >= BROWSER_DETAIL_PAGES
                 if capped:
-                    usable = True
+                    outcome = True
                     # A failed read: the caller keeps a cached text.
                     raise ScraperError(
                         f"Avature ({self.company_slug}): {BROWSER_DETAIL_PAGES} job pages "
                         "already read in the cloud browser"
                     )
-                usable = self._run_sync(self._read_in_session(browser, job))
-                if usable:
+                outcome = self._run_sync(self._read_in_session(browser, job))
+                if outcome:
                     return
+                if outcome is None or browser is main:
+                    failed.add(id(browser))
+                    if len(failed) >= DETAIL_PAGE_SESSIONS:
+                        return
             finally:
                 with self._detail_pool:
-                    if usable or browser is main:
+                    if outcome:
                         self._idle_browsers.append(browser)
-                    self._detail_pool.notify()
+                    elif outcome is None or browser is main:
+                        self._idle_browsers.insert(0, browser)
+                    else:
+                        self._left_pool.add(id(browser))
+                    # A reader waits for a session its page has not failed in.
+                    self._detail_pool.notify_all()
 
-    async def _read_in_session(self, browser: CloudBrowser, job: Job) -> bool:
-        """Read ``job``'s page in ``browser``; False when it cannot load the board."""
+    def _take_idle(self, failed: set[int]) -> CloudBrowser | None:
+        """The idle session taken next that is not in ``failed``, out of the pool."""
+        idle = self._idle_browsers or []
+        for place in range(len(idle) - 1, -1, -1):
+            if id(idle[place]) not in failed:
+                return idle.pop(place)
+        return None
+
+    async def _read_in_session(self, browser: CloudBrowser, job: Job) -> bool | None:
+        """Read ``job``'s page in ``browser``: False when it cannot load the
+        board, None when the page did not load."""
         if not await self._warm_up(browser, self._board_url or str(job.url)):
             return False
-        await self._read_detail(job, lambda url: self._get_detail_via_browser(browser, url))
+        if not await self._read_detail(
+            job, lambda url: self._get_detail_via_browser(browser, url),
+        ):
+            return None
         return True
 
     async def _warm_up(self, browser: CloudBrowser, url: str) -> bool:
         """Whether ``browser`` can load the board's job pages. A new session's
-        first page can come back as the AWS WAF challenge, so a detail session
-        loads ``url`` first, once more if the challenge had not passed; False
-        when it fails or the challenge stays."""
-        if browser is self.cloud_browser or id(browser) in self._warm_browsers:
+        first page can come back as the AWS WAF challenge, so a session not
+        past it loads ``url`` first, once more if the challenge had not
+        passed; False when it fails or the challenge stays."""
+        if id(browser) in self._warm_browsers:
             return True
         try:
             for _ in range(2):
@@ -614,7 +647,7 @@ class AvatureScraper(BaseScraper):
                 raise ScraperError(f"Avature ({self.company_slug}): the AWS WAF challenge did not pass")
         except Exception as exc:
             logger.warning(
-                "Avature (%s): a detail session could not load the board: %s: %s",
+                "Avature (%s): a session could not load the board: %s: %s",
                 self.company_slug, type(exc).__name__, exc,
             )
             return False
@@ -1097,9 +1130,14 @@ class AvatureScraper(BaseScraper):
                 return None
             self._browser_details += 1
         try:
-            return (await self._render_paced(browser, url)).html
+            page = (await self._render_paced(browser, url)).html
         except Exception:
             return None  # Detail enrichment is best-effort; keep the search row.
+        if _is_waf_challenge(page):
+            # The session passes the challenge again before its next page.
+            self._warm_browsers.discard(id(browser))
+            return None
+        return page
 
     @property
     def reads_in_browser(self) -> bool:
@@ -1147,16 +1185,20 @@ class AvatureScraper(BaseScraper):
     async def _read_detail(
         self, job: Job, get: Callable[[str], Awaitable[str | None]],
     ) -> bool:
-        """Fill ``job`` from its page; False when ``get`` could not load it."""
+        """Fill ``job`` from its page; False when ``get`` could not load it or
+        the body it loads."""
         url = str(job.url)
         page = await get(url)
         if page is None:
             return False
         detail = _parse_detail(page, url)
+        loaded = True
         if detail.widget is not None:
-            detail = _with_widget(detail, await get(detail.widget))
+            body = await get(detail.widget)
+            loaded = body is not None
+            detail = _with_widget(detail, body)
         _apply_detail_to_job(job, detail)
-        return True
+        return loaded
 
     def _read_detail_sync(self, job: Job, get: Callable[[str], str | None]) -> bool:
         """:meth:`_read_detail` with a blocking ``get``."""
@@ -1165,10 +1207,13 @@ class AvatureScraper(BaseScraper):
         if page is None:
             return False
         detail = _parse_detail(page, url)
+        loaded = True
         if detail.widget is not None:
-            detail = _with_widget(detail, get(detail.widget))
+            body = get(detail.widget)
+            loaded = body is not None
+            detail = _with_widget(detail, body)
         _apply_detail_to_job(job, detail)
-        return True
+        return loaded
 
     async def _fetch_page(
         self,

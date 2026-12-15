@@ -1418,6 +1418,100 @@ def test_a_detail_session_left_on_the_challenge_leaves_the_pool() -> None:
     assert len(challenged.requested) == 2
 
 
+_BOARD = "https://acme.avature.net/careers/SearchJobs"
+_BOARD_PAGE = {_BOARD: RenderedPage(html="<html>board</html>", url=_BOARD)}
+
+
+def _jobs_in_pool(scraper: AvatureScraper, urls: list[str]) -> list:
+    scraper._reader = "browser"
+    scraper._board_url = _BOARD
+    return scraper._parse_page(
+        "".join(f'<a href="{url}">Engineer {i}</a>' for i, url in enumerate(urls)),
+        "https://acme.avature.net", "acme",
+    )
+
+
+def test_a_job_page_that_fails_in_a_session_is_read_in_another() -> None:
+    urls = [f"https://acme.avature.net/careers/JobDetail/Engineer/{i}" for i in range(3)]
+    pages = {url: RenderedPage(html=_detail_page(f"Posting {i}."), url=url) for i, url in enumerate(urls)}
+    main = FakeBrowser(pages)
+    # Loads the board but no job page, as when its proxy address stops connecting.
+    failing = FakeBrowser(_BOARD_PAGE)
+    scraper = AvatureScraper("acme", cloud_browser=main, detail_browsers=[failing])
+
+    texts = [scraper.get_description(job) for job in _jobs_in_pool(scraper, urls)]
+
+    assert texts == [f"Posting {i}." for i in range(3)]
+    # Taken last once a page failed in it.
+    assert failing.requested == [_BOARD, urls[0]]
+
+
+def test_a_job_page_whose_body_does_not_load_is_read_in_another_session() -> None:
+    [url], pages = _widget_pages(1)
+    main = FakeBrowser(pages)
+    failing = FakeBrowser({**_BOARD_PAGE, url: pages[url]})
+    scraper = AvatureScraper("acme", cloud_browser=main, detail_browsers=[failing])
+
+    [job] = _jobs_in_pool(scraper, [url])
+
+    assert scraper.get_description(job) == "Posting 0."
+    assert len(failing.requested) == 3
+
+
+def test_a_session_whose_job_page_came_back_as_the_challenge_loads_the_board_again() -> None:
+    urls = [f"https://acme.avature.net/careers/JobDetail/Engineer/{i}" for i in range(2)]
+
+    class ChallengedOnce(FakeBrowser):
+        async def render(self, url: str) -> RenderedPage:
+            if url == urls[0] and url not in self.requested:
+                self.requested.append(url)
+                return RenderedPage(html=_WAF_CHALLENGE_PAGE, url=url)
+            return await super().render(url)
+
+    main = ChallengedOnce({
+        **_BOARD_PAGE,
+        **{url: RenderedPage(html=_detail_page(f"Posting {i}."), url=url) for i, url in enumerate(urls)},
+    })
+    scraper = AvatureScraper("acme", cloud_browser=main)
+
+    texts = [scraper.get_description(job) for job in _jobs_in_pool(scraper, urls)]
+
+    # No other session to read the first page in.
+    assert texts == [None, "Posting 1."]
+    assert main.requested == [urls[0], _BOARD, urls[1]]
+
+
+def test_a_job_page_that_loads_nowhere_is_tried_in_a_few_sessions() -> None:
+    import ats_scrapers.scrapers.avature as av
+
+    url = "https://acme.avature.net/careers/JobDetail/Engineer/0"
+    main, *extra = sessions = [FakeBrowser(_BOARD_PAGE) for _ in range(5)]
+    scraper = AvatureScraper("acme", cloud_browser=main, detail_browsers=extra)
+    [job] = _jobs_in_pool(scraper, [url])
+
+    assert scraper.get_description(job) is None
+    assert sum(url in session.requested for session in sessions) == av.DETAIL_PAGE_SESSIONS
+
+
+def test_job_pages_read_at_once_are_not_lost_to_a_failing_session() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    urls = [f"https://acme.avature.net/careers/JobDetail/Engineer/{i}" for i in range(8)]
+    pages = {url: RenderedPage(html=_detail_page(f"Posting {i}."), url=url) for i, url in enumerate(urls)}
+    load = _SharedLoad()
+    main, good = (_CountedBrowser({**_BOARD_PAGE, **pages}, load) for _ in range(2))
+    failing = _CountedBrowser(_BOARD_PAGE, load)
+    scraper = AvatureScraper("acme", cloud_browser=main, detail_browsers=[failing, good])
+    jobs = _jobs_in_pool(scraper, urls)
+
+    with ThreadPoolExecutor(3) as pool:
+        texts = list(pool.map(scraper.get_description, jobs))
+
+    assert texts == [f"Posting {i}." for i in range(8)]
+    # The first session taken.
+    assert any(url in failing.requested for url in urls)
+
+
 def test_a_board_read_in_the_browser_reads_its_job_pages_in_every_detail_session(
     refused_to_httpcloak,
 ) -> None:
