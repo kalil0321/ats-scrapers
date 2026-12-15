@@ -21,11 +21,15 @@ after a pause, a list page after shorter ones. With ``retry_routes``, it is
 asked for again at once through the next address instead. A vacancy described
 on its own (``get_description``) is read through clients the scraper keeps
 open between such reads, one per address.
+
+A removed vacancy's page answers 404 under the notice that the vacancy is no
+longer available (:meth:`PandapeScraper.get_details`).
 """
 
 from __future__ import annotations
 
 import asyncio
+import html
 import logging
 import math
 import re
@@ -37,7 +41,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 import httpx
 
-from ats_scrapers.exceptions import ScraperError
+from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
 from ats_scrapers.fetch import proxy_url_from_env, retry_after_wait
 from ats_scrapers.models import (
     ATSType,
@@ -47,6 +51,7 @@ from ats_scrapers.models import (
     SalaryPeriod,
     WorkplaceType,
 )
+from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
 from ats_scrapers.scrapers._htmltree import parse_html
 from ats_scrapers.scrapers._posting_detail import body_text, fill_missing, job_posting
 from ats_scrapers.scrapers._posting_fields import finite_number
@@ -86,6 +91,22 @@ _MISSING = frozenset({404})
 _REFUSED = 403
 _PASSING = frozenset({408, 429}) | frozenset(range(500, 600))
 _JOB_PATH = re.compile(r"^/Detail/(\d+)$")
+_DETAIL_ID = re.compile(r"/Detail/(\d+)")
+_HEADING = re.compile(r"<h1\b[^>]*>(.*?)</h1>", re.IGNORECASE | re.DOTALL)
+# The heading of a removed vacancy's 404 page, in the language asked for
+# (Portuguese when the request names none).
+_VACANCY_GONE = frozenset({
+    "esta vaga não está mais disponível",
+    "this job is no longer available",
+    "esta oferta ya no está disponible",
+})
+# The heading of the 404 page of a company with no career page, whether it
+# left the site or never had one.
+_CAREER_PAGE_GONE = frozenset({
+    "a página de carreiras desta empresa não está mais disponível no pandapé.",
+    "the microsite of this company is no longer available in pandapé.",
+    "el microsite de esta empresa ya no está disponible en pandapé.",
+})
 _PLACE = re.compile(r"^(?P<city>.+?)\s+-\s+(?P<region>[A-Z]{2})$")
 _LISTED_DATE = re.compile(r"^(\d{1,2})\s+([a-zç]{3})\.?$", re.IGNORECASE)
 _AMOUNT = re.compile(r"R\$\s*(\d{1,3}(?:\.\d{3})*(?:,\d{2})?)")
@@ -234,6 +255,45 @@ class PandapeScraper(BaseScraper):
         if response.status_code == 200:
             self._read_vacancy(job, response.text)
         return job.description
+
+    def get_details(self, job: Job) -> Job:
+        """Read the vacancy's page once and return a copy of ``job`` with its
+        description, company, place, employment type, posting time and pay.
+        Never mutates ``job`` and never retries.
+
+        Raises :class:`PostingClosedError` when the page answers 404 under
+        the notice that the vacancy is no longer available, and
+        :class:`DetailFetchError` when it is not the vacancy: the 404 of a
+        company with no career page carries the error code
+        ``career_page_gone``.
+        """
+        found = _DETAIL_ID.search(str(job.url))
+        job_id = job.ats_id or (found.group(1) if found else None)
+        if not job_id or not job_id.isdigit():
+            raise DetailFetchError(
+                f"Pandapé job has no vacancy number: {job.url}", status_code=None, url=str(job.url),
+            )
+        url = JOB_URL.format(slug=self.company_slug, job_id=job_id)
+        try:
+            response = detail_request(self, url)
+        except httpx.HTTPError as exc:
+            raise transport_error("Pandapé", url, exc) from exc
+        if response.status_code == 404:
+            heading = _heading(response.text)
+            if heading in _VACANCY_GONE:
+                raise PostingClosedError(f"Pandapé vacancy {url}: {heading}")
+            if heading in _CAREER_PAGE_GONE:
+                raise response_error(
+                    "Pandapé", url, response,
+                    reason="404 for a company with no career page", error_code="career_page_gone",
+                )
+        if response.status_code != 200:
+            raise response_error("Pandapé", url, response)
+        if not _posting(response.text) and _printed_text(response.text, job_id) is None:
+            raise response_error("Pandapé", url, response, reason="a page without the vacancy")
+        read = job.model_copy(deep=True, update={"ats_id": job_id})
+        self._read_vacancy(read, response.text)
+        return read
 
     def _vacancy_page(self, url: str) -> httpx.Response:
         """A vacancy page, refusals moved past or waited out as in :meth:`_detail`."""
@@ -488,7 +548,7 @@ class PandapeScraper(BaseScraper):
         return response
 
     def _read_vacancy(self, job: Job, page: str) -> None:
-        posting = job_posting(page)
+        posting = _posting(page)
         if not posting:
             if job.ats_id:
                 job.description = _printed_text(page, job.ats_id)
@@ -771,6 +831,18 @@ def _printed_text(page_html: str, job_id: str) -> str | None:
         elif node.tag == "a" and node.attrs.get("href", "").split("?")[0] == apply_path:
             is_vacancy = True
     return text if is_vacancy else None
+
+
+def _posting(page_html: str) -> dict[str, Any]:
+    """The page's schema.org posting; some pages encode the ``+`` of its script type."""
+    return job_posting(page_html.replace("ld&#x2B;json", "ld+json"))
+
+
+def _heading(page_html: str) -> str:
+    """The first heading of a page, decoded and lowercased."""
+    found = _HEADING.search(page_html)
+    text = html.unescape(re.sub(r"<[^>]+>", "", found.group(1))) if found else ""
+    return " ".join(text.split()).casefold()
 
 
 def _site_name(tree: Node) -> str | None:
