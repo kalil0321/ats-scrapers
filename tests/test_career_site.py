@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 
 from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
 from ats_scrapers.models import ATSType, Job
-from ats_scrapers.scrapers import CareerSiteScraper
+from ats_scrapers.scrapers import CareerSiteScraper, _sitemap_postings
 from ats_scrapers.scrapers.base import ScraperRegistry
 
 HOST = "https://careers.example.com"
@@ -342,6 +344,52 @@ def test_a_site_asking_a_long_wait_fails_the_page_at_once(httpx_mock) -> None:
 
     # The other pages behind the pacer wait no longer than a minute.
     assert pacer.held == [(PAGE_A, 60.0)]
+
+
+def test_a_refused_try_goes_out_again_at_once_through_the_next_route(httpx_mock, monkeypatch) -> None:
+    monkeypatch.setattr(_sitemap_postings, "DETAIL_CONCURRENCY", 1)
+    pacer = _Pacer()
+    scraper = CareerSiteScraper(PREFIX, sitemap=SITEMAP, proxy="http://a.test:1", pacer=pacer)  # type: ignore[arg-type]
+    scraper.retry_routes = ["http://b.test:1"]
+    fetchers = []
+    make = scraper.make_fetcher
+
+    def keep(**overrides):
+        fetchers.append(make(**overrides))
+        return fetchers[-1]
+
+    monkeypatch.setattr(scraper, "make_fetcher", keep)
+    sent: list[tuple[str, str | None]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        sent.append((url, fetchers[-1].proxy))
+        if url == SITEMAP:
+            return httpx.Response(200, text=_urlset(PAGE_A, PAGE_B))
+        if len(sent) == 2:
+            return httpx.Response(429)
+        return httpx.Response(200, text=_page())
+
+    for url in (SITEMAP, PAGE_A, PAGE_B):
+        httpx_mock.add_callback(answer, url=url, is_reusable=True)
+    sleeps: list[float] = []
+
+    async def record(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", record)
+
+    assert len(scraper.fetch()) == 2
+    # The next page stays on the route that answered.
+    assert sent == [
+        (SITEMAP, "http://a.test:1"),
+        (PAGE_A, "http://a.test:1"),
+        (PAGE_A, "http://b.test:1"),
+        (PAGE_B, "http://b.test:1"),
+    ]
+    assert sleeps == []
+    # The route left behind refused: the pacer is neither held nor slowed.
+    assert (pacer.held, pacer.slowed) == ([], [])
 
 
 def test_get_details_reads_the_page(httpx_mock) -> None:

@@ -46,6 +46,7 @@ from ats_scrapers.fetch import retry_after_wait
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._htmltree import parse_html
 from ats_scrapers.scrapers._posting_detail import body_text, job_posting
+from ats_scrapers.scrapers._routes import AsyncClients, Routes, client_options
 from ats_scrapers.scrapers._skill_tags import skill_tags
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -165,22 +166,37 @@ class ProgramathorScraper(BaseScraper):
             or _resolve_proxy_url(os.environ.get("PROXY"))
         )
         self.max_pages = max_pages
+        self._routes: Routes | None = None
+
+    def _clients(self) -> AsyncClients:
+        # Made on first use: ``retry_routes`` is set after construction.
+        if self._routes is None:
+            self._routes = Routes("Programathor", self.proxy_url, self.retry_routes)
+
+        def build(address: str | None) -> httpx.AsyncClient:
+            client_kwargs: dict[str, Any] = {
+                "timeout": self.timeout,
+                "follow_redirects": True,
+                **client_options(address),
+            }
+            if address:
+                # Some residential-proxy providers terminate TLS with a
+                # CA chain that isn't always in the system trust store;
+                # the requests carry no PII so disabling verify is
+                # acceptable here. (httpx warns once.)
+                client_kwargs["verify"] = False
+            return httpx.AsyncClient(**client_kwargs)
+
+        return AsyncClients(self._routes, build)
 
     def get_description(self, job: Job) -> str | None:
         if job.description:
             return job.description
 
         async def run() -> str | None:
-            client_kwargs: dict[str, Any] = {
-                "timeout": self.timeout,
-                "follow_redirects": True,
-            }
-            if self.proxy_url:
-                client_kwargs["proxy"] = self.proxy_url
-                client_kwargs["verify"] = False
-            async with httpx.AsyncClient(**client_kwargs) as client:
+            async with self._clients() as clients:
                 sem = asyncio.Semaphore(1)
-                await self._enrich_description(client, sem, job)
+                await self._enrich_description(clients, sem, job)
             return job.description
 
         return self._run_sync(run())
@@ -198,19 +214,7 @@ class ProgramathorScraper(BaseScraper):
                     seen_ids.add(j.ats_id)
                     jobs.append(j)
 
-        client_kwargs: dict[str, Any] = {
-            "timeout": self.timeout,
-            "follow_redirects": True,
-        }
-        if self.proxy_url:
-            client_kwargs["proxy"] = self.proxy_url
-            # Some residential-proxy providers terminate TLS with a
-            # CA chain that isn't always in the system trust store;
-            # the requests carry no PII so disabling verify is
-            # acceptable here. (httpx warns once.)
-            client_kwargs["verify"] = False
-
-        async with httpx.AsyncClient(**client_kwargs) as client:
+        async with self._clients() as clients:
             sem = asyncio.Semaphore(MAX_CONCURRENCY)
 
             # Find the highest page that still returns content. Pages
@@ -220,7 +224,7 @@ class ProgramathorScraper(BaseScraper):
             consecutive_empty = 0
             page = 1
             while page <= self.max_pages and consecutive_empty < 3:
-                page_jobs = await self._fetch_page(client, sem, page)
+                page_jobs = await self._fetch_page(clients, sem, page)
                 new_count = sum(1 for j in page_jobs if j.ats_id not in seen_ids)
                 await absorb(page_jobs)
                 if new_count == 0:
@@ -231,18 +235,18 @@ class ProgramathorScraper(BaseScraper):
             if self.include_descriptions and jobs:
                 detail_sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
                 await asyncio.gather(*(
-                    self._enrich_description(client, detail_sem, job) for job in jobs
+                    self._enrich_description(clients, detail_sem, job) for job in jobs
                 ))
         return jobs
 
     async def _enrich_description(
         self,
-        client: httpx.AsyncClient,
+        clients: AsyncClients,
         sem: asyncio.Semaphore,
         job: Job,
     ) -> None:
         try:
-            text = await self._request_html(client, sem, str(job.url))
+            text = await self._request_html(clients, sem, str(job.url))
         except ScraperError:
             return
         description, skills = _detail_fields(text)
@@ -252,23 +256,24 @@ class ProgramathorScraper(BaseScraper):
 
     async def _fetch_page(
         self,
-        client: httpx.AsyncClient,
+        clients: AsyncClients,
         sem: asyncio.Semaphore,
         page: int,
     ) -> list[Job]:
         url = f"{API_ROOT}/jobs?page={page}"
-        text = await self._request_html(client, sem, url)
+        text = await self._request_html(clients, sem, url)
         return list(self._parse_listing(text))
 
     async def _request_html(
         self,
-        client: httpx.AsyncClient,
+        clients: AsyncClients,
         sem: asyncio.Semaphore,
         url: str,
     ) -> str:
         last_exc: Exception | None = None
         for attempt in range(1, MAX_RETRIES + 1):
             async with sem:
+                used, client = clients.current()
                 try:
                     response = await client.get(
                         url, headers={
@@ -285,11 +290,15 @@ class ProgramathorScraper(BaseScraper):
                         raise ScraperError(
                             f"Programathor fetch failed for {url}: {exc}"
                         ) from exc
-                    await asyncio.sleep(RETRY_BASE_DELAY * attempt)
+                    if not clients.move_on(used, url, f"failed: {type(exc).__name__}"):
+                        await asyncio.sleep(RETRY_BASE_DELAY * attempt)
                     continue
             if response.status_code == 200:
                 return response.text
             if response.status_code == 403:
+                # Another address may be Brazilian.
+                if attempt < MAX_RETRIES and clients.move_on(used, url, "returned 403"):
+                    continue
                 raise ScraperError(
                     f"Programathor returned 403 for {url} — site geo-blocks "
                     "non-Brazilian IPs; set the PROXY env variable or pass "
@@ -301,6 +310,8 @@ class ProgramathorScraper(BaseScraper):
                         f"Programathor returned {response.status_code} for "
                         f"{url} after {MAX_RETRIES} retries"
                     )
+                if clients.move_on(used, url, f"returned {response.status_code}"):
+                    continue
                 await asyncio.sleep(retry_after_wait(
                     response.headers,
                     RETRY_BASE_DELAY * (2 ** attempt),

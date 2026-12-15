@@ -26,15 +26,16 @@ Three quirks to handle:
   - Blocks partway through a run: through the proxy, jobs.ch starts
     answering 403 to every request partway through a run and keeps
     doing so for minutes. A 403 after the first answered request
-    pauses every search request, reopens the connections, retries the
-    request and paces the rest of the run, slower after each new
-    block. A block that outlasts every pause fails the fetch: the
-    newest windows hold most of the board, so skipping one would
-    publish a fraction of it. Detail requests share the pacing and the
-    pauses of their route, including across threads: a 403 on every
-    route, from one that answered before, waits for the block to lift
-    and asks again. A detail block that outlasts every pause ends the
-    detail requests over that route.
+    pauses every search request over its route, reopens the route's
+    connections and paces the rest of the run over it, slower after
+    each new block. The request goes out again at once through another
+    route no block holds, else after the pause. A block that outlasts
+    every pause fails the fetch: the newest windows hold most of the
+    board, so skipping one would publish a fraction of it. Detail
+    requests share the pacing and the pauses of their route, including
+    across threads: a 403 on every route, from one that answered
+    before, waits for the block to lift and asks again. A detail block
+    that outlasts every pause ends the detail requests over that route.
 
   - Deep-pagination cap: ``start>=2000`` always returns 422
     regardless of IP, so one query reads at most 2 000 of the ~38 000
@@ -50,7 +51,11 @@ Three quirks to handle:
 ``proxies`` spreads the search and the detail requests over several routes,
 each with its own pacing and pauses: a block on one address holds only that
 address. A route refused at its first search request leaves the search while
-another route is still open.
+another route is still open. Without ``proxies``, the search keeps to one
+route of ``proxy`` and ``retry_routes`` until it is blocked or fails, then
+moves to the next one, and detail requests try them in turn. Over several
+routes, a search request that fails at the network, or meets a rate limit or a
+server error, goes out again at once through another route.
 
 Single-source scraper: ``company_slug`` is informational and ignored.
 """
@@ -70,8 +75,9 @@ from urllib.parse import quote
 
 import httpx
 
+from ats_scrapers import fetch as fetch_layer
 from ats_scrapers.exceptions import ScraperError
-from ats_scrapers.fetch import Fetcher, FetchResponse, proxy_url_from_env
+from ats_scrapers.fetch import Fetcher, FetchResponse, RetryExhaustedError, proxy_url_from_env
 from ats_scrapers.models import ATSType, Job, WorkloadPercentages
 from ats_scrapers.scrapers._htmltree import parse_html
 from ats_scrapers.scrapers._posting_detail import body_text, fill_missing, job_posting
@@ -117,10 +123,11 @@ _DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 # that ignores the date filter would split until one-second windows.
 MAX_DATE_WINDOWS = 1_000
 
-# Seconds every search request waits after a 403 that follows an answered
-# request, one entry per refusal in a row. A block lifts once the
-# address's request rate has dropped, which takes minutes.
-BLOCK_PAUSES = (30.0, 60.0, 120.0, 300.0, 300.0)
+# Seconds every search request over a route waits after a 403 that follows an
+# answered request, one entry per refusal in a row. A block lifts once the
+# address's request rate has dropped, which takes minutes; each pause is at most
+# fetch.MAX_RETRY_AFTER, and a longer block makes the route leave or fails the read.
+BLOCK_PAUSES = (30.0, 60.0)
 # Search requests per second after the first block, the second, and any later.
 PACED_RATES = (2.0, 1.0, 0.5)
 # Requests per second each route starts at when they are spread over several:
@@ -130,8 +137,23 @@ SPREAD_RATE = 1.0
 
 
 class _PinLostError(Exception):
-    """The route a search's pages go through left the search: the search is
-    read again from its first page through another route."""
+    """The route a search's pages go through left the search, or met a block
+    or a failure while another route is free: the search is read again from
+    its first page through ``lane``, or another route."""
+
+    def __init__(self, lane: _Lane | None = None) -> None:
+        super().__init__()
+        self.lane = lane
+
+
+class _RouteFailedError(Exception):
+    """A search request failed over its route, at the network or with a rate
+    limit or a server error."""
+
+    def __init__(self, lane: _Lane, error: RetryExhaustedError) -> None:
+        super().__init__(str(error))
+        self.lane = lane
+        self.error = error
 
 
 class _BlockedError(Exception):
@@ -187,6 +209,11 @@ class _Throttle:
 
     def paused_since(self, sent_at: float) -> bool:
         return sent_at < self._paused_at
+
+    def held(self) -> bool:
+        """Whether a pause holds the requests over this route."""
+        with self._lock:
+            return time.monotonic() < self._resume_at
 
     def ready_at(self) -> float:
         """When the next request over this route may start."""
@@ -277,11 +304,15 @@ class _Lane:
 
 
 class _Search:
-    """The routes the search requests of one fetch are spread over."""
+    """The routes the search requests of one fetch go through: spread over
+    all of them, or with ``failover`` one at a time."""
 
-    def __init__(self, lanes: list[_Lane], *, via_proxy: bool) -> None:
+    def __init__(self, lanes: list[_Lane], *, via_proxy: bool, failover: bool = False) -> None:
         self.lanes = lanes
         self.via_proxy = via_proxy
+        self.failover = failover
+        # Failing over, the route that carries the requests.
+        self.active = 0
         # Whether this fetch's search has been answered over any route.
         self.answered = False
         # The route that answered each query's first page reads its other
@@ -292,10 +323,32 @@ class _Search:
 
     @property
     def spread(self) -> bool:
-        return len(self.lanes) > 1
+        return len(self.lanes) > 1 and not self.failover
 
     def open_lanes(self) -> list[_Lane]:
         return [lane for lane in self.lanes if not lane.dropped]
+
+    def elsewhere(self, lane: _Lane) -> bool:
+        """Whether another open route can take a request no pause holds."""
+        return any(other is not lane and not other.throttle.held() for other in self.open_lanes())
+
+    def other(self, lane: _Lane) -> _Lane | None:
+        """The open route other than ``lane`` to send a request through, one no
+        pause holds first. Failing over, the next requests go through it too."""
+        others = [other for other in self.open_lanes() if other is not lane]
+        if not others:
+            return None
+        now = time.monotonic()
+        count = len(self.lanes)
+        chosen = min(others, key=lambda other: (
+            other.throttle.held(),
+            (other.index - lane.index) % count
+            if self.failover else max(other.throttle.ready_at(), now),
+            other.load,
+        ))
+        if self.failover and self.active == lane.index:
+            self.active = chosen.index
+        return chosen
 
     def drop(self, lane: _Lane, reason: str) -> None:
         if not lane.dropped:
@@ -308,19 +361,32 @@ class _Search:
     async def send(
         self, query: dict[str, Any], *, prefer: _Lane | None = None,
     ) -> tuple[_Lane, float, FetchResponse]:
-        """Send one search request over ``prefer`` while it is open, else
-        over the open route that can send it first."""
+        """Send one search request over ``prefer`` while it is open, else over
+        the active route when failing over, else over the open route that can
+        send it first. Over several routes, a failure raises
+        :class:`_RouteFailedError`."""
         lane = prefer
         if lane is None or lane.dropped:
-            lanes = self.open_lanes()
-            shift = next(self._turns) % len(lanes)
-            now = time.monotonic()
-            lane = min(
-                lanes[shift:] + lanes[:shift],
-                key=lambda lane: (max(lane.throttle.ready_at(), now), lane.load),
-            )
-        sent_at, response = await lane.send(query)
+            lane = self._pick()
+        try:
+            sent_at, response = await lane.send(query)
+        except RetryExhaustedError as exc:
+            if len(self.lanes) == 1:
+                raise
+            raise _RouteFailedError(lane, exc) from exc
         return lane, sent_at, response
+
+    def _pick(self) -> _Lane:
+        lanes = self.open_lanes()
+        if self.failover:
+            active = self.lanes[self.active]
+            return (self.other(active) or lanes[0]) if active.dropped else active
+        shift = next(self._turns) % len(lanes)
+        now = time.monotonic()
+        return min(
+            lanes[shift:] + lanes[:shift],
+            key=lambda lane: (max(lane.throttle.ready_at(), now), lane.load),
+        )
 
 
 async def _gather(coros: list[Coroutine[Any, Any, None]]) -> None:
@@ -405,7 +471,7 @@ class JobsChScraper(BaseScraper):
         # 403-blocked, the same probe-then-proxy escalation runs once,
         # and every subsequent seed reuses the resulting proxy_url.
         try:
-            return await self._fetch_all([self.proxy], via_proxy=False)
+            return await self._fetch_all([self.proxy, *self._retry_routes()], via_proxy=False)
         except _BlockedError:
             pass
 
@@ -446,14 +512,19 @@ class JobsChScraper(BaseScraper):
         async with contextlib.AsyncExitStack() as stack:
             lanes: list[_Lane] = []
             for index, route in enumerate(routes):
-                fetcher = self.make_fetcher(proxy=route)
+                # A lane keeps to its route: the pages of one search come from
+                # one address. Over several, a failed request goes out again at
+                # once through another lane.
+                fetcher = self.make_fetcher(
+                    proxy=route, routes=None, retries=1 if len(routes) > 1 else None,
+                )
                 # A ``None`` route is the direct-IP probe: it must not fall back
                 # to the env proxy (the Fetcher's default), which is kept for
                 # the explicit 403 escalation in :meth:`afetch`.
                 fetcher.proxy = route
                 await stack.enter_async_context(fetcher)
                 lanes.append(_Lane(fetcher, self._throttle(route), index))
-            search = _Search(lanes, via_proxy=via_proxy)
+            search = _Search(lanes, via_proxy=via_proxy, failover=self.routes is None)
             first = await self._fetch_page(search, start=0)
             total = int(first.get("total_hits") or 0)
 
@@ -487,7 +558,7 @@ class JobsChScraper(BaseScraper):
                 await self._drain(search, params, first, absorb)
                 log.info("jobs.ch: query=%s → total %d unique rows", seed, len(all_jobs))
 
-        self._detail_route = routes[0]
+        self._detail_route = routes[search.active]
         if self.include_descriptions and all_jobs:
             await self._enrich_descriptions(all_jobs)
         return all_jobs
@@ -556,7 +627,8 @@ class JobsChScraper(BaseScraper):
             payload = await self._fetch_page(search, start=offset, params=params)
             absorb(payload.get("documents") or [])
 
-        for _ in search.lanes:
+        # A route loses the search when it leaves, or at a block or a failure.
+        for _ in range(len(search.lanes) * (len(BLOCK_PAUSES) + 1)):
             absorb(first.get("documents") or [])
             total = int(first.get("total_hits") or 0)
             if total <= PER_PAGE:
@@ -566,9 +638,9 @@ class JobsChScraper(BaseScraper):
             try:
                 await _gather([one(PER_PAGE * i) for i in range(1, page_count)])
                 return
-            except _PinLostError:
-                first = await self._fetch_page(search, start=0, params=params)
-        raise ScraperError(f"jobs.ch: every route that read the search {params} left it")
+            except _PinLostError as lost:
+                first = await self._fetch_page(search, start=0, params=params, prefer=lost.lane)
+        raise ScraperError(f"jobs.ch: the routes that read the search {params} kept losing it")
 
     async def _enrich_descriptions(self, jobs: list[Job]) -> None:
         """Fill descriptions, reading a job on the other route when one answers 403.
@@ -576,9 +648,9 @@ class JobsChScraper(BaseScraper):
         Refused on every route, by one that answered before, the job waits for
         that route's block to lift and is asked again.
         """
-        routes = self.routes or list(
-            dict.fromkeys([self._detail_route, self.proxy, proxy_url_from_env()])
-        )
+        routes = self.routes or list(dict.fromkeys(
+            [self._detail_route, self.proxy, proxy_url_from_env(), *self._retry_routes()]
+        ))
         clients: dict[str | None, httpx.AsyncClient] = {}
 
         async with contextlib.AsyncExitStack() as stack:
@@ -627,6 +699,11 @@ class JobsChScraper(BaseScraper):
                         )
 
             await fill_missing(jobs, enrich, DETAIL_CONCURRENCY)
+
+    def _retry_routes(self) -> list[str]:
+        """``retry_routes`` other than this scraper's own ``proxy``."""
+        own = self.proxy or ""
+        return [route for route in dict.fromkeys(self.retry_routes or ()) if route != own]
 
     def _detail_order(self, routes: list[str | None]) -> list[str | None]:
         """The routes in the order a posting tries them.
@@ -697,17 +774,39 @@ class JobsChScraper(BaseScraper):
         *,
         start: int,
         params: dict[str, str] | None = None,
+        prefer: _Lane | None = None,
     ) -> dict[str, Any]:
         query: dict[str, Any] = {"start": start, "rows": PER_PAGE, **(params or {})}
         pin = tuple(sorted((params or {}).items()))
-        # The shared Fetcher owns retries/backoff for 429/5xx and
-        # network errors. 403 (address blocked) and 422 (past the
+        failures = 0
+        # The shared Fetcher owns retries/backoff for 429/5xx and network
+        # errors over one route; over several, a failed request goes out
+        # again through another one. 403 (address blocked) and 422 (past the
         # deep-pagination cap) are provider quirks handled here.
         while True:
             pinned = search.pinned.get(pin) if start else None
             if pinned is not None and pinned.dropped:
                 raise _PinLostError
-            lane, sent_at, response = await search.send(query, prefer=pinned)
+            try:
+                lane, sent_at, response = await search.send(query, prefer=pinned or prefer)
+            except _RouteFailedError as failed:
+                failures += 1
+                prefer = search.other(failed.lane)
+                if failures >= max(len(search.lanes), fetch_layer.DEFAULT_RETRIES):
+                    raise failed.error from failed.error.__cause__
+                if prefer is None:
+                    # The last open route: sent again over it after a short
+                    # backoff, as a fetcher of its own would.
+                    await asyncio.sleep(min(
+                        fetch_layer.DEFAULT_RETRY_BASE_DELAY * 2 ** (failures - 1),
+                        fetch_layer.DEFAULT_MAX_RETRY_DELAY,
+                    ))
+                    continue
+                log.info("jobs.ch: %s; sent again through another route", failed.error)
+                if pinned is not None:
+                    raise _PinLostError(prefer) from None
+                continue
+            prefer = None
             throttle = lane.throttle
             if response.status_code == 403 and lane.dropped:
                 # Refused on a route that left the search while this waited.
@@ -718,7 +817,7 @@ class JobsChScraper(BaseScraper):
                 if not start:
                     search.pinned[pin] = lane
                 break
-            if search.spread and not lane.answered and len(search.open_lanes()) > 1:
+            if not lane.answered and len(search.open_lanes()) > 1:
                 # Refused outright: the other routes read on.
                 throttle.refused_outright = True
                 search.drop(lane, f"403 at its first search request (start={start})")
@@ -726,27 +825,31 @@ class JobsChScraper(BaseScraper):
             if not search.via_proxy and not search.answered:
                 # The address is refused outright (datacenter IPs).
                 raise _BlockedError(f"jobs.ch returned 403 at start={start}")
-            if throttle.paused_since(sent_at):
-                continue
-            if throttle.spent:
-                message = (
-                    f"jobs.ch returned 403 at start={start} {params or {}} "
-                    f"after pausing {sum(BLOCK_PAUSES):.0f}s for the block to lift"
+            if not throttle.paused_since(sent_at):
+                if throttle.spent:
+                    message = (
+                        f"jobs.ch returned 403 at start={start} {params or {}} "
+                        f"after pausing {sum(BLOCK_PAUSES):.0f}s for the block to lift"
+                    )
+                    if len(search.open_lanes()) > 1:
+                        search.drop(lane, message)
+                        continue
+                    if search.via_proxy:
+                        raise ScraperError(message)
+                    raise _BlockedError(message)
+                pause = throttle.pause()
+                log.warning(
+                    "jobs.ch: 403 at start=%d %s on route %d of %d; pausing its search "
+                    "requests for %.0fs",
+                    start, params or {}, lane.index + 1, len(search.lanes), pause,
                 )
-                if len(search.open_lanes()) > 1:
-                    search.drop(lane, message)
-                    continue
-                if search.via_proxy:
-                    raise ScraperError(message)
-                raise _BlockedError(message)
-            pause = throttle.pause()
-            log.warning(
-                "jobs.ch: 403 at start=%d %s on route %d of %d; pausing its search "
-                "requests for %.0fs",
-                start, params or {}, lane.index + 1, len(search.lanes), pause,
-            )
-            # A rotating proxy hands new connections a new exit address.
-            lane.reopen = True
+                # A rotating proxy hands new connections a new exit address.
+                lane.reopen = True
+            if search.elsewhere(lane):
+                prefer = search.other(lane)
+                if pinned is not None:
+                    # Its other pages would wait out the pause.
+                    raise _PinLostError(prefer)
         if response.status_code == 422:
             if start == 0:
                 # The first page of a search is never past the cap: the

@@ -33,6 +33,13 @@ Workday's Cloudflare front answers many plain Python clients with an HTTP 429
 bot challenge, depending on the TLS fingerprint and the address. Requests go
 through ``httpcloak`` (browser TLS) when it is installed, through httpx
 otherwise, and through httpx with the caller's ``transport`` when one is given.
+
+A search refused (403, 429, a bot challenge), answered with a server error or
+cut at the network goes again at once through the next of ``retry_routes``,
+and the board's later requests, descriptions included, stay there. Without
+another route, the search is sent again after a backoff, and a bot challenge
+ends the read. A description refused (429, a bot challenge) or cut moves on
+the same way; without another route it is not sent again.
 """
 
 from __future__ import annotations
@@ -495,7 +502,19 @@ class WorkdayScraper(BaseScraper):
             return None
         return proxies.get("https") or proxies.get("all")
 
-    def _listing_client(self, url: str) -> httpx.AsyncClient | _AsyncCloakClient:
+    def _listing_routes(self) -> list[str | None]:
+        """``None`` for the scraper's own route, then the other addresses of
+        ``retry_routes``. A transport carries every request alone."""
+        if self.transport is not None:
+            return [None]
+        own = self.proxy or ""
+        return [None, *(route for route in dict.fromkeys(self.retry_routes or ()) if route != own)]
+
+    def _listing_client(
+        self, url: str, route: str | None = None
+    ) -> httpx.AsyncClient | _AsyncCloakClient:
+        """The listing client through ``route``, a proxy URL or ``""`` for a
+        direct connection; ``None`` is ``proxy`` or the environment's."""
         if self.transport is not None:
             return httpx.AsyncClient(
                 timeout=self.timeout,
@@ -503,10 +522,16 @@ class WorkdayScraper(BaseScraper):
                 transport=borrowed_transport(self.transport),
             )
         if self._uses_cloak():
-            return _AsyncCloakClient(
-                _CloakClient(timeout=self.timeout, proxy=self._cloak_proxy(url))
-            )
-        return httpx.AsyncClient(timeout=self.timeout, follow_redirects=True, proxy=self.proxy)
+            proxy = self._cloak_proxy(url) if route is None else route or None
+            return _AsyncCloakClient(_CloakClient(timeout=self.timeout, proxy=proxy))
+        if route is None:
+            return httpx.AsyncClient(timeout=self.timeout, follow_redirects=True, proxy=self.proxy)
+        return httpx.AsyncClient(
+            timeout=self.timeout,
+            follow_redirects=True,
+            proxy=route or None,
+            trust_env=route != "",
+        )
 
     def close(self) -> None:
         """Release the connection ``get_description`` keeps open.
@@ -527,7 +552,12 @@ class WorkdayScraper(BaseScraper):
         display_company: str,
         detail_prefix: str,
     ) -> list[Job]:
-        async with self._listing_client(api) as client:
+        routes = _ListingRoutes(
+            f"Workday ({self.company_slug})",
+            self._listing_routes(),
+            lambda route: self._listing_client(api, route),
+        )
+        async with routes as client:
             sem = asyncio.Semaphore(MAX_CONCURRENCY)
             seen: set[str] = set()
             all_jobs: list[Job] = []
@@ -563,7 +593,7 @@ class WorkdayScraper(BaseScraper):
 
     async def _enrich_details(
         self,
-        client: httpx.AsyncClient | _AsyncCloakClient,
+        client: _ListingRoutes | httpx.AsyncClient | _AsyncCloakClient,
         sem: asyncio.Semaphore,
         detail_prefix: str,
         jobs: list[Job],
@@ -577,7 +607,9 @@ class WorkdayScraper(BaseScraper):
         ``locationsText`` is only a rollup string like ``"2 Locations"``.
 
         Detail failures stay non-fatal: a blocked/moved single posting should
-        not discard the listing row or the rest of the tenant.
+        not discard the listing row or the rest of the tenant. A refused or
+        cut request goes again through the next route; refused on every
+        attempt, it stops the descriptions still missing.
         """
         targets = [
             j for j in jobs
@@ -594,20 +626,9 @@ class WorkdayScraper(BaseScraper):
                 return
             url = f"{detail_prefix}{external_path}"
             async with sem:
-                if refused:
-                    return
-                if self.pacer is not None:
-                    try:
-                        await self.pacer.wait(url, timeout=self._remaining())
-                    except TimeoutError:
-                        return
-                    # Another description may have been refused meanwhile.
-                    if refused:
-                        return
-                try:
-                    response = await client.get(url, headers=DETAIL_HEADERS)
-                except httpx.HTTPError:
-                    return
+                response = await self._description_answer(client, url, refused)
+            if response is None:
+                return
             if response.status_code == 429 or _challenged(response):
                 refused.append(response.status_code)
                 return
@@ -627,9 +648,43 @@ class WorkdayScraper(BaseScraper):
                 self.company_slug, refused[0],
             )
 
+    async def _description_answer(
+        self,
+        client: _ListingRoutes | httpx.AsyncClient | _AsyncCloakClient,
+        url: str,
+        refused: list[int],
+    ) -> Any | None:
+        """The answer to a description request; None when none came, or when
+        another description was ``refused`` meanwhile."""
+        routes = client if isinstance(client, _ListingRoutes) else None
+        for attempt in range(MAX_RETRIES):
+            if refused:
+                return None
+            if self.pacer is not None:
+                try:
+                    await self.pacer.wait(url, timeout=self._remaining())
+                except TimeoutError:
+                    return None
+                # Another description may have been refused meanwhile.
+                if refused:
+                    return None
+            route, sender = _sender(client)
+            try:
+                response = await sender.get(url, headers=DETAIL_HEADERS)
+            except httpx.HTTPError as exc:
+                if _move_on(routes, route, attempt, f"{url} failed: {type(exc).__name__}"):
+                    continue
+                return None
+            if (response.status_code == 429 or _challenged(response)) and _move_on(
+                routes, route, attempt, f"{url} returned {response.status_code}"
+            ):
+                continue
+            return response
+        return None
+
     async def _read_recent(
         self,
-        client: httpx.AsyncClient | _AsyncCloakClient,
+        client: _ListingRoutes,
         api: str,
         sem: asyncio.Semaphore,
         *,
@@ -669,7 +724,7 @@ class WorkdayScraper(BaseScraper):
 
     async def _exhaust_query(
         self,
-        client: httpx.AsyncClient | _AsyncCloakClient,
+        client: _ListingRoutes,
         api: str,
         sem: asyncio.Semaphore,
         *,
@@ -758,7 +813,7 @@ class WorkdayScraper(BaseScraper):
 
     async def _exhaust_remainder(
         self,
-        client: httpx.AsyncClient | _AsyncCloakClient,
+        client: _ListingRoutes,
         api: str,
         sem: asyncio.Semaphore,
         *,
@@ -913,7 +968,7 @@ class WorkdayScraper(BaseScraper):
 
     async def _fan_out_pages(
         self,
-        client: httpx.AsyncClient | _AsyncCloakClient,
+        client: _ListingRoutes,
         api: str,
         sem: asyncio.Semaphore,
         *,
@@ -938,7 +993,7 @@ class WorkdayScraper(BaseScraper):
 
     async def _request(
         self,
-        client: httpx.AsyncClient | _AsyncCloakClient,
+        client: _ListingRoutes | httpx.AsyncClient | _AsyncCloakClient,
         api: str,
         sem: asyncio.Semaphore,
         *,
@@ -951,10 +1006,12 @@ class WorkdayScraper(BaseScraper):
             "offset": offset,
             "searchText": "",
         }
+        routes = client if isinstance(client, _ListingRoutes) else None
         last_error = "no response"
-        delay = 0.0
+        # None: the next attempt goes at once through another route.
+        delay: float | None = None
         for attempt in range(MAX_RETRIES):
-            if attempt:
+            if delay is not None:
                 await self._wait_to_retry(delay, last_error)
             self._check_deadline()
             async with sem:
@@ -963,20 +1020,26 @@ class WorkdayScraper(BaseScraper):
                         await self.pacer.wait(api, timeout=self._remaining())
                     except TimeoutError:
                         raise self._deadline_error() from None
+                route, sender = _sender(client)
                 try:
-                    response = await client.post(api, json=body, headers=LISTING_HEADERS)
+                    response = await sender.post(api, json=body, headers=LISTING_HEADERS)
                 except httpx.HTTPError as exc:
                     last_error = (
                         f"{type(exc).__name__}: {exc}" if str(exc)
                         else type(exc).__name__
                     )
-                    delay = _jittered(RETRY_BACKOFF ** attempt)
+                    moved = _move_on(
+                        routes, route, attempt, f"a search at offset={offset} failed: {last_error}"
+                    )
+                    delay = None if moved else _jittered(RETRY_BACKOFF ** attempt)
                     continue
             status = response.status_code
             if _challenged(response):
-                raise ScraperError(
-                    f"Workday gave up at offset={offset}: HTTP {status}, a bot challenge"
-                )
+                last_error = f"HTTP {status}, a bot challenge"
+                if _move_on(routes, route, attempt, f"a search at offset={offset} got {last_error}"):
+                    delay = None
+                    continue
+                raise ScraperError(f"Workday gave up at offset={offset}: {last_error}")
             if status == 404:
                 raise CompanyNotFoundError(
                     f"Workday site not found: {self.company_slug}"
@@ -1012,6 +1075,9 @@ class WorkdayScraper(BaseScraper):
                 return payload
             if status in _RETRYABLE_STATUSES:
                 last_error = f"HTTP {status}"
+                if _move_on(routes, route, attempt, f"a search at offset={offset} got {last_error}"):
+                    delay = None
+                    continue
                 retry_after = _retry_after(response.headers.get("Retry-After"))
                 if retry_after is not None and retry_after > MAX_RETRY_DELAY:
                     raise ScraperError(
@@ -1164,6 +1230,21 @@ def _jittered(delay: float) -> float:
     return delay * random.uniform(0.5, 1.0)
 
 
+def _sender(
+    client: _ListingRoutes | httpx.AsyncClient | _AsyncCloakClient,
+) -> tuple[int, httpx.AsyncClient | _AsyncCloakClient]:
+    """The route a request goes through and its client; a lone client is route 0."""
+    if isinstance(client, _ListingRoutes):
+        return client.current, client.client(client.current)
+    return 0, client
+
+
+def _move_on(routes: _ListingRoutes | None, route: int, attempt: int, failure: str) -> bool:
+    """Whether a request that ``failure`` ended on ``route`` goes again at once
+    through another one: never after its last attempt."""
+    return routes is not None and attempt + 1 < MAX_RETRIES and routes.move_on(route, failure)
+
+
 async def _run_all(aws: Iterable[Awaitable[T]]) -> list[T]:
     """Await ``aws`` together. When one fails, the others are cancelled and
     awaited before the error is raised, so none outlives the client."""
@@ -1280,6 +1361,9 @@ class _AsyncCloakClient:
         return self
 
     async def __aexit__(self, *exc_info: object) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:
         self._client.close()
 
     async def get(self, url: str, *, headers: dict[str, str] | None = None) -> _CloakResponse:
@@ -1289,6 +1373,51 @@ class _AsyncCloakClient:
         self, url: str, *, json: Any = None, headers: dict[str, str] | None = None
     ) -> _CloakResponse:
         return await asyncio.to_thread(self._client.post, url, json=json, headers=headers)
+
+
+class _ListingRoutes:
+    """A board read's client for each route, opened on first use. Requests go
+    through the current route; one refused or failed there moves the current
+    route on to the next, so the requests after it go there too."""
+
+    def __init__(
+        self,
+        label: str,
+        routes: list[str | None],
+        open_client: Callable[[str | None], httpx.AsyncClient | _AsyncCloakClient],
+    ) -> None:
+        self._label = label
+        self._routes = routes
+        self._open = open_client
+        self._clients: dict[int, httpx.AsyncClient | _AsyncCloakClient] = {}
+        self.current = 0
+
+    async def __aenter__(self) -> Self:
+        # A session that cannot start ends the read before its first request.
+        self.client(0)
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        clients, self._clients = list(self._clients.values()), {}
+        for client in clients:
+            await client.aclose()
+
+    def client(self, route: int) -> httpx.AsyncClient | _AsyncCloakClient:
+        client = self._clients.get(route)
+        if client is None:
+            client = self._clients[route] = self._open(self._routes[route])
+        return client
+
+    def move_on(self, route: int, failure: str) -> bool:
+        """Move the current route past ``route`` unless a request that failed
+        there already did; whether there is another route. Requests refused
+        together move it one step only."""
+        if len(self._routes) < 2:
+            return False
+        if self.current == route:
+            self.current = (route + 1) % len(self._routes)
+            logger.info("%s: %s, sent again through another address", self._label, failure)
+        return True
 
 
 def _listing_posted_day(label: object, now: datetime) -> datetime | None:

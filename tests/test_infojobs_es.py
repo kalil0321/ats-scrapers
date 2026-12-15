@@ -31,9 +31,11 @@ import pytest
 
 from ats_scrapers.cloud_browser import CDPCloudBrowser, CloudBrowser, RenderedPage
 from ats_scrapers.exceptions import ScraperError
+from ats_scrapers.fetch import MAX_RETRY_AFTER
 from ats_scrapers.models import ATSType
 from ats_scrapers.scrapers import InfoJobsSpainScraper, ScraperRegistry
 from ats_scrapers.scrapers.infojobs_es import (
+    BROWSER_BLOCK_WAITS,
     _absolutize_link,
     _extract_initial_props,
     _fmt_amount,
@@ -1154,6 +1156,146 @@ def test_a_session_that_reads_resets_the_count_of_idle_ones(
 
     assert [j.ats_id for j in jobs] == ["p1", "p2", "p3", "p4"]
     assert sessions == ["http://a:1", "http://b:2", "http://a:1", "http://b:2"]
+
+
+# --- routes -----------------------------------------------------------------
+
+
+@pytest.fixture
+def sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The scraper's pauses, the empty ones left out."""
+    import ats_scrapers.scrapers.infojobs_es as ij
+
+    waited: list[float] = []
+    real_sleep = asyncio.sleep
+
+    async def sleep(delay: float, *args: object) -> None:
+        if delay:
+            waited.append(delay)
+        await real_sleep(0)
+
+    monkeypatch.setattr(ij.asyncio, "sleep", sleep)
+    return waited
+
+
+@pytest.fixture
+def three_attempts(monkeypatch: pytest.MonkeyPatch) -> None:
+    import ats_scrapers.scrapers.infojobs_es as ij
+
+    monkeypatch.setattr(ij, "MAX_RETRIES", 3)
+    monkeypatch.setattr(ij, "RETRY_BASE_DELAY", 1.5)
+
+
+@pytest.mark.parametrize(
+    ("status", "html"),
+    [(403, ""), (429, ""), (503, ""), (200, "<html>No podemos identificar tu navegador</html>")],
+    ids=["403", "429", "server-error", "captcha-page"],
+)
+def test_a_refused_plain_page_moves_to_the_next_route_at_once(
+    fake_httpcloak, sleeps, three_attempts, status: int, html: str,
+) -> None:
+    fake_httpcloak.queue(status=status, html=html)
+    fake_httpcloak.queue(html=_hydration_html([_offer(code="p1")], total_elements=2))
+    fake_httpcloak.queue(html=_hydration_html([_offer(code="p2")], total_elements=2))
+
+    jobs = InfoJobsSpainScraper("any", proxies=["http://a:1", "http://b:2"]).fetch()
+
+    assert [j.ats_id for j in jobs] == ["p1", "p2"]
+    # The next page stays on the route that answered.
+    assert fake_httpcloak.proxies == ["http://a:1", "http://b:2", "http://b:2"]
+    assert sleeps == []
+
+
+def test_a_plain_request_without_an_answer_moves_to_the_next_route(
+    fake_httpcloak, sleeps, three_attempts, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+
+    httpcloak = sys.modules["httpcloak"]
+    answer = httpcloak.get
+
+    def cut_on_a(url: str, timeout: float = 30.0, proxy: str | None = None):
+        if proxy == "http://a:1":
+            fake_httpcloak.proxies.append(proxy)
+            raise RuntimeError("dial tcp: i/o timeout")
+        return answer(url, timeout=timeout, proxy=proxy)
+
+    monkeypatch.setattr(httpcloak, "get", cut_on_a)
+    fake_httpcloak.queue(html=_hydration_html([_offer(code="p1")], total_elements=1))
+
+    jobs = InfoJobsSpainScraper("any", proxies=["http://a:1", "http://b:2"]).fetch()
+
+    assert [j.ats_id for j in jobs] == ["p1"]
+    assert fake_httpcloak.proxies == ["http://a:1", "http://b:2"]
+    assert sleeps == []
+
+
+def test_a_single_route_moves_on_to_the_retry_routes(
+    fake_httpcloak, sleeps, three_attempts,
+) -> None:
+    fake_httpcloak.queue_status(429)
+    fake_httpcloak.queue(html=_hydration_html([_offer(code="p1")], total_elements=1))
+    scraper = InfoJobsSpainScraper("any", proxy="http://a:1")
+    scraper.retry_routes = ["http://a:1", "http://b:2"]
+
+    assert [j.ats_id for j in scraper.fetch()] == ["p1"]
+    assert fake_httpcloak.proxies == ["http://a:1", "http://b:2"]
+    assert sleeps == []
+
+
+def test_a_single_route_backs_off_before_a_refused_page_is_read_again(
+    fake_httpcloak, sleeps, three_attempts,
+) -> None:
+    fake_httpcloak.queue_status(403)
+    fake_httpcloak.queue_status(503)
+    fake_httpcloak.queue(html=_hydration_html([_offer(code="p1")], total_elements=1))
+
+    jobs = InfoJobsSpainScraper("any", proxy="http://a:1").fetch()
+
+    assert [j.ats_id for j in jobs] == ["p1"]
+    assert fake_httpcloak.proxies == ["http://a:1"] * 3
+    assert sleeps == [1.5, 3.0]
+
+
+def test_a_refused_browser_page_hands_over_to_the_next_route_without_a_wait(
+    fake_httpcloak, cloakbrowser_page, sleeps, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ats_scrapers.scrapers.infojobs_es as ij
+
+    monkeypatch.setattr(ij, "BROWSER_BLOCK_WAITS", BROWSER_BLOCK_WAITS)
+    fake_httpcloak.queue_status(403)
+    good = {n: [(200, _hydration_html([_offer(code=f"p{n}")], total_elements=2))] for n in (1, 2)}
+    # Route a would answer page 2 after a pause.
+    refusing = _FakePage({**good, 2: [_CAPTCHA, *good[2]]})
+    fresh = _FakePage(dict(good))
+    launched = _recording_launch(
+        monkeypatch, lambda proxy: refusing if proxy == "http://a:1" else fresh,
+    )
+
+    jobs = InfoJobsSpainScraper("any", proxies=["http://a:1", "http://b:2"]).fetch()
+
+    assert [j.ats_id for j in jobs] == ["p1", "p2"]
+    assert launched == ["http://a:1", "http://b:2"]
+    assert refusing.fetched == [1, 2]
+    assert fresh.fetched == [2]
+    assert sleeps == []
+
+
+def test_a_single_route_waits_at_most_a_minute_for_a_refused_browser_page(
+    fake_httpcloak, cloakbrowser_page, sleeps, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ats_scrapers.scrapers.infojobs_es as ij
+
+    monkeypatch.setattr(ij, "BROWSER_BLOCK_WAITS", BROWSER_BLOCK_WAITS)
+    fake_httpcloak.queue(html=_hydration_html([_offer(code="p1")], total_elements=3))
+    fake_httpcloak.queue_status(403)
+    cloakbrowser_page.answers = {2: [_CAPTCHA]}
+
+    with pytest.raises(ScraperError, match="captcha"):
+        InfoJobsSpainScraper("any", max_pages=10).fetch()
+
+    assert sleeps == list(BROWSER_BLOCK_WAITS)
+    assert sleeps and max(sleeps) <= MAX_RETRY_AFTER
 
 
 # --- changes since ----------------------------------------------------------

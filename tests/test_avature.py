@@ -38,7 +38,7 @@ from ats_scrapers.cloud_browser import PageStatusError
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType
 from ats_scrapers.scrapers import AvatureScraper, ScraperRegistry, get_scraper
-from ats_scrapers.scrapers.avature import _paginated_search_url
+from ats_scrapers.scrapers.avature import BROWSER_RETRY_WAITS, _paginated_search_url
 
 
 @pytest.fixture(autouse=True)
@@ -2379,13 +2379,34 @@ def test_page_refused_partway_is_read_once_the_rate_limit_lets_it_through(
     monkeypatch.setattr(av.asyncio, "sleep", sleep)
     httpx_mock.add_response(url=_url("acme", 0), text=_rows(range(12)))
     httpx_mock.add_response(url=_url("acme", 12), status_code=406)
-    httpx_mock.add_response(url=_url("acme", 12), status_code=406)
     httpx_mock.add_response(url=_url("acme", 12), text=_rows(range(12, 20)))
 
     read = AvatureScraper("acme").fetch()
 
     assert _ids(read) == {str(i) for i in range(20)}
-    assert waits == [60.0, 240.0]
+    assert waits == [60.0]
+
+
+def test_page_refused_partway_on_the_only_route_fails_rather_than_wait_past_the_cap(
+    httpx_mock, monkeypatch,
+) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setattr(av, "MAX_RETRIES", 3)
+    monkeypatch.setattr(av, "RATE_LIMIT_WAITS", (60.0, 240.0))
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(av.asyncio, "sleep", sleep)
+    httpx_mock.add_response(url=_url("acme", 0), text=_rows(range(12)))
+    httpx_mock.add_response(url=_url("acme", 12), status_code=406, is_reusable=True)
+
+    with pytest.raises(ScraperError, match="the next try would wait 240s"):
+        AvatureScraper("acme", include_descriptions=False).fetch()
+
+    assert waits == [60.0]
+    assert len(httpx_mock.get_requests(url=_url("acme", 12))) == 2
 
 
 def test_slice_refused_at_its_start_waits_instead_of_changing_client(
@@ -3547,3 +3568,186 @@ def test_a_job_page_refused_rests_its_route_for_this_board_only(httpx_mock) -> N
     # A job page refused with 406 may be the client refused, not the address.
     assert all(pacer.expected_wait(url) < 1 for pacer in pacers)
     scraper.close()
+
+
+# --- Retry routes and wait cap ----------------------------------------------
+
+
+def _sleeps(monkeypatch) -> list[float]:
+    import ats_scrapers.scrapers.avature as av
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(av.asyncio, "sleep", sleep)
+    return waits
+
+
+def _routes_taken(monkeypatch) -> list[str | None]:
+    """The proxy of the route each request of a scraper goes out through."""
+    import ats_scrapers.scrapers.avature as av
+    taken: list[str | None] = []
+    route_for = av.AvatureScraper._route_for
+
+    def recorded(self, url: str):
+        route = route_for(self, url)
+        taken.append(route.proxy)
+        return route
+
+    monkeypatch.setattr(av.AvatureScraper, "_route_for", recorded)
+    return taken
+
+
+class SlowHoldingPacer(HoldingPacer):
+    """A holding pacer whose next start is ``wait`` seconds off."""
+
+    def __init__(self, wait: float) -> None:
+        super().__init__()
+        self.wait_for = wait
+
+    def expected_wait(self, url: str) -> float:
+        return self.wait_for
+
+
+def test_a_board_with_one_route_takes_its_retry_routes_as_spares() -> None:
+    pacer = HoldingPacer()
+    scraper = AvatureScraper("acme", proxy="http://a.example", pacer=pacer)
+    scraper.retry_routes = ["http://b.example", "", "http://a.example", "http://b.example"]
+
+    assert [(route.proxy, route.direct, route.spare) for route in scraper._routes] == [
+        ("http://a.example", False, False),
+        ("http://b.example", False, True),
+        (None, True, True),
+    ]
+    assert all(route.pacer is pacer for route in scraper._routes)
+    # A board spread over routes of its own takes none.
+    spread = AvatureScraper("acme", proxies=["http://a.example", "http://b.example"])
+    spread.retry_routes = ["http://c.example"]
+    assert [route.proxy for route in spread._routes] == ["http://a.example", "http://b.example"]
+
+
+def test_a_page_refused_partway_goes_out_through_a_spare_at_once_and_stays_there(
+    httpx_mock, monkeypatch,
+) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setattr(av, "MAX_RETRIES", 3)
+    monkeypatch.setattr(av, "RATE_LIMIT_WAITS", (60.0, 240.0))
+    waits = _sleeps(monkeypatch)
+    taken = _routes_taken(monkeypatch)
+    httpx_mock.add_response(url=_url("acme", 0), text=_rows(range(12)))
+    httpx_mock.add_response(url=_url("acme", 12), status_code=406)
+    httpx_mock.add_response(url=_url("acme", 12), text=_rows(range(12, 24)))
+    httpx_mock.add_response(url=_url("acme", 24), text=_rows(range(24, 30)))
+    pacer = HoldingPacer()
+    scraper = AvatureScraper(
+        "acme", proxy="http://a.example", pacer=pacer, include_descriptions=False,
+    )
+    scraper.retry_routes = ["http://b.example"]
+
+    read = scraper.fetch()
+
+    assert _ids(read) == {str(i) for i in range(30)}
+    assert waits == []
+    assert taken == ["http://a.example", "http://a.example", "http://b.example", "http://b.example"]
+    # The spare is paced by the same pacer: a hold would stop it too.
+    assert pacer.holds == []
+    assert len(pacer.urls) == 4
+
+
+@pytest.mark.parametrize("failure", ["503", "network"])
+def test_a_page_failed_partway_goes_out_through_another_route_at_once(
+    httpx_mock, monkeypatch, failure,
+) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setattr(av, "MAX_RETRIES", 3)
+    waits = _sleeps(monkeypatch)
+    httpx_mock.add_response(url=_url("acme", 0), text=_rows(range(12)))
+    if failure == "503":
+        httpx_mock.add_response(url=_url("acme", 12), status_code=503)
+    else:
+        httpx_mock.add_exception(httpx.ConnectError("connection refused"), url=_url("acme", 12))
+    httpx_mock.add_response(url=_url("acme", 12), text=_rows(range(12, 24)))
+    httpx_mock.add_response(url=_url("acme", 24), text=_rows(range(24, 30)))
+    first, second = SlowHoldingPacer(0.0), SlowHoldingPacer(1.0)
+
+    read = AvatureScraper(
+        "acme", proxies=["http://a.example", "http://b.example"], pacers=[first, second],
+        include_descriptions=False,
+    ).fetch()
+
+    assert _ids(read) == {str(i) for i in range(30)}
+    assert waits == []
+    # The route that failed rests: the page after goes through the other one.
+    assert first.urls == [_url("acme", 0), _url("acme", 12)]
+    assert second.urls == [_url("acme", 12), _url("acme", 24)]
+    # No rate limit: the pacers, shared with other boards, are not held.
+    assert first.holds == second.holds == []
+
+
+def test_an_httpcloak_page_refused_goes_out_through_a_spare_at_once(monkeypatch) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setattr(av, "MAX_RETRIES", 3)
+    waits: list[float] = []
+    monkeypatch.setattr(av.time, "sleep", waits.append)
+    proxies = _cloak_answers(monkeypatch, 406, 200)
+    scraper = AvatureScraper("acme", proxy="http://a.example")
+    scraper.retry_routes = ["http://b.example"]
+
+    for offset in (12, 24):
+        scraper._fetch_page_via_httpcloak_sync("https://acme.avature.net", offset)
+
+    assert proxies == ["http://a.example", "http://b.example", "http://b.example"]
+    assert waits == []
+
+
+def test_an_httpcloak_page_refused_on_the_only_route_fails_rather_than_wait_past_the_cap(
+    monkeypatch,
+) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setattr(av, "MAX_RETRIES", 3)
+    monkeypatch.setattr(av, "RATE_LIMIT_WAITS", (60.0, 240.0))
+    waits: list[float] = []
+    monkeypatch.setattr(av.time, "sleep", waits.append)
+    proxies = _cloak_answers(monkeypatch, 406)
+    scraper = AvatureScraper("acme")
+
+    with pytest.raises(av._BlockedTenantError):
+        scraper._fetch_page_via_httpcloak_sync("https://acme.avature.net", 12)
+
+    assert waits == [60.0]
+    assert len(proxies) == 2
+
+
+def test_a_browser_page_that_would_wait_past_the_cap_fails_at_once(
+    challenged, monkeypatch,
+) -> None:
+    import ats_scrapers.scrapers.avature as av
+    monkeypatch.setattr(av, "BROWSER_RETRY_WAITS", (0.0, 240.0))
+    waits = _sleeps(monkeypatch)
+    browser = FlakyBrowser(_listing_pages(15), _url("acme", 12), failures=4)
+
+    with pytest.raises(ScraperError, match="offset=12 could not be loaded"):
+        AvatureScraper("acme", cloud_browser=browser, include_descriptions=False).fetch()
+
+    assert max(waits, default=0.0) <= av.MAX_RETRY_AFTER
+    assert browser.requested.count(_url("acme", 12)) == 2
+
+
+def test_no_rest_hold_or_browser_wait_outlasts_the_wait_cap() -> None:
+    import ats_scrapers.scrapers.avature as av
+    pacers = [HoldingPacer(), HoldingPacer()]
+    scraper = AvatureScraper(
+        "acme", proxies=["http://a.example", "http://b.example"], pacers=pacers,
+    )
+    route = scraper._routes[0]
+
+    scraper._rest(route, _url("acme", 12))
+
+    cap = av.MAX_RETRY_AFTER
+    assert route.rested_until - time.monotonic() <= cap
+    assert pacers[0].holds and max(pacers[0].holds) <= cap
+    pace = av._BrowserPace()
+    pace.rest()
+    assert pace.next_turn()[1] <= cap
+    assert max(BROWSER_RETRY_WAITS) <= cap

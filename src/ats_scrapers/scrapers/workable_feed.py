@@ -51,6 +51,7 @@ from ats_scrapers.fetch import proxy_url_from_env
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._job_classification import classification_label, education_level
 from ats_scrapers.scrapers._job_places import distinct_places, job_location
+from ats_scrapers.scrapers._routes import Routes, client_options
 from ats_scrapers.scrapers.base import BaseScraper
 from ats_scrapers.scrapers.workable import _EMPLOYMENT_TYPE_PATTERNS
 
@@ -101,6 +102,7 @@ class WorkableFeedScraper(BaseScraper):
         )
         self.feed_url = feed_url or os.environ.get(FEED_URL_ENV) or None
         self.feed_path = Path(feed_path) if feed_path is not None else None
+        self._routes: Routes | None = None
 
     async def afetch(self) -> list[Job]:
         return [job async for job in self.fetch_stream()]
@@ -140,16 +142,20 @@ class WorkableFeedScraper(BaseScraper):
                 await asyncio.sleep(0)
 
     async def _download(self, path: Path) -> None:
-        proxy = self.proxy if self.proxy is not None else proxy_url_from_env()
+        # Made on first use: ``retry_routes`` is set after construction.
+        if self._routes is None:
+            own = self.proxy if self.proxy is not None else proxy_url_from_env()
+            self._routes = Routes("Workable feed", own, self.retry_routes)
         error = "no attempt"
         for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
             delay = RETRY_DELAY * attempt
+            used, address = self._routes.current()
             try:
                 async with httpx.AsyncClient(
                     timeout=self.timeout,
                     follow_redirects=True,
                     headers=self.default_headers,
-                    proxy=proxy,
+                    **client_options(address),
                 ) as client, client.stream("GET", self.feed_url) as response:
                     if response.status_code >= 500 or response.status_code == 429:
                         error = f"HTTP {response.status_code}"
@@ -183,7 +189,8 @@ class WorkableFeedScraper(BaseScraper):
                             return
             except httpx.HTTPError as exc:
                 error = f"{type(exc).__name__}: {exc}"
-            if attempt < DOWNLOAD_ATTEMPTS:
+            # The log leaves out the feed's URL: Workable shares it on request.
+            if attempt < DOWNLOAD_ATTEMPTS and not self._routes.move_on(used, "download", error):
                 await asyncio.sleep(delay)
         raise ScraperError(f"Workable feed download failed: {error}")
 

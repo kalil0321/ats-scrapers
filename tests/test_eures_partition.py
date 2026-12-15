@@ -776,6 +776,48 @@ def test_a_page_that_failed_is_read_again_within_its_slice(
     assert not _not_read_whole(caplog)
 
 
+def test_a_page_the_cdn_drops_goes_out_again_at_once_through_the_next_route(
+    httpx_mock, small_pages, monkeypatch,
+) -> None:
+    vacancies = [_Vacancy(f"m{i}", "mt", "mt001") for i in range(4)]
+    portal = _FakePortal(vacancies, max_results=4)
+    scraper = EuresScraper("eures", proxy="http://a.test:1")
+    scraper.retry_routes = ["http://b.test:1"]
+    fetchers = []
+    make = scraper.make_fetcher
+
+    def keep(**overrides):
+        fetchers.append(make(**overrides))
+        return fetchers[-1]
+
+    monkeypatch.setattr(scraper, "make_fetcher", keep)
+    sent: list[str | None] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(fetchers[-1].proxy)
+        if len(sent) == 1:
+            return httpx.Response(307, text="<html>Network Error</html>")
+        return portal(request)
+
+    httpx_mock.add_callback(answer, method="POST", url=_API, is_reusable=True)
+    waits: list[float] = []
+    sleep = eures.asyncio.sleep
+
+    async def waited(seconds: float) -> None:
+        waits.append(seconds)
+        await sleep(0)
+
+    monkeypatch.setattr(eures.asyncio, "sleep", waited)
+
+    jobs = scraper.fetch()
+
+    assert _ids(jobs) == {v.id for v in vacancies}
+    # The later pages stay on the route that answered.
+    assert len(sent) > 2
+    assert sent == ["http://a.test:1"] + ["http://b.test:1"] * (len(sent) - 1)
+    assert waits == []
+
+
 def test_a_slice_whose_page_keeps_failing_is_read_again_after_the_crawl(
     httpx_mock, small_pages, one_attempt, caplog,
 ) -> None:

@@ -100,19 +100,21 @@ PAGES_AHEAD = 3
 MAX_RETRIES = 3
 RETRY_BASE_DELAY = 1.5
 # Seconds before each new try of a request refused with 406 once the board
-# has answered.
+# has answered, when no other route is free. A wait past MAX_RETRY_AFTER is
+# not waited: the request fails at once, for the caller to read the board
+# again through another address.
 RATE_LIMIT_WAITS = (60.0, 240.0)
 # Seconds before each new render of a listing page under the cap that a cloud
-# browser failed to load. Most failures are timeouts gone at the next render;
-# the long waits outlast the 5 minutes Avature refuses an address, and the
-# render after them can time out too. A page that fails for good fails its
-# board after them, some 5 minutes on: giving up sooner loses a split read of
-# hundreds of pages to one passing failure.
+# browser failed to load. Most failures are timeouts gone at the next render.
+# As above, a wait past MAX_RETRY_AFTER fails the page at once, and its board
+# with it.
 _QUICK_RETRY_WAITS = (RETRY_BASE_DELAY, 2 * RETRY_BASE_DELAY)
-BROWSER_RETRY_WAITS = (*_QUICK_RETRY_WAITS, *RATE_LIMIT_WAITS, *_QUICK_RETRY_WAITS)
-# Seconds a route refused with 406 is passed over while others are free:
-# Avature refuses an address that sent too many requests for about 5 minutes.
-ROUTE_REST_SECONDS = 300.0
+BROWSER_RETRY_WAITS = (*_QUICK_RETRY_WAITS, RATE_LIMIT_WAITS[0], *_QUICK_RETRY_WAITS)
+# Seconds a route is passed over while others are free, once refused with 406
+# or failed. Avature refuses an address that sent too many requests for about
+# 5 minutes, but no rest outlasts MAX_RETRY_AFTER: a route still refused is
+# refused again then, and rests again.
+ROUTE_REST_SECONDS = MAX_RETRY_AFTER
 # Answers that refuse a browser's address: Avature's 406, and 405 from the AWS
 # WAF in front of some boards, which shows a CAPTCHA instead of the page.
 _REFUSED_STATUSES = frozenset({405, 406})
@@ -422,8 +424,12 @@ class _Route:
     pacer: Any
     # A ``None`` listed in ``proxies``: the environment's proxy does not apply.
     direct: bool = False
-    # ``time.monotonic()`` until which a route refused with 406 is passed over.
+    # ``time.monotonic()`` until which a route refused with 406, or failed, is
+    # passed over.
     rested_until: float = 0.0
+    # One of ``retry_routes``: taken only while every route of the board's own
+    # rests.
+    spare: bool = False
     # Kept open for job pages.
     http: httpx.Client | None = None
     cloak: Any = None
@@ -478,6 +484,10 @@ class AvatureScraper(BaseScraper):
     board's httpx and httpcloak requests over, each spaced by the pacer at
     the same place in ``pacers``, or by ``pacer``. A request goes through the
     route whose pacer would start it first.
+
+    A board with one route takes ``retry_routes`` (``""`` is a direct
+    connection) as spares, paced by its pacer: while its route rests after a
+    refusal or a failure, requests go out through them.
     """
 
     ats = ATSType.AVATURE
@@ -529,6 +539,7 @@ class AvatureScraper(BaseScraper):
             )
             for place, route in enumerate(routes)
         ]
+        self._retry_routes: Sequence[str] | None = None
         self._turns = itertools.count()
         # The client that read the board: "httpx", "httpcloak" or "browser".
         self._reader: str | None = None
@@ -550,6 +561,31 @@ class AvatureScraper(BaseScraper):
             self.company_slug = require_http_url(slug, provider="AvatureScraper")
         else:
             self.company_slug = require_host_label(slug, provider="AvatureScraper")
+
+    @property
+    def retry_routes(self) -> Sequence[str] | None:
+        return self._retry_routes
+
+    @retry_routes.setter
+    def retry_routes(self, addresses: Sequence[str] | None) -> None:
+        self._retry_routes = addresses
+        own = [route for route in self._routes if not route.spare]
+        spares: list[_Route] = []
+        if len(own) == 1:
+            taken = {own[0].proxy or ""}
+            for address in addresses or ():
+                if address not in taken:
+                    taken.add(address)
+                    spares.append(_Route(
+                        address or None, own[0].pacer, direct=not address, spare=True,
+                    ))
+        self._routes = own + spares
+
+    @property
+    def _width(self) -> int:
+        """Routes the board's requests are spread over: a spare only stands in
+        for one that rests."""
+        return sum(not route.spare for route in self._routes)
 
     def get_description(self, job: Job) -> str | None:
         """Read ``job``'s page into it: the body, and the dates, place and
@@ -671,7 +707,8 @@ class AvatureScraper(BaseScraper):
 
     def _route_for(self, url: str) -> _Route:
         """The route whose pacer would start a request for ``url`` first, one
-        refused lately only when all are; ties take turns."""
+        refused lately only when all are, a spare only while every route of the
+        board's own rests; ties take turns."""
         routes = self._routes
         if len(routes) == 1:
             return routes[0]
@@ -679,7 +716,9 @@ class AvatureScraper(BaseScraper):
         now = time.monotonic()
         return min(
             routes[start:] + routes[:start],
-            key=lambda route: (route.rested_until > now, route.expected_wait(url)),
+            key=lambda route: (
+                route.rested_until > now, route.spare, route.expected_wait(url),
+            ),
         )
 
     def _rest(
@@ -689,24 +728,27 @@ class AvatureScraper(BaseScraper):
         whether another route is free.
 
         ``url`` was refused for the address's rate limit: the route's pacer,
-        shared with other boards, holds their requests through it too.
+        shared with other boards, holds their requests through it too, unless
+        another route of this board shares it and would be held as well.
         """
         if seconds is None:
             seconds = ROUTE_REST_SECONDS
         now = time.monotonic()
         route.rested_until = now + seconds
         hold = getattr(route.pacer, "hold", None)
-        if url is not None and hold is not None:
+        shared = any(other is not route and other.pacer is route.pacer for other in self._routes)
+        if url is not None and hold is not None and not shared:
             hold(url, seconds)
         return any(other.rested_until <= now for other in self._routes)
 
     def _refused(
-        self, route: _Route, url: str, switches: int, seconds: float | None = None,
+        self, route: _Route, url: str | None, switches: int, seconds: float | None = None,
     ) -> bool:
-        """Rest ``route`` for ``seconds`` after a listing refused for the rate
-        limit; whether to send the request again at once through another route.
+        """Rest ``route`` for ``seconds`` after a listing request refused for
+        the rate limit at ``url``, or failed (``url`` None); whether to send the
+        request again at once through another route.
 
-        A single route does not rest: the rate limit waits pace it.
+        A single route does not rest: the backoff waits pace it.
         """
         if len(self._routes) < 2:
             return False
@@ -783,7 +825,7 @@ class AvatureScraper(BaseScraper):
                 "`pip install httpcloak`."
             ) from exc
 
-        sem = asyncio.Semaphore(LISTING_CONCURRENCY * len(self._routes))
+        sem = asyncio.Semaphore(LISTING_CONCURRENCY * self._width)
         first = True
 
         async def page(url: str, offset: int) -> tuple[str, str]:
@@ -818,7 +860,7 @@ class AvatureScraper(BaseScraper):
         # the descriptions we just unlocked. Best-effort — a single
         # detail failure must not throw away the listing row.
         if self.include_descriptions:
-            sem = asyncio.Semaphore(DETAIL_CONCURRENCY * len(self._routes))
+            sem = asyncio.Semaphore(DETAIL_CONCURRENCY * self._width)
             await asyncio.gather(*(
                 self._enrich_with_detail_via_httpcloak(sem, job)
                 for job in all_jobs
@@ -849,23 +891,36 @@ class AvatureScraper(BaseScraper):
                     **self._httpcloak_proxy(route),
                 )
             except Exception as exc:
+                if self._refused(route, None, switches):
+                    switches += 1
+                    attempt -= 1
+                    continue
                 raise ScraperError(
                     f"Avature ({base}) httpcloak fetch failed at "
                     f"offset={offset}: {exc}"
                 ) from exc
-            if response.status_code == 406 and not first and offset < OFFSET_CAP:
+            status = response.status_code
+            if status == 406 and not first and offset < OFFSET_CAP:
                 # Once the board has answered, 406 is the address's rate limit.
                 if self._refused(route, target, switches):
                     switches += 1
                     attempt -= 1
                     continue
-                if attempt >= MAX_RETRIES:
+                wait = RATE_LIMIT_WAITS[min(attempt, len(RATE_LIMIT_WAITS)) - 1]
+                if attempt >= MAX_RETRIES or wait > MAX_RETRY_AFTER:
                     break
-                time.sleep(RATE_LIMIT_WAITS[min(attempt, len(RATE_LIMIT_WAITS)) - 1])
+                time.sleep(wait)
                 continue
-            if not 500 <= response.status_code < 600 or attempt >= MAX_RETRIES:
-                break
-            time.sleep(RETRY_BASE_DELAY * (2 ** attempt))
+            if status == 429 or 500 <= status < 600:
+                at_cap = offset >= OFFSET_CAP and _is_error_page(status, response.text)
+                if not at_cap and self._refused(route, None, switches):
+                    switches += 1
+                    attempt -= 1
+                    continue
+                if status != 429 and attempt < MAX_RETRIES:
+                    time.sleep(RETRY_BASE_DELAY * (2 ** attempt))
+                    continue
+            break
         if offset >= OFFSET_CAP and (
             response.status_code == 406 or _is_error_page(response.status_code, response.text)
         ):
@@ -988,7 +1043,7 @@ class AvatureScraper(BaseScraper):
                     clients[id(route)] = client
                 return clients[id(route)]
 
-            sem = asyncio.Semaphore(LISTING_CONCURRENCY * len(self._routes))
+            sem = asyncio.Semaphore(LISTING_CONCURRENCY * self._width)
             first = True
 
             async def page(url: str, offset: int) -> tuple[str, str]:
@@ -1020,7 +1075,7 @@ class AvatureScraper(BaseScraper):
             # lives on /JobDetail/. We fetch concurrently with a small
             # semaphore so a slow tenant doesn't stall the pipeline.
             if self.include_descriptions:
-                sem = asyncio.Semaphore(DETAIL_CONCURRENCY * len(self._routes))
+                sem = asyncio.Semaphore(DETAIL_CONCURRENCY * self._width)
                 await asyncio.gather(*(
                     self._enrich_with_detail(client_for, sem, job)
                     for job in all_jobs
@@ -1096,7 +1151,7 @@ class AvatureScraper(BaseScraper):
                     if len(failed) == len(browsers):
                         failed.clear()
                     wait = next(waits, None)
-                    if wait is None:
+                    if wait is None or wait > MAX_RETRY_AFTER:
                         # The bundled browsers raise on the 406 refusal.
                         if at_cap:
                             raise _OffsetCapError() from None
@@ -1164,10 +1219,11 @@ class AvatureScraper(BaseScraper):
         return _RoutePace(self, route, url) if route is not None else _browser_pace(browser)
 
     def _route_of(self, browser: CloudBrowser) -> _Route | None:
-        """The paced route of the board ``browser``'s pages leave through."""
+        """The paced route of the board ``browser``'s pages leave through. A
+        spare is paced as the board's own route, not as its address."""
         if browser.proxy:
             for route in self._routes:
-                if route.proxy == browser.proxy and route.pacer is not None:
+                if route.proxy == browser.proxy and route.pacer is not None and not route.spare:
                     return route
         return None
 
@@ -1266,6 +1322,10 @@ class AvatureScraper(BaseScraper):
                     raise CompanyNotFoundError(
                         f"Avature site not found: {base} (host does not resolve)"
                     ) from exc
+                if self._refused(route, None, switches):
+                    switches += 1
+                    attempt -= 1
+                    continue
                 if attempt == MAX_RETRIES:
                     raise ScraperError(
                         f"Avature fetch failed for {base} at offset={offset}: {exc}"
@@ -1298,20 +1358,35 @@ class AvatureScraper(BaseScraper):
                     )
                 if first:
                     await asyncio.sleep(RETRY_BASE_DELAY * (2 ** attempt))
-                else:
-                    # Once the board has answered, 406 is Avature's rate limit
-                    # for the address, over all tenants. It lets the address
-                    # through once its recent requests fall under the limit.
-                    await asyncio.sleep(RATE_LIMIT_WAITS[min(attempt, len(RATE_LIMIT_WAITS)) - 1])
+                    continue
+                # Once the board has answered, 406 is Avature's rate limit
+                # for the address, over all tenants. It lets the address
+                # through once its recent requests fall under the limit.
+                wait = RATE_LIMIT_WAITS[min(attempt, len(RATE_LIMIT_WAITS)) - 1]
+                if wait > MAX_RETRY_AFTER:
+                    raise RetryExhaustedError(
+                        f"Avature ({base}) returned 406 at offset={offset} "
+                        f"{attempt} times; the next try would wait {wait:,.0f}s"
+                    )
+                await asyncio.sleep(wait)
                 continue
             if response.status_code == 429 or 500 <= response.status_code < 600:
                 seconds = retry_after_seconds(response.headers)
+                at_cap = offset >= OFFSET_CAP and _is_error_page(
+                    response.status_code, response.text,
+                )
+                if not at_cap and self._refused(
+                    route,
+                    None if seconds is None else list_url,
+                    switches,
+                    None if seconds is None else min(seconds, MAX_RETRY_AFTER),
+                ):
+                    # Another address sends it now; one that asked for a wait
+                    # rests that long, no longer than the cap.
+                    switches += 1
+                    attempt -= 1
+                    continue
                 if seconds is not None and seconds > MAX_RETRY_AFTER:
-                    if self._refused(route, list_url, switches, MAX_RETRY_AFTER):
-                        # Asked to wait long: another address sends it now.
-                        switches += 1
-                        attempt -= 1
-                        continue
                     raise RetryExhaustedError(
                         f"Avature ({base}) returned {response.status_code} at "
                         f"offset={offset} and asked to retry after {seconds:,.0f}s"
@@ -1930,7 +2005,7 @@ def _paced(
             if len(refused | failed) < len(usable):
                 continue
             wait = next(waits, None) if refused else None
-            if wait is None:
+            if wait is None or wait > MAX_RETRY_AFTER:
                 if error is not None:
                     raise error
                 return None

@@ -43,7 +43,10 @@ Geetest captcha). The pages are read in up to three ways, cheapest first:
 
 Each step starts at the page the previous one stopped at. Imperva refuses
 a browser session after about 1,000 pages, so cloakbrowser opens a new
-session every ``BROWSER_SESSION_PAGES`` pages, moving over ``proxies``.
+session every ``BROWSER_SESSION_PAGES`` pages, moving over ``proxies``, then
+the other addresses of ``retry_routes``. A page refused or not answered
+through one of them goes at once through the next: another plain request, or
+a new browser session. With a single route, it is read again after a pause.
 
 The listing is sorted by publication date only, so a long read drifts:
 postings come and go while it pages. Page 1 of the whole listing lists
@@ -111,9 +114,10 @@ RETRY_BASE_DELAY = 1.5
 # 25 Nov 2026: one page every 1.5 s read 80 pages without a captcha, one a
 # second drew a captcha about every 30 pages.
 BROWSER_PAGE_DELAY = 1.2
-# Waits before a refused page is read again in the browser. A 30 s pause
-# cleared every captcha seen while measuring.
-BROWSER_BLOCK_WAITS = (30.0, 60.0, 120.0)
+# Waits before a refused page is read again in the same browser, when no
+# other route can take it. A 30 s pause cleared every captcha seen while
+# measuring; none is longer than fetch.MAX_RETRY_AFTER.
+BROWSER_BLOCK_WAITS = (30.0, 60.0)
 # Imperva refused each browser session about 1,000 pages after it started
 # (cloakbrowser and the cloud browser alike, 25 Nov 2026): a session hands
 # over to a new one before that.
@@ -206,8 +210,9 @@ class InfoJobsSpainScraper(BaseScraper):
       include it in the override.
     - ``cloud_browser``: hosted browser for the pages cloakbrowser
       cannot read.
-    - ``proxies``: routes the browser sessions move over, one per session
-      (``None`` is the direct connection).
+    - ``proxies``: routes the plain requests and the browser sessions move
+      over (``None`` is the direct connection). Plain requests stay on one
+      until it refuses a page; each browser session takes the next one.
     - ``changed_since``: read only the postings published since then.
     """
 
@@ -249,9 +254,19 @@ class InfoJobsSpainScraper(BaseScraper):
         self.routes: list[str | None] = (
             [route or "" for route in proxies] if proxies else [proxy]
         )
+        # The route plain requests go through: an index of ``_failover_routes()``.
+        self._plain_route = 0
 
     def _route_proxy(self, route: str | None) -> str | None:
         return route if route is not None else proxy_url_from_env()
+
+    def _failover_routes(self) -> list[str | None]:
+        """``routes``, then the other addresses of ``retry_routes``."""
+        own = {route or "" for route in self.routes}
+        return [
+            *self.routes,
+            *(route for route in dict.fromkeys(self.retry_routes or ()) if route not in own),
+        ]
 
     async def afetch(self) -> list[Job]:
         from importlib.util import find_spec
@@ -371,9 +386,10 @@ class InfoJobsSpainScraper(BaseScraper):
         Raises once every route opened a session that read nothing."""
         from cloakbrowser import launch_async
 
+        routes = self._failover_routes()
         idle = 0
         for session in range(MAX_BROWSER_SESSIONS):
-            proxy = self._route_proxy(self.routes[session % len(self.routes)])
+            proxy = self._route_proxy(routes[session % len(routes)])
             browser = await launch_async(
                 headless=True, humanize=True, **({"proxy": proxy} if proxy else {}),
             )
@@ -381,10 +397,11 @@ class InfoJobsSpainScraper(BaseScraper):
             try:
                 await self._paginate_in_page(
                     await browser.new_page(), state, BROWSER_SESSION_PAGES,
+                    hand_over=len(routes) > 1,
                 )
             except Exception as exc:
                 idle = 0 if state.reads > start else idle + 1
-                if idle >= len(self.routes):
+                if idle >= len(routes):
                     raise
                 log.warning(
                     "InfoJobs Spain: browser session %d stopped at %s (%s: %s); "
@@ -403,13 +420,16 @@ class InfoJobsSpainScraper(BaseScraper):
 
     async def _paginate_in_page(
         self, page: Any, state: _Catalogue, budget: int | None = None,
+        *, hand_over: bool = False,
     ) -> None:
         """Open the listing in ``page`` so Imperva hands it a cookie, then
-        fetch the remaining pages from inside it, ``budget`` at most."""
+        fetch the remaining pages from inside it, ``budget`` at most. With
+        ``hand_over``, a page refused or not answered ends the session at
+        once, for one on another route to read it."""
         await self._clear_challenge(page, state.url(self.listing_url))
 
         async def read(url: str) -> dict[str, Any]:
-            waits = iter(BROWSER_BLOCK_WAITS)
+            waits = iter(() if hand_over else BROWSER_BLOCK_WAITS)
             while True:
                 answer = await self._fetch_in_page(page, url)
                 status, body = answer.get("status"), answer.get("body") or ""
@@ -429,7 +449,9 @@ class InfoJobsSpainScraper(BaseScraper):
                     cause = f"InfoJobs Spain: captcha-gated page ({status}) for {url}"
                 wait = next(waits, None)
                 if wait is None:
-                    raise ScraperError(f"{cause} after {len(BROWSER_BLOCK_WAITS)} waits")
+                    raise ScraperError(
+                        cause if hand_over else f"{cause} after {len(BROWSER_BLOCK_WAITS)} waits"
+                    )
                 log.info("%s; reading it again in %.0f s.", cause, wait)
                 await asyncio.sleep(wait)
 
@@ -467,38 +489,51 @@ class InfoJobsSpainScraper(BaseScraper):
             await asyncio.sleep(0.5)
 
     async def _fetch_page(self, url: str) -> dict[str, Any]:
-        props = _extract_initial_props(await self._request_via_httpcloak(url))
-        if wrong := _wrong_page(props, url):
-            raise ScraperError(wrong)
-        return props
+        """A listing page through httpcloak, ``MAX_RETRIES`` attempts at most.
 
-    async def _request_via_httpcloak(self, url: str) -> str:
-        """Fetch via httpcloak with retry/backoff. Returns the HTML
-        body on 200, raises :class:`ScraperError` on hard failures.
-
-        429 and 5xx are retried with exponential backoff; 403 (when
-        even httpcloak gets challenged on deep pagination) is treated
-        as transient up to ``MAX_RETRIES``."""
-        last_status: int | None = None
-        proxy = self._route_proxy(self.routes[0])
+        A page refused (403, 429, a captcha page, a page answered as another),
+        answered with a server error or not answered goes again at once
+        through the next route, and later pages stay there. With a single
+        route, a status is sent again after a backoff (403 when even
+        httpcloak gets challenged on deep pagination), a captcha page is not.
+        """
+        routes = self._failover_routes()
+        failure = ""
         for attempt in range(1, MAX_RETRIES + 1):
+            route = self._plain_route % len(routes)
             result = await asyncio.to_thread(
-                _httpcloak_get_sync, url, self.timeout, proxy
+                _httpcloak_get_sync, url, self.timeout, self._route_proxy(routes[route])
             )
             if isinstance(result, str):
-                return result
-            last_status = result
-            if last_status not in (403, 429) and not (500 <= last_status < 600):
-                raise ScraperError(
-                    f"InfoJobs Spain returned {last_status} for {url}"
+                try:
+                    props = _extract_initial_props(result)
+                except ScraperError as exc:
+                    if _INITIAL_PROPS_MARKER in result:
+                        raise  # the page's shape changed: no route reads it
+                    refusal = exc
+                else:
+                    wrong = _wrong_page(props, url)
+                    if wrong is None:
+                        return props
+                    refusal = ScraperError(wrong)
+                if attempt == MAX_RETRIES or len(routes) < 2:
+                    raise refusal
+                failure = str(refusal)
+            else:
+                failure = (
+                    f"InfoJobs Spain returned {result} for {url}" if result
+                    else f"InfoJobs Spain: no answer for {url}"
                 )
-            if attempt == MAX_RETRIES:
-                break
-            await asyncio.sleep(RETRY_BASE_DELAY * (2 ** (attempt - 1)))
-        raise ScraperError(
-            f"InfoJobs Spain returned {last_status} for {url} "
-            f"after {MAX_RETRIES} retries"
-        )
+                if result and result not in (403, 429) and not 500 <= result < 600:
+                    raise ScraperError(failure)
+                if attempt == MAX_RETRIES:
+                    break
+                if len(routes) < 2:
+                    await asyncio.sleep(RETRY_BASE_DELAY * (2 ** (attempt - 1)))
+                    continue
+            self._plain_route = (route + 1) % len(routes)
+            log.info("%s; sent again through another address.", failure)
+        raise ScraperError(f"{failure} after {MAX_RETRIES} retries")
 
     def _parse_offer(self, offer: dict[str, Any]) -> Job | None:
         code = offer.get("code")
@@ -792,13 +827,16 @@ def _httpcloak_get_sync(
 ) -> str | int:
     """Sync ``httpcloak.get`` — returns the page text on 200, the
     bare status int otherwise so the async caller can retry vs.
-    escalate. ``timeout`` is forwarded verbatim."""
+    escalate, 0 when no answer came. ``timeout`` is forwarded verbatim."""
     import httpcloak
 
     kwargs: dict[str, str] = {}
     if proxy:
         kwargs["proxy"] = proxy
-    r = httpcloak.get(url, timeout=timeout, **kwargs)
+    try:
+        r = httpcloak.get(url, timeout=timeout, **kwargs)
+    except Exception:  # httpcloak reports every network failure this way
+        return 0
     if r.status_code != 200:
         return int(r.status_code)
     content = r.content

@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Literal
 import httpx
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
+from ats_scrapers.fetch import MAX_RETRY_AFTER
 from ats_scrapers.models import ATSType, Job, JobLocation
 from ats_scrapers.scrapers._company_website import with_company_website
 from ats_scrapers.scrapers._job_places import distinct_places, job_location, workplace_type
@@ -40,8 +41,8 @@ from ats_scrapers.scrapers._slug import require_host_label, require_http_url
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
-    from typing import Any
+    from collections.abc import Awaitable, Callable, Sequence
+    from typing import Any, Self
 
 PAGE_SIZE = 10  # Eightfold's server-fixed page size.
 MAX_CONCURRENCY_HTTPX = 12  # PCSX comfortably handles this; raise carefully.
@@ -49,21 +50,26 @@ MAX_CONCURRENCY_HTTPCLOAK = 4  # browser-fingerprint clients are heavier per-req
 DETAIL_CONCURRENCY = 8  # per-tenant detail-page enrichment cap
 MAX_RETRIES = 3
 RETRY_BASE_DELAY = 1.5  # seconds; exponential for 429, linear for 5xx
-# A detail 429 that asks for a longer wait than this ends the detail calls
-# for the run. The wait is slept once per job while holding a slot, so a
-# tenant answering ``Retry-After: 3600`` would otherwise stall its run for
-# hours for descriptions it is refusing to serve anyway.
+# A detail 429 that asks for a longer wait than this, with no other route to
+# move to or on the last attempt, ends the detail calls for the run. The wait
+# is slept once per job while holding a slot, so a tenant answering
+# ``Retry-After: 3600`` would otherwise stall its run for hours for
+# descriptions it is refusing to serve anyway.
 DETAIL_MAX_RETRY_WAIT = 60.0
 SLOW_REQUEST_THRESHOLD = 5.0  # log a warning for any single request slower than this
 # Eightfold's edge answers 405 to every tenant, on every host, once one address
 # has sent too many requests, and serves it again a few minutes after the
-# requests stop. A listing page that meets it waits these delays in turn.
+# requests stop. A listing page that meets it is sent again through the next
+# route, the blocked one resting these delays in turn. With no other route the
+# page waits them, and a delay past MAX_RETRY_AFTER fails the board instead.
 BLOCK_COOLOFF_DELAYS: tuple[float, ...] = (30.0, 90.0, 180.0)
 # A board answers 429 to an address that sends it a few hundred search requests
 # in a burst (about 300 at MAX_CONCURRENCY_HTTPX), whatever the offset, while
 # 3 requests per second pass for 600 pages. Past the first page, a 429 pauses
 # every listing request of the board for these delays in turn, then the board
 # is paced. Each pause that ends with no page served moves to the next delay.
+# With other routes only the refused one rests and the board reads on through
+# the next; with none, a pause past MAX_RETRY_AFTER fails the board instead.
 RATE_LIMIT_COOLOFF_DELAYS: tuple[float, ...] = (15.0, 30.0, 60.0, 120.0)
 # Seconds between listing requests once a board answered 429. A 429 that follows
 # a page served at this pace doubles it; one met before any page only lengthens
@@ -139,14 +145,9 @@ class EightfoldScraper(BaseScraper):
         copy = job.model_copy()
 
         async def run() -> str | None:
-            async with httpx.AsyncClient(
-                timeout=self.timeout,
-                follow_redirects=True,
-                headers={"User-Agent": "Mozilla/5.0"},
-                proxy=self.proxy,
-            ) as client:
+            async with self._routes(headers={"User-Agent": "Mozilla/5.0"}) as routes:
                 sem = asyncio.Semaphore(1)
-                await self._enrich_position_details(client, sem, copy)
+                await self._enrich_position_details(routes, sem, copy)
             return copy.description
 
         return self._run_sync(run())
@@ -188,21 +189,23 @@ class EightfoldScraper(BaseScraper):
             with_company_website(jobs, self.domain)
         return jobs
 
+    def _routes(self, **options: Any) -> _Routes:
+        return _Routes(
+            self.proxy, self.retry_routes, timeout=self.timeout, follow_redirects=True, **options
+        )
+
     # --- httpx path -----------------------------------------------------
 
     async def _fetch_via_httpx(self, seen: set[str], all_jobs: list[Job]) -> None:
         # Keepalive over MAX_CONCURRENCY connections amortizes the TLS
         # handshake — meaningful on tenants with many pages.
-        async with httpx.AsyncClient(
-            timeout=self.timeout,
-            follow_redirects=True,
+        async with self._routes(
             limits=httpx.Limits(
                 max_connections=MAX_CONCURRENCY_HTTPX * 2,
                 max_keepalive_connections=MAX_CONCURRENCY_HTTPX,
             ),
-            proxy=self.proxy,
-        ) as client:
-            first = await self._fetch_page_httpx(client, start=0)
+        ) as routes:
+            first = await self._fetch_page_httpx(routes, start=0)
             self._collect(first.get("positions") or [], seen, all_jobs)
             count = int(first.get("count") or 0)
             if count <= PAGE_SIZE:
@@ -213,7 +216,7 @@ class EightfoldScraper(BaseScraper):
 
             async def task(offset: int) -> None:
                 async with sem:
-                    page = await self._fetch_page_httpx(client, start=offset, pace=pace)
+                    page = await self._fetch_page_httpx(routes, start=offset, pace=pace)
                     self._collect(page.get("positions") or [], seen, all_jobs)
 
             # ``asyncio.gather`` leaves sibling tasks running when one raises
@@ -230,7 +233,7 @@ class EightfoldScraper(BaseScraper):
             if self.include_descriptions and all_jobs:
                 detail_sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
                 await asyncio.gather(*(
-                    self._enrich_position_details(client, detail_sem, j)
+                    self._enrich_position_details(routes, detail_sem, j)
                     for j in all_jobs
                 ))
 
@@ -238,16 +241,13 @@ class EightfoldScraper(BaseScraper):
         self, seen: set[str], all_jobs: list[Job]
     ) -> None:
         """Fetch tenants backed by Eightfold's public SmartApply endpoint."""
-        async with httpx.AsyncClient(
-            timeout=self.timeout,
-            follow_redirects=True,
+        async with self._routes(
             limits=httpx.Limits(
                 max_connections=MAX_CONCURRENCY_HTTPX * 2,
                 max_keepalive_connections=MAX_CONCURRENCY_HTTPX,
             ),
-            proxy=self.proxy,
-        ) as client:
-            first = await self._fetch_page_smartapply_httpx(client, start=0)
+        ) as routes:
+            first = await self._fetch_page_smartapply_httpx(routes, start=0)
             self._collect(first.get("positions") or [], seen, all_jobs)
             count = int(first.get("count") or 0)
             if count <= PAGE_SIZE:
@@ -259,7 +259,7 @@ class EightfoldScraper(BaseScraper):
             async def task(offset: int) -> None:
                 async with sem:
                     page = await self._fetch_page_smartapply_httpx(
-                        client, start=offset, pace=pace
+                        routes, start=offset, pace=pace
                     )
                     self._collect(page.get("positions") or [], seen, all_jobs)
 
@@ -267,7 +267,7 @@ class EightfoldScraper(BaseScraper):
 
     async def _enrich_position_details(
         self,
-        client: httpx.AsyncClient,
+        routes: _Routes,
         sem: asyncio.Semaphore,
         job: Job,
     ) -> None:
@@ -283,7 +283,7 @@ class EightfoldScraper(BaseScraper):
         position_id = _position_id_from_url(job.url)
         if not position_id:
             return
-        response = await self._get_position_details(client, sem, position_id)
+        response = await self._get_position_details(routes, sem, position_id)
         if response is None:
             return
         try:
@@ -297,26 +297,30 @@ class EightfoldScraper(BaseScraper):
 
     async def _get_position_details(
         self,
-        client: httpx.AsyncClient,
+        routes: _Routes,
         sem: asyncio.Semaphore,
         position_id: str,
     ) -> httpx.Response | None:
         """GET ``position_details`` with retry; ``None`` means give up.
 
-        Retries network errors, 429 (honouring ``Retry-After``) and 5xx. A
-        403/405 is a block: it is not retried and sets ``_detail_blocked`` so
-        the rest of the detail swarm stops. So does a 429 whose
-        ``Retry-After`` exceeds ``DETAIL_MAX_RETRY_WAIT``. The backoff sleeps happen while
-        holding the semaphore slot on purpose, so a rate limit throttles the
-        whole swarm and not just this one job.
+        Retries network errors, 429 (honouring ``Retry-After``) and 5xx; with
+        another route, at once through it, a route that answered 429 resting.
+        A 403/405 is a block, and so is a 429 whose ``Retry-After`` exceeds
+        ``DETAIL_MAX_RETRY_WAIT``: it moves to another route too, but with
+        none, or on the last attempt, it sets ``_detail_blocked`` so the rest
+        of the detail swarm stops. The backoff sleeps happen while holding the
+        semaphore slot on purpose, so a rate limit throttles the whole swarm
+        and not just this one job.
         """
         async with sem:
             for attempt in range(1, MAX_RETRIES + 1):
                 # A sibling task may have hit a block while we waited.
                 if self._detail_blocked:
                     return None
+                await routes.ready()
+                sent_on = routes.moves
                 try:
-                    response = await client.get(
+                    response = await routes.client().get(
                         f"{self.base_url}/api/pcsx/position_details",
                         params={
                             "position_id": position_id,
@@ -331,16 +335,23 @@ class EightfoldScraper(BaseScraper):
                 except httpx.HTTPError:
                     if attempt == MAX_RETRIES:
                         return None
-                    await asyncio.sleep(RETRY_BASE_DELAY * attempt)
+                    if not routes.move(sent_on):
+                        await asyncio.sleep(RETRY_BASE_DELAY * attempt)
                     continue
+                last = attempt == MAX_RETRIES
                 if response.status_code == 200:
                     return response
                 if response.status_code in (403, 405):
+                    if not last and routes.move(sent_on, rest=BLOCK_COOLOFF_DELAYS[0]):
+                        continue
                     self._note_detail_blocked(response.status_code)
                     return None
                 if not _is_retryable_status(response.status_code):
                     return None
                 delay = _detail_retry_delay(response, attempt)
+                rest = delay if response.status_code == 429 else 0.0
+                if not last and routes.move(sent_on, rest=rest):
+                    continue
                 # Checked before the last-attempt return: a long cooldown
                 # announced on the final attempt must stop the swarm too.
                 if delay > DETAIL_MAX_RETRY_WAIT:
@@ -363,30 +374,30 @@ class EightfoldScraper(BaseScraper):
 
     async def _fetch_page_httpx(
         self,
-        client: httpx.AsyncClient,
+        routes: _Routes,
         *,
         start: int,
         pace: _ListingPace | None = None,
     ) -> dict[str, Any]:
         return await self._wait_out_rate_limit(
-            self._fetch_page_httpx_once, client, start=start, pace=pace
+            self._fetch_page_httpx_once, routes, start=start, pace=pace
         )
 
     async def _fetch_page_smartapply_httpx(
         self,
-        client: httpx.AsyncClient,
+        routes: _Routes,
         *,
         start: int,
         pace: _ListingPace | None = None,
     ) -> dict[str, Any]:
         return await self._wait_out_rate_limit(
-            self._fetch_page_smartapply_httpx_once, client, start=start, pace=pace
+            self._fetch_page_smartapply_httpx_once, routes, start=start, pace=pace
         )
 
     async def _wait_out_rate_limit(
         self,
         fetch_page: Callable[..., Awaitable[dict[str, Any]]],
-        client: httpx.AsyncClient,
+        routes: _Routes,
         *,
         start: int,
         pace: _ListingPace | None,
@@ -396,13 +407,17 @@ class EightfoldScraper(BaseScraper):
         while True:
             try:
                 page = await self._wait_out_block(
-                    fetch_page, client, start=start, pace=pace
+                    fetch_page, routes, start=start, pace=pace
                 )
             except _RateLimited as exc:
                 if pace is None:
                     raise
                 pace.back_off(
-                    generation=exc.generation, retry_after=exc.retry_after, start=start
+                    generation=exc.generation,
+                    retry_after=exc.retry_after,
+                    start=start,
+                    routes=routes,
+                    sent_on=exc.sent_on,
                 )
                 continue
             return page
@@ -410,45 +425,62 @@ class EightfoldScraper(BaseScraper):
     async def _wait_out_block(
         self,
         fetch_page: Callable[..., Awaitable[dict[str, Any]]],
-        client: httpx.AsyncClient,
+        routes: _Routes,
         *,
         start: int,
         pace: _ListingPace | None = None,
     ) -> dict[str, Any]:
-        for delay in BLOCK_COOLOFF_DELAYS:
+        import logging
+        log = logging.getLogger(__name__)
+
+        def blocked(attempts: int) -> ScraperError:
+            return ScraperError(
+                f"Eightfold ({self.company_name}) blocked (405) at start={start} "
+                f"after {attempts} attempts"
+            )
+
+        for attempt, delay in enumerate(BLOCK_COOLOFF_DELAYS, 1):
             try:
-                return await fetch_page(client, start=start, pace=pace)
-            except _EdgeBlocked:
-                import logging
-                logging.getLogger(__name__).warning(
+                return await fetch_page(routes, start=start, pace=pace)
+            except _EdgeBlocked as exc:
+                if routes.move(exc.sent_on, rest=delay):
+                    log.warning(
+                        "Eightfold (%s) blocked (405) at start=%d; "
+                        "sent again through another address",
+                        self.company_name, start,
+                    )
+                    continue
+                if delay > MAX_RETRY_AFTER:
+                    raise blocked(attempt) from exc
+                log.warning(
                     "Eightfold (%s) blocked (405) at start=%d; retrying in %.0fs",
                     self.company_name, start, delay,
                 )
                 await asyncio.sleep(delay)
         try:
-            return await fetch_page(client, start=start, pace=pace)
+            return await fetch_page(routes, start=start, pace=pace)
         except _EdgeBlocked as exc:
-            raise ScraperError(
-                f"Eightfold ({self.company_name}) blocked (405) at start={start} "
-                f"after waiting {sum(BLOCK_COOLOFF_DELAYS):.0f}s"
-            ) from exc
+            raise blocked(len(BLOCK_COOLOFF_DELAYS) + 1) from exc
 
     async def _fetch_page_httpx_once(
         self,
-        client: httpx.AsyncClient,
+        routes: _Routes,
         *,
         start: int,
         pace: _ListingPace | None = None,
     ) -> dict[str, Any]:
         """One page with retry on 429/5xx (ported from the legacy Microsoft
-        scraper, where ~1% of requests hit transient 502s on Eightfold).
-        With a ``pace``, a 429 is left to the pace instead."""
+        scraper, where ~1% of requests hit transient 502s on Eightfold),
+        at once through the next route when there is one. With a ``pace``,
+        a 429 is left to the pace instead."""
         last_exc: Exception | None = None
         for attempt in range(1, MAX_RETRIES + 1):
             generation = await pace.wait() if pace is not None else 0
+            await routes.ready()
+            sent_on = routes.moves
             t0 = asyncio.get_event_loop().time()
             try:
-                response = await client.get(
+                response = await routes.client().get(
                     f"{self.base_url}/api/pcsx/search",
                     params={
                         "domain": self.domain,
@@ -469,7 +501,8 @@ class EightfoldScraper(BaseScraper):
                         f"Eightfold ({self.company_name}) fetch failed at "
                         f"start={start}: {exc}"
                     ) from exc
-                await asyncio.sleep(RETRY_BASE_DELAY * attempt)
+                if not routes.move(sent_on):
+                    await asyncio.sleep(RETRY_BASE_DELAY * attempt)
                 continue
 
             elapsed = asyncio.get_event_loop().time() - t0
@@ -491,14 +524,22 @@ class EightfoldScraper(BaseScraper):
                 raise _WAFBlocked(self.company_name, start)
             if response.status_code == 429:  # rate-limited
                 if pace is not None:
-                    raise _RateLimited(generation, _retry_after_header(response))
+                    raise _RateLimited(generation, _retry_after_header(response), sent_on)
                 if attempt == MAX_RETRIES:
                     raise ScraperError(
                         f"Eightfold ({self.company_name}) rate-limited (429) at "
                         f"start={start} after {MAX_RETRIES} retries"
                     )
                 # Honour Retry-After if present, else exponential
-                await asyncio.sleep(_retry_after_seconds(response, attempt))
+                delay = _retry_after_seconds(response, attempt)
+                if routes.move(sent_on, rest=delay):
+                    continue
+                if delay > MAX_RETRY_AFTER:
+                    raise ScraperError(
+                        f"Eightfold ({self.company_name}) rate-limited (429) at "
+                        f"start={start}, Retry-After {delay:.0f}s"
+                    )
+                await asyncio.sleep(delay)
                 continue
             if 500 <= response.status_code < 600:
                 if attempt == MAX_RETRIES:
@@ -506,10 +547,11 @@ class EightfoldScraper(BaseScraper):
                         f"Eightfold ({self.company_name}) returned "
                         f"{response.status_code} at start={start} after {MAX_RETRIES} retries"
                     )
-                await asyncio.sleep(RETRY_BASE_DELAY * attempt)
+                if not routes.move(sent_on):
+                    await asyncio.sleep(RETRY_BASE_DELAY * attempt)
                 continue
             if response.status_code == 405:
-                raise _EdgeBlocked
+                raise _EdgeBlocked(sent_on)
             self._raise_if_group_gone(response)
             # Non-retryable status (404, etc.)
             raise ScraperError(
@@ -523,7 +565,7 @@ class EightfoldScraper(BaseScraper):
 
     async def _fetch_page_smartapply_httpx_once(
         self,
-        client: httpx.AsyncClient,
+        routes: _Routes,
         *,
         start: int,
         pace: _ListingPace | None = None,
@@ -531,8 +573,10 @@ class EightfoldScraper(BaseScraper):
         last_exc: Exception | None = None
         for attempt in range(1, MAX_RETRIES + 1):
             generation = await pace.wait() if pace is not None else 0
+            await routes.ready()
+            sent_on = routes.moves
             try:
-                response = await client.get(
+                response = await routes.client().get(
                     f"{self.base_url}/api/apply/v2/jobs",
                     params={
                         "domain": self.domain,
@@ -553,7 +597,8 @@ class EightfoldScraper(BaseScraper):
                         f"Eightfold ({self.company_name}) SmartApply fetch "
                         f"failed at start={start}: {exc}"
                     ) from exc
-                await asyncio.sleep(RETRY_BASE_DELAY * attempt)
+                if not routes.move(sent_on):
+                    await asyncio.sleep(RETRY_BASE_DELAY * attempt)
                 continue
 
             if response.status_code == 200:
@@ -571,7 +616,7 @@ class EightfoldScraper(BaseScraper):
                     "count": payload.get("count") or 0,
                 }
             if response.status_code == 429 and pace is not None:
-                raise _RateLimited(generation, _retry_after_header(response))
+                raise _RateLimited(generation, _retry_after_header(response), sent_on)
             if response.status_code in (429, 500, 502, 503, 504):
                 if attempt == MAX_RETRIES:
                     raise ScraperError(
@@ -579,11 +624,20 @@ class EightfoldScraper(BaseScraper):
                         f"{response.status_code} at start={start} after "
                         f"{MAX_RETRIES} retries"
                     )
-                await asyncio.sleep(_retry_after_seconds(response, attempt))
+                delay = _retry_after_seconds(response, attempt)
+                rest = delay if response.status_code == 429 else 0.0
+                if routes.move(sent_on, rest=rest):
+                    continue
+                if delay > MAX_RETRY_AFTER:
+                    raise ScraperError(
+                        f"Eightfold ({self.company_name}) SmartApply returned "
+                        f"{response.status_code} at start={start}, Retry-After {delay:.0f}s"
+                    )
+                await asyncio.sleep(delay)
                 continue
             if response.status_code == 405:
-                raise _EdgeBlocked
-            if response.status_code == 403 and await self._careers_page_missing(client):
+                raise _EdgeBlocked(sent_on)
+            if response.status_code == 403 and await self._careers_page_missing(routes):
                 raise CompanyNotFoundError(
                     f"Eightfold ({self.company_name}) refuses both job "
                     f"listings and has no careers page at {self.base_url}/careers"
@@ -598,11 +652,11 @@ class EightfoldScraper(BaseScraper):
             f"start={start}: {last_exc}"
         )
 
-    async def _careers_page_missing(self, client: httpx.AsyncClient) -> bool:
+    async def _careers_page_missing(self, routes: _Routes) -> bool:
         """Whether the board's own careers page answers 404, as it does once
         the employer turned its Eightfold site off."""
         try:
-            response = await client.get(
+            response = await routes.client().get(
                 f"{self.base_url}/careers", headers={"User-Agent": "Mozilla/5.0"}
             )
         except httpx.HTTPError:
@@ -792,21 +846,28 @@ class _WAFBlocked(Exception):  # noqa: N818
 class _EdgeBlocked(Exception):  # noqa: N818
     """Internal signal that a listing page met the edge's 405 block."""
 
+    def __init__(self, sent_on: int) -> None:
+        super().__init__("blocked (405)")
+        self.sent_on = sent_on
+
 
 class _RateLimited(Exception):  # noqa: N818
     """Internal signal that a paced listing page answered 429."""
 
-    def __init__(self, generation: int, retry_after: float | None) -> None:
+    def __init__(self, generation: int, retry_after: float | None, sent_on: int) -> None:
         super().__init__("rate-limited (429)")
         self.generation = generation
         self.retry_after = retry_after
+        self.sent_on = sent_on
 
 
 class _ListingPace:
     """Spaces the listing requests of one board once it has answered 429.
 
-    The limit counts the board's requests, so a 429 pauses every request of
-    the board, not just the one that met it.
+    The limit counts the board's requests from one address, so a 429 pauses
+    every request of the board, not just the one that met it. With other
+    routes, the refused route rests instead and the board reads on through
+    the next.
     """
 
     def __init__(self, company_name: str) -> None:
@@ -837,36 +898,143 @@ class _ListingPace:
         if generation == self._generation:
             self._strikes = 0
 
-    def back_off(self, *, generation: int, retry_after: float | None, start: int) -> None:
-        """Pause the board after a 429; raises once the board keeps refusing."""
-        if generation != self._generation:
+    def back_off(
+        self,
+        *,
+        generation: int,
+        retry_after: float | None,
+        start: int,
+        routes: _Routes | None = None,
+        sent_on: int = 0,
+    ) -> None:
+        """Pause the board after a 429; raises once the board keeps refusing.
+
+        With other ``routes``, the route the request was sent on (``sent_on``)
+        rests instead and the requests move to the next.
+        """
+        if routes is not None and not routes.several:
+            routes = None
+        if routes is not None:
+            if sent_on != routes.moves:
+                # Sent before the last move: that move already covers it.
+                return
+        elif generation != self._generation:
             # Sent before the latest pause began: that pause already covers it.
             return
-        longest = max(RATE_LIMIT_COOLOFF_DELAYS)
-        if retry_after is not None and retry_after > longest:
+        elif retry_after is not None and retry_after > MAX_RETRY_AFTER:
             raise ScraperError(
                 f"Eightfold ({self.company_name}) rate-limited (429) at start={start}, "
                 f"Retry-After {retry_after:.0f}s"
             )
-        if self._strikes == len(RATE_LIMIT_COOLOFF_DELAYS):
+        delays = RATE_LIMIT_COOLOFF_DELAYS[self._strikes:]
+        if not delays or (routes is None and delays[0] > MAX_RETRY_AFTER):
             raise ScraperError(
                 f"Eightfold ({self.company_name}) rate-limited (429) at start={start} "
-                f"after waiting {sum(RATE_LIMIT_COOLOFF_DELAYS):.0f}s"
+                f"after {self._strikes + 1} refusals in a row"
             )
-        delay = max(RATE_LIMIT_COOLOFF_DELAYS[self._strikes], retry_after or 0.0)
+        delay = max(delays[0], retry_after or 0.0)
         if self._strikes == 0:
             self.interval = min(
                 MAX_RATE_LIMITED_INTERVAL, max(RATE_LIMITED_INTERVAL, self.interval * 2)
             )
         self._strikes += 1
+        import logging
+        log = logging.getLogger(__name__)
+        if routes is not None:
+            routes.move(sent_on, rest=delay)
+            log.warning(
+                "Eightfold (%s) rate-limited (429) at start=%d; resting that address "
+                "%.0fs, then one listing request every %.1fs through the next",
+                self.company_name, start, min(delay, MAX_RETRY_AFTER), self.interval,
+            )
+            return
         self._next_slot = asyncio.get_running_loop().time() + delay
         self._generation += 1
-        import logging
-        logging.getLogger(__name__).warning(
+        log.warning(
             "Eightfold (%s) rate-limited (429) at start=%d; pausing %.0fs, "
             "then one listing request every %.1fs",
             self.company_name, start, delay, self.interval,
         )
+
+
+class _Routes:
+    """The addresses one read sends its requests through: the scraper's
+    ``proxy``, then its ``retry_routes`` (``""`` is a direct connection).
+
+    Every request goes through the current route. A refused or failed request
+    moves it and every later one to the next (rolling). A refused route rests
+    for a while, and moves skip it until then.
+    """
+
+    def __init__(self, own: str | None, others: Sequence[str] | None, **options: Any) -> None:
+        self._routes: list[str | None] = [
+            own, *(route for route in dict.fromkeys(others or ()) if route != (own or ""))
+        ]
+        self._options = options
+        self._clients: dict[int, httpx.AsyncClient] = {}
+        self._resting_until: dict[int, float] = {}
+        self._current = 0
+        # Moves so far. A request notes it when sent, so that the requests in
+        # flight on a route that fails move it once.
+        self.moves = 0
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        clients, self._clients = list(self._clients.values()), {}
+        for client in clients:
+            await client.aclose()
+
+    @property
+    def several(self) -> bool:
+        return len(self._routes) > 1
+
+    @property
+    def current(self) -> str | None:
+        return self._routes[self._current]
+
+    def client(self) -> httpx.AsyncClient:
+        """The current route's client, opened on first use."""
+        client = self._clients.get(self._current)
+        if client is None:
+            route = self.current
+            client = self._clients[self._current] = httpx.AsyncClient(
+                **self._options,
+                proxy=route or None,
+                # A direct route: HTTPS_PROXY and friends must not apply.
+                trust_env=route != "",
+            )
+        return client
+
+    async def ready(self) -> None:
+        """Wait out the current route's rest, which it only has while every
+        route rests."""
+        left = self._resting_until.get(self._current, 0.0) - asyncio.get_running_loop().time()
+        if left > 0:
+            await asyncio.sleep(left)
+
+    def move(self, sent_on: int, *, rest: float = 0.0) -> bool:
+        """Move later requests to the next route after a request sent when
+        ``moves`` was ``sent_on`` failed, its route resting ``rest`` seconds
+        (at most ``MAX_RETRY_AFTER``); whether there is another route. The
+        next route is the first not resting, else the first to end its rest.
+        """
+        if not self.several:
+            return False
+        if sent_on == self.moves:
+            now = asyncio.get_running_loop().time()
+            if rest > 0:
+                self._resting_until[self._current] = now + min(rest, MAX_RETRY_AFTER)
+            count = len(self._routes)
+            order = [(self._current + step) % count for step in range(1, count + 1)]
+            until = self._resting_until.get
+            self._current = next(
+                (i for i in order if until(i, 0.0) <= now),
+                min(order, key=lambda i: until(i, 0.0)),
+            )
+            self.moves += 1
+        return True
 
 
 class _SmartApplyRequired(Exception):  # noqa: N818

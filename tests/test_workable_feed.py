@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from pathlib import Path
 
+import httpx
 import pytest
 
 from ats_scrapers.exceptions import ScraperError
@@ -221,6 +222,39 @@ def test_download_waits_for_retry_after(
 
     assert len(WorkableFeedScraper(feed_url=FEED_URL).fetch()) == 3
     assert 45.0 in waits
+
+
+def test_a_refused_download_goes_out_again_at_once_through_the_next_route(
+    httpx_mock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[str | None] = []
+
+    class Recording(httpx.AsyncClient):
+        def __init__(self, **kwargs) -> None:
+            self.route = kwargs["proxy"]
+            super().__init__(**kwargs)
+
+        async def send(self, request: httpx.Request, **kwargs) -> httpx.Response:
+            sent.append(self.route)
+            return await super().send(request, **kwargs)
+
+    monkeypatch.setattr(workable_feed.httpx, "AsyncClient", Recording)
+    waits: list[float] = []
+
+    async def record(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(workable_feed.asyncio, "sleep", record)
+    httpx_mock.add_response(url=FEED_URL, status_code=429, headers={"Retry-After": "45"})
+    httpx_mock.add_response(url=FEED_URL, content=FEED.encode(), is_reusable=True)
+    scraper = WorkableFeedScraper(feed_url=FEED_URL, proxy="http://a.test:1")
+    scraper.retry_routes = ["http://b.test:1"]
+
+    assert len(scraper.fetch()) == 3
+    assert len(scraper.fetch()) == 3
+    # The next download stays on the route that answered.
+    assert sent == ["http://a.test:1", "http://b.test:1", "http://b.test:1"]
+    assert waits == []
 
 
 def test_long_retry_after_fails_at_once(httpx_mock) -> None:

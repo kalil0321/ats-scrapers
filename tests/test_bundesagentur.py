@@ -892,15 +892,16 @@ def test_refused_page_does_not_hold_a_request_slot(
     assert served.index("2") < served.index("1")
 
 
-def test_refusal_backoff_is_capped_and_lasts_minutes(monkeypatch) -> None:
+def test_refusal_backoff_ends_where_a_wait_would_pass_the_cap(monkeypatch) -> None:
     import ats_scrapers.scrapers.bundesagentur as ba
 
     monkeypatch.setattr(ba, "RETRY_BASE_DELAY", 2.0)
     waits = [ba._retry_delay(n) for n in range(1, ba.MAX_BLOCKED_ATTEMPTS)]
 
-    assert max(waits) == ba.RETRY_MAX_DELAY
-    assert 15 * 60 <= sum(waits) <= 25 * 60
+    assert waits[:4] == [4.0, 8.0, 16.0, 32.0]
+    assert set(waits[4:]) == {None}
     assert ba._retry_delay(1, retry_after="30") == 30.0
+    assert ba._retry_delay(1, retry_after="61") is None
 
 
 def test_jittered_wait_stays_within_the_cap(monkeypatch) -> None:
@@ -911,8 +912,47 @@ def test_jittered_wait_stays_within_the_cap(monkeypatch) -> None:
     monkeypatch.setattr(ba.random, "uniform", lambda low, high: high)
 
     assert ba._retry_delay(1) == 6.0
-    assert ba._retry_delay(ba.MAX_BLOCKED_ATTEMPTS) == ba.RETRY_MAX_DELAY
-    assert ba._retry_delay(1, retry_after="3600") == ba.RETRY_MAX_DELAY
+    assert ba._retry_delay(1, retry_after="60") == ba.MAX_RETRY_AFTER
+    assert ba._retry_delay(1, retry_after="3600") is None
+
+
+def _recorded_sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    sleeps: list[float] = []
+
+    async def sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    monkeypatch.setattr("time.sleep", sleeps.append)
+    return sleeps
+
+
+def test_with_one_route_a_page_fails_once_the_next_wait_passes_the_cap(
+    httpx_mock, monkeypatch
+) -> None:
+    import ats_scrapers.scrapers.bundesagentur as ba
+
+    sleeps = _recorded_sleeps(monkeypatch)
+    monkeypatch.setattr(ba, "RETRY_BASE_DELAY", 2.0)
+    requests = _three_pages_refusing(httpx_mock, monkeypatch, {2: 100})
+
+    with pytest.raises(ba._PageFetchExhaustedError, match="next wait passes 60s"):
+        BundesagenturScraper("any").fetch()
+    assert sleeps == [4.0, 8.0, 16.0, 32.0]
+    assert requests[2] == 5
+
+
+def test_with_one_route_a_retry_after_past_the_cap_fails_the_page_at_once(
+    httpx_mock, monkeypatch
+) -> None:
+    import ats_scrapers.scrapers.bundesagentur as ba
+
+    sleeps = _recorded_sleeps(monkeypatch)
+    httpx_mock.add_response(url=_API_RE, status_code=429, headers={"Retry-After": "600"})
+
+    with pytest.raises(ba._PageFetchExhaustedError, match=r"returned 429 .* next wait passes"):
+        BundesagenturScraper("any").fetch()
+    assert sleeps == []
 
 
 # --- Proxy routes: a refused route rests, the next one carries on -----------
@@ -953,6 +993,87 @@ def test_refused_route_rests_while_the_next_route_carries_on(
     assert scraper.transient_failures == {"403": 1, "ConnectError": 1}
     refused = routes.index((0, 2))
     assert routes[refused + 1:] == [(1, 2), (2, 2), (2, 3)]
+
+
+def _pages_by_route(
+    httpx_mock, monkeypatch, refuse, status: int = 403
+) -> list[tuple[int, int]]:
+    """Serve three one-row pages, answering ``status`` when ``refuse(route, page)``
+    holds. Returns the (route, page) of every request."""
+    import ats_scrapers.scrapers.bundesagentur as ba
+
+    monkeypatch.setattr(ba, "PAGE_SIZE", 1)
+    routes: list[tuple[int, int]] = []
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        page = int(parse_qs(urlparse(str(request.url)).query)["page"][0])
+        routes.append((request.extensions["route"], page))
+        if refuse(request.extensions["route"], page):
+            return httpx.Response(status)
+        return httpx.Response(
+            200,
+            json={
+                "ergebnisliste": [_job(str(page), f"Page-{page} row")],
+                "maxErgebnisse": 3,
+            },
+        )
+
+    httpx_mock.add_callback(serve, url=_API_RE, is_reusable=True)
+    return routes
+
+
+def test_page_refused_on_one_route_goes_out_through_another_at_once(
+    httpx_mock, monkeypatch
+) -> None:
+    sleeps = _recorded_sleeps(monkeypatch)
+    routes = _pages_by_route(httpx_mock, monkeypatch, lambda route, page: route == 0 and page == 2)
+    scraper = BundesagenturScraper("any", proxies=[None, "http://a.example:3128"])
+
+    jobs = scraper.fetch()
+
+    assert sorted(job.ats_id for job in jobs) == ["1", "2", "3"]
+    refused = routes.index((0, 2))
+    assert routes[refused + 1:] == [(1, 2), (1, 3)]
+    assert sleeps == []
+
+
+@pytest.mark.parametrize("status", [403, 503])
+def test_without_proxies_a_failed_page_moves_to_a_retry_route_and_stays(
+    httpx_mock, monkeypatch, status
+) -> None:
+    sleeps = _recorded_sleeps(monkeypatch)
+    routes = _pages_by_route(
+        httpx_mock, monkeypatch, lambda route, page: route == 0 and page == 2, status
+    )
+    scraper = BundesagenturScraper("any", proxy="http://a.example:3128")
+    scraper.retry_routes = ["http://b.example:3128", "http://a.example:3128"]
+
+    jobs = scraper.fetch()
+
+    assert sorted(job.ats_id for job in jobs) == ["1", "2", "3"]
+    assert routes == [(0, 1), (0, 2), (1, 2), (1, 3)]
+    assert sleeps == []
+
+
+async def test_failing_over_an_unset_route_reads_the_environment_and_a_blank_one_not(
+    monkeypatch,
+) -> None:
+    import ats_scrapers.scrapers.bundesagentur as ba
+
+    monkeypatch.setenv("HTTPS_PROXY", "http://env.example:3128")
+    url = httpx.URL(ba.API_URL)
+    unset = BundesagenturScraper("any")
+    # A blank route is the same address as an unset one.
+    unset.retry_routes = ["", "http://b.example:3128"]
+    assert unset._routes() == [None, "http://b.example:3128"]
+    proxied = BundesagenturScraper("any", proxy="http://a.example:3128")
+    proxied.retry_routes = [""]
+
+    for scraper, index, reads_environment in ((unset, 0, True), (proxied, 1, False)):
+        async with scraper._client() as client:
+            assert isinstance(client, ba._Failover)
+            route = client._route_client(index)
+            assert (route._transport_for_url(url) is not route._transport) is reads_environment
 
 
 class _BodyThatBreaksOff(httpx.AsyncByteStream):
@@ -1461,6 +1582,42 @@ def test_detail_refused_on_one_route_is_read_through_the_next(httpx_mock) -> Non
     # The refused route rests for the next posting too.
     assert scraper.get_description(_listed("2")) == "Build things."
     assert routes == [0, 1, 1]
+
+
+def test_detail_refused_on_one_route_goes_to_the_next_at_once(httpx_mock, monkeypatch) -> None:
+    sleeps = _recorded_sleeps(monkeypatch)
+    routes = _serve_details(httpx_mock, refuse={0})
+    scraper = BundesagenturScraper("any", proxies=[None, "http://a.example:3128"])
+
+    assert scraper.get_description(_listed("1")) == "Text."
+    assert routes == [0, 1]
+    assert sleeps == []
+
+
+def test_without_proxies_a_refused_detail_fails_over_to_a_retry_route(
+    httpx_mock, monkeypatch
+) -> None:
+    sleeps = _recorded_sleeps(monkeypatch)
+    routes = _serve_details(httpx_mock, refuse={0})
+    scraper = BundesagenturScraper("any", proxy="http://a.example:3128")
+    scraper.retry_routes = ["http://b.example:3128"]
+
+    assert scraper.get_description(_listed("1")) == "Text."
+    assert scraper.get_description(_listed("2")) == "Text."
+    assert routes == [0, 1, 1]
+    assert sleeps == []
+
+
+def test_with_one_route_a_detail_retry_after_past_the_cap_fails_at_once(
+    httpx_mock, monkeypatch
+) -> None:
+    sleeps = _recorded_sleeps(monkeypatch)
+    httpx_mock.add_response(url=_DETAIL_RE, status_code=429, headers={"Retry-After": "600"})
+
+    with pytest.raises(ScraperError, match="next wait passes 60s"):
+        BundesagenturScraper("any").get_description(_listed("1"))
+    assert sleeps == []
+    assert len(httpx_mock.get_requests()) == 1
 
 
 def test_detail_refused_every_time_raises(httpx_mock) -> None:

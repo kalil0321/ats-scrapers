@@ -20,6 +20,8 @@ answers a server error.
 
 ``pacer`` spaces each request, every try included, shared with any other
 scraper given the same pacer. A 429's ``Retry-After`` holds the whole pacer.
+With ``retry_routes``, a refused or failed try is made again at once through
+the next address instead, and the pacer is neither held nor slowed.
 A site that answers 403 refuses the reader (a bot wall answers so): the read
 fails and is not tried another way.
 """
@@ -389,15 +391,21 @@ class SitemapPostingScraper(BaseScraper):
         for attempt in range(1, PACED_ATTEMPTS + 1):
             last = attempt == PACED_ATTEMPTS
             await self.pacer.wait(url)
+            route = fetch.route
             try:
                 response = await fetch.request("GET", url, handled=handled | _AGAIN)
             except RetryExhaustedError:
                 # No answer (connection failed): tried again, unless it was the last try.
                 if last:
                     raise
+                fetch.rotate(url, "got no answer", route)
                 continue
             if response.status_code not in _AGAIN:
                 return response
+            if not last and fetch.rotate(url, f"returned {response.status_code}", response.route):
+                # Neither held nor slowed: the pacer spaces this scraper's
+                # requests through every address, and only the one left refused.
+                continue
             seconds = retry_after(response.headers)
             if response.status_code == 429:
                 # Held on the last try too: the other requests behind this pacer wait.

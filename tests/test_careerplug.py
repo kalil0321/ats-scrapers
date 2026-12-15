@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import re
 from datetime import UTC, datetime
 
+import httpx
 import pytest
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
@@ -371,6 +374,49 @@ def test_a_paced_posting_page_waits_the_retry_after_of_a_5xx(httpx_mock, monkeyp
     assert job.ats_id == "7"
     assert events == [("wait", 0), ("sleep 40", 1), ("wait", 1)]
     # The other pages of the pacer were not asked to wait.
+    assert pacer.held == []
+
+
+def test_a_refused_posting_page_goes_out_again_at_once_through_the_next_route(
+    httpx_mock, monkeypatch,
+) -> None:
+    monkeypatch.setattr(careerplug, "DETAIL_CONCURRENCY", 1)
+    httpx_mock.add_response(
+        url=LIST_URL,
+        text=_page([_row(7, "Store Manager", "CA-Del Mar-92014"), _row(8, "Cashier", "CA-Del Mar-92014")]),
+    )
+    pacer = _Pacer(httpx_mock)
+    scraper = CareerPlugScraper("acme", proxy="http://a.test:1", pacer=pacer)
+    scraper.retry_routes = ["http://b.test:1"]
+    fetchers = []
+    make = scraper.make_fetcher
+
+    def keep(**overrides):
+        fetchers.append(make(**overrides))
+        return fetchers[-1]
+
+    monkeypatch.setattr(scraper, "make_fetcher", keep)
+    sent: list[tuple[str, str | None]] = []
+
+    def posting(request: httpx.Request) -> httpx.Response:
+        sent.append((request.url.path, fetchers[-1].proxy))
+        if len(sent) == 1:
+            return httpx.Response(429, headers={"Retry-After": "45"})
+        return httpx.Response(200, text=_posting_html(int(request.url.path.rsplit("/", 1)[1])))
+
+    httpx_mock.add_callback(posting, url=re.compile(r"^https://acme\.careerplug\.com/jobs/\d+$"), is_reusable=True)
+    sleeps: list[float] = []
+
+    async def record(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", record)
+
+    assert len(scraper.fetch()) == 2
+    # The next page stays on the route that answered.
+    assert sent == [("/jobs/7", "http://a.test:1"), ("/jobs/7", "http://b.test:1"), ("/jobs/8", "http://b.test:1")]
+    assert sleeps == []
+    # The wait was asked of the route left behind: the pacer is not held.
     assert pacer.held == []
 
 

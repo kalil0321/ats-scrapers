@@ -934,10 +934,10 @@ def test_a_refused_route_rests_and_another_one_reads_the_page(monkeypatch) -> No
 
     first_route = sent[0][0]
     other = 1 - first_route
-    # After its backoff, the refused page goes through the other route,
-    # which then carries every page until the first one has rested.
+    # The refused page goes at once through the other route, which then
+    # carries every page until the first one has rested.
     pace = pytest.approx(1 / bi.DETAIL_RATE)
-    assert clock.slept == [5.0, pace, pace]
+    assert clock.slept == [pace, pace]
     assert [index for index, _ in sent] == [first_route, other, other, other]
     assert all(at < 115.0 for _, at in sent)
     assert scraper.detail_failures == {"429": 1}
@@ -980,13 +980,33 @@ def test_while_every_route_rests_the_page_waits_for_the_first_to_wake(monkeypatc
     assert scraper.detail_failures == {"403": 1, "network": 1}
 
 
-def test_a_server_error_waits_before_the_page_is_read_again(monkeypatch) -> None:
+def test_a_server_error_is_read_again_at_once_through_another_route(monkeypatch) -> None:
     import ats_scrapers.scrapers.builtin as bi
 
     clock = _Clock(monkeypatch)
     monkeypatch.setattr(bi, "MAX_RETRIES", 2)
     monkeypatch.setattr(bi, "RETRY_BASE_DELAY", 8.0)
     scraper = BuiltInScraper("any", proxies=["http://route-1:8080", "http://route-2:8080"])
+    answers = iter([(502, ""), (200, "page")])
+    used: list[int] = []
+    monkeypatch.setattr(
+        scraper, "_get_sync", lambda url, index: (used.append(index), next(answers))[1],
+    )
+
+    assert scraper._job_page("https://builtin.com/job/a/1") == "page"
+    assert clock.slept == []
+    assert sorted(used) == [0, 1]
+    # A server error does not rest the route.
+    assert scraper._refusals_in_a_row == [0, 0]
+
+
+def test_a_server_error_on_a_single_route_waits_before_the_page_is_read_again(monkeypatch) -> None:
+    import ats_scrapers.scrapers.builtin as bi
+
+    clock = _Clock(monkeypatch)
+    monkeypatch.setattr(bi, "MAX_RETRIES", 2)
+    monkeypatch.setattr(bi, "RETRY_BASE_DELAY", 8.0)
+    scraper = BuiltInScraper("any", proxies=["http://route-1:8080"])
     answers = iter([(502, ""), (200, "page")])
     monkeypatch.setattr(scraper, "_get_sync", lambda url, index: next(answers))
 
@@ -1034,6 +1054,143 @@ def test_job_pages_of_a_route_share_one_client(httpx_mock) -> None:
     assert scraper._detail_client(0, cloak=False) is client
     scraper.close()
     assert client.is_closed
+
+
+# --- spare routes -------------------------------------------------------------
+
+
+def test_spare_routes_are_the_retry_routes_not_already_spread_over() -> None:
+    scraper = BuiltInScraper("any", proxies=[None, "http://route-1:8080"])
+    scraper.retry_routes = ["", "http://route-1:8080", "http://spare:8080", "http://spare:8080"]
+
+    assert scraper._spare_routes() == ["http://spare:8080"]
+
+
+def test_job_pages_take_a_spare_route_while_every_route_rests(monkeypatch) -> None:
+    import ats_scrapers.scrapers.builtin as bi
+
+    clock = _Clock(monkeypatch)
+    monkeypatch.setattr(bi, "MAX_RETRIES", 3)
+    monkeypatch.setattr(bi, "ROUTE_REST", 15.0)
+    monkeypatch.setattr(bi, "RETRY_BASE_DELAY", 5.0)
+    scraper = BuiltInScraper("any", proxies=["http://route-1:8080"])
+    scraper.retry_routes = ["http://route-1:8080", ""]
+    sent: list[int] = []
+    answers = iter([429, 200, 200])
+
+    def answer(url: str, index: int) -> tuple[int, str]:
+        sent.append(index)
+        status = next(answers)
+        return status, "page" if status == 200 else ""
+
+    monkeypatch.setattr(scraper, "_get_sync", answer)
+
+    assert scraper._job_page("https://builtin.com/job/a/1") == "page"
+    assert scraper._job_page("https://builtin.com/job/b/2") == "page"
+
+    # The refused page goes at once through the spare route, a direct one,
+    # which carries the next page too while the route rests.
+    assert sent == [0, 1, 1]
+    assert clock.slept == [pytest.approx(1 / bi.DETAIL_RATE)]
+    assert scraper._route(1) == ""
+
+
+def _httpcloak(monkeypatch: pytest.MonkeyPatch, answer) -> list[tuple[int, str | None]]:
+    """Stand in for httpcloak: ``answer(page, proxy)`` gives a status and a
+    text, or raises. The pages asked for are recorded with their proxy."""
+    import sys
+    import types
+    from importlib.machinery import ModuleSpec
+
+    sent: list[tuple[int, str | None]] = []
+
+    def get(url: str, timeout: float = 30.0, proxy: str | None = None) -> object:
+        page = int(url.rsplit("=", 1)[1])
+        sent.append((page, proxy))
+        status, text = answer(page, proxy)
+        return types.SimpleNamespace(status_code=status, content=text.encode())
+
+    stub = types.ModuleType("httpcloak")
+    stub.__spec__ = ModuleSpec("httpcloak", loader=None)
+    stub.get = get  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "httpcloak", stub)
+    return sent
+
+
+def _listing_sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    import asyncio
+
+    import ats_scrapers.scrapers.builtin as bi
+
+    waited: list[float] = []
+    real_sleep = asyncio.sleep
+
+    async def sleep(delay: float, *args: object) -> None:
+        if delay:
+            waited.append(delay)
+        await real_sleep(0)
+
+    monkeypatch.setattr(bi.asyncio, "sleep", sleep)
+    return waited
+
+
+_PAGES = {n: _listing_html([_item(position=1, job_id=n, name=f"Job {n}")]) for n in (1, 2, 3)}
+
+
+@pytest.mark.parametrize("refusal", [429, 403, 0], ids=["429", "403", "network"])
+def test_a_listing_reader_refused_through_httpcloak_moves_to_a_spare_route(
+    monkeypatch, refusal: int,
+) -> None:
+    import ats_scrapers.scrapers.builtin as bi
+
+    monkeypatch.setattr(bi, "MAX_RETRIES", 3)
+    monkeypatch.setattr(bi, "RETRY_BASE_DELAY", 5.0)
+    sleeps = _listing_sleeps(monkeypatch)
+
+    def answer(page: int, proxy: str | None) -> tuple[int, str]:
+        if proxy == "http://route-1:8080" and page == 2:
+            if not refusal:
+                raise RuntimeError("dial tcp: i/o timeout")
+            return refusal, ""
+        return 200, _PAGES[page]
+
+    sent = _httpcloak(monkeypatch, answer)
+    scraper = _listing_only(proxies=["http://route-1:8080"], max_pages=3)
+    scraper.retry_routes = ["http://spare:8080"]
+    scraper._use_httpcloak = True
+
+    assert [j.ats_id for j in scraper.fetch()] == ["1", "2", "3"]
+    # The reader's next page stays on the spare route.
+    assert sent == [
+        (1, "http://route-1:8080"), (2, "http://route-1:8080"),
+        (2, "http://spare:8080"), (3, "http://spare:8080"),
+    ]
+    assert sleeps == []
+
+
+def test_a_listing_reader_never_moves_to_another_reader_s_route(monkeypatch) -> None:
+    import ats_scrapers.scrapers.builtin as bi
+
+    monkeypatch.setattr(bi, "MAX_RETRIES", 3)
+    monkeypatch.setattr(bi, "RETRY_BASE_DELAY", 5.0)
+    sleeps = _listing_sleeps(monkeypatch)
+    refused = iter([True])
+
+    def answer(page: int, proxy: str | None) -> tuple[int, str]:
+        if page == 2 and next(refused, False):
+            return 429, ""
+        return 200, _PAGES[page]
+
+    sent = _httpcloak(monkeypatch, answer)
+    routes = ["http://route-1:8080", "http://route-2:8080"]
+    scraper = _listing_only(proxies=routes, max_pages=3)
+    scraper.retry_routes = routes
+    scraper._use_httpcloak = True
+
+    assert sorted(j.ats_id for j in scraper.fetch()) == ["1", "2", "3"]
+    # The refused route rests while the other reader carries on.
+    assert sent[:3] == [(1, routes[0]), (2, routes[0]), (2, routes[0])]
+    assert sleeps == [5.0]
 
 
 def test_fetch_stream_hands_on_each_job_once_and_reads_no_job_page(httpx_mock) -> None:

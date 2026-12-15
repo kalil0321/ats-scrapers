@@ -43,7 +43,7 @@ from urllib.parse import urlparse
 import httpx
 
 from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
-from ats_scrapers.fetch import borrowed_transport, proxy_url_from_env
+from ats_scrapers.fetch import borrowed_transport, proxy_url_from_env, retry_after_wait
 from ats_scrapers.models import ATSType, Job, JobLocation, WorkplaceType
 from ats_scrapers.scrapers._details import response_error, transport_error
 from ats_scrapers.scrapers._engagement import engagement_from_label
@@ -169,8 +169,11 @@ class OracleScraper(BaseScraper):
             proxy=proxy,
         )
         self.company_name = company_name
-        self._detail_http: httpx.Client | None = None
-        self._detail_finalizer: weakref.finalize[[], OracleScraper] | None = None
+        # Detail clients by route, ``None`` the scraper's own.
+        self._detail_clients: dict[str | None, httpx.Client] = {}
+        self._detail_finalizers: list[weakref.finalize[[], OracleScraper]] = []
+        # The route detail reads go through: an index of ``_detail_routes()``.
+        self._detail_route = 0
         self._detail_lock = threading.Lock()
         self._listing_gate = asyncio.Semaphore(LISTING_CONCURRENCY)
         self._listing_expand = LISTING_EXPAND
@@ -263,9 +266,9 @@ class OracleScraper(BaseScraper):
     def close(self) -> None:
         """Release the connections ``get_description`` keeps open."""
         with self._detail_lock:
-            finalizer, self._detail_finalizer = self._detail_finalizer, None
-            self._detail_http = None
-        if finalizer is not None:
+            finalizers, self._detail_finalizers = self._detail_finalizers, []
+            self._detail_clients = {}
+        for finalizer in finalizers:
             finalizer()
 
     def _detail_tenant(self, job: Job) -> tuple[str, str]:
@@ -285,24 +288,38 @@ class OracleScraper(BaseScraper):
         return base, site
 
     def _read_detail(self, url: str) -> dict[str, Any] | None:
+        """The detail's record. A refused or failed read goes again at once
+        through the next route, and later reads stay there; with no other
+        route, after a backoff."""
         failure = ""
         delay = 0.0
         for attempt in range(1, DETAIL_ATTEMPTS + 1):
-            if attempt > 1:
+            if delay:
                 time.sleep(delay)
             delay = min(1.5 * 2 ** (attempt - 1), DETAIL_MAX_DELAY)
+            route = self._detail_route
             try:
-                response = self._request_detail(url)
+                response = self._request_detail(url, route)
             except DetailFetchError as exc:
                 if not isinstance(exc.__cause__, httpx.TransportError):
                     raise
                 failure = type(exc.__cause__).__name__
+                if attempt < DETAIL_ATTEMPTS and self._move_detail_on(route, f"{url} failed: {failure}"):
+                    delay = 0.0
                 continue
             if response.status_code in _RETRYABLE_STATUSES:
                 failure = str(response.status_code)
-                retry_after = response.headers.get("Retry-After", "")
-                if retry_after.isdigit():
-                    delay = min(float(retry_after), DETAIL_MAX_DELAY)
+                if attempt == DETAIL_ATTEMPTS:
+                    continue
+                if self._move_detail_on(route, f"{url} returned {failure}"):
+                    delay = 0.0
+                else:
+                    delay = min(
+                        retry_after_wait(
+                            response.headers, delay, f"Oracle answered {failure} for the detail {url}"
+                        ),
+                        DETAIL_MAX_DELAY,
+                    )
                 continue
             return _detail_answer(url, response)
         raise ScraperError(
@@ -310,11 +327,12 @@ class OracleScraper(BaseScraper):
             f"{DETAIL_ATTEMPTS} attempts (last: {failure})"
         )
 
-    def _request_detail(self, url: str) -> httpx.Response:
-        """GET one detail on the kept connection. Raises
-        :class:`DetailFetchError` when no answer came."""
+    def _request_detail(self, url: str, route: int | None = None) -> httpx.Response:
+        """GET one detail on the kept connection of ``route``, by default the
+        one detail reads go through. Raises :class:`DetailFetchError` when no
+        answer came."""
         try:
-            return self._detail_client().get(url)
+            return self._detail_client(self._detail_route if route is None else route).get(url)
         except httpx.TransportError as exc:
             raise transport_error("Oracle", url, exc) from exc
         except httpx.HTTPError as exc:
@@ -325,11 +343,35 @@ class OracleScraper(BaseScraper):
                 url=url,
             ) from exc
 
-    def _detail_client(self) -> httpx.Client:
-        """The client ``get_description`` reads with, kept open between calls:
-        a new one per posting costs more CPU than the request itself."""
+    def _detail_routes(self) -> list[str | None]:
+        """``None`` for the scraper's own route, then the other addresses of
+        ``retry_routes``. A transport carries every detail alone."""
+        if self.transport is not None:
+            return [None]
+        own = self.proxy or ""
+        return [None, *(route for route in dict.fromkeys(self.retry_routes or ()) if route != own)]
+
+    def _move_detail_on(self, route: int, failure: str) -> bool:
+        """Move detail reads past ``route`` unless a read that failed there
+        already did; whether there is another route."""
         with self._detail_lock:
-            if self._detail_http is None:
+            count = len(self._detail_routes())
+            if count < 2:
+                return False
+            if self._detail_route == route:
+                self._detail_route = (route + 1) % count
+                logger.info("Oracle: %s, sent again through another address", failure)
+            return True
+
+    def _detail_client(self, route: int = 0) -> httpx.Client:
+        """The client of ``route`` that ``get_description`` reads with, kept
+        open between calls: a new one per posting costs more CPU than the
+        request itself."""
+        with self._detail_lock:
+            routes = self._detail_routes()
+            address = routes[route % len(routes)]
+            client = self._detail_clients.get(address)
+            if client is None:
                 if self.transport is not None:
                     if not isinstance(self.transport, httpx.BaseTransport):
                         raise TypeError(
@@ -343,7 +385,11 @@ class OracleScraper(BaseScraper):
                         transport=borrowed_transport(self.transport),
                     )
                 else:
-                    proxy = self.proxy if self.proxy is not None else proxy_url_from_env()
+                    proxy = (
+                        address if address is not None
+                        else self.proxy if self.proxy is not None
+                        else proxy_url_from_env()
+                    )
                     client = httpx.Client(
                         timeout=self.timeout,
                         follow_redirects=True,
@@ -352,9 +398,9 @@ class OracleScraper(BaseScraper):
                         # An explicit "" is a direct route: HTTPS_PROXY and friends must not apply.
                         trust_env=proxy != "",
                     )
-                self._detail_finalizer = weakref.finalize(self, client.close)
-                self._detail_http = client
-            return self._detail_http
+                self._detail_finalizers.append(weakref.finalize(self, client.close))
+                self._detail_clients[address] = client
+            return client
 
     async def afetch(self) -> list[Job]:
         base, site = _normalize_oracle_target(self.company_slug)

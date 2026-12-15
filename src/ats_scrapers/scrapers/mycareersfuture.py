@@ -9,7 +9,8 @@ needed. ``company_slug`` is ignored: the feed is one source for the country.
 
 The feed refuses an address once it has served it about 400 pages within ten
 minutes, so pages are requested 1.6 s apart and a full read takes about 25
-minutes.
+minutes. A refused page goes out again at once through the next of
+``retry_routes``, and the read stays there.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, ClassVar
 
 from ats_scrapers.exceptions import ScraperError
+from ats_scrapers.fetch import MAX_RETRY_AFTER
 from ats_scrapers.models import ATSType, EmploymentType, Job
 from ats_scrapers.scrapers._htmltree import parse_html
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -35,10 +37,10 @@ SITE = "https://www.mycareersfuture.gov.sg"
 PAGE_SIZE = 100
 REQUEST_INTERVAL = 1.6
 MAX_CONCURRENCY = 2
-# Long enough to outlast one refusal (15 + 30 + 60 + 120 + 240 + 240 s).
-RETRIES = 7
+# With no other address, a refused page waits 15, 30 and 60 s: the next wait
+# would pass MAX_RETRY_AFTER, so the read fails instead.
+RETRIES = 4
 RETRY_BASE_DELAY = 15.0
-MAX_RETRY_DELAY = 240.0
 MAX_PAGES = 5_000
 # Postings open and close while the feed is read, so a few are missed or
 # seen twice. Far fewer than announced means the read went wrong.
@@ -91,7 +93,7 @@ class MyCareersFutureScraper(BaseScraper):
         async with self.make_fetcher(
             retries=RETRIES,
             retry_base_delay=RETRY_BASE_DELAY,
-            max_retry_delay=MAX_RETRY_DELAY,
+            max_retry_delay=MAX_RETRY_AFTER,
         ) as fetch:
             pace = _Pace(REQUEST_INTERVAL)
             first, total = await _page(fetch, 0, pace)

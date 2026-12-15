@@ -1015,11 +1015,12 @@ def test_listing_405_that_persists_raises_blocked(monkeypatch, httpx_mock) -> No
     sleeps = _record_sleeps(monkeypatch)
     httpx_mock.add_response(url=_mock_url(0), status_code=405, is_reusable=True)
 
-    with pytest.raises(ScraperError, match=r"blocked \(405\) at start=0"):
+    with pytest.raises(ScraperError, match=r"blocked \(405\) at start=0 after 2 attempts"):
         EightfoldScraper("dolby").fetch()
 
-    assert sleeps == list(ef.BLOCK_COOLOFF_DELAYS)
-    assert len(httpx_mock.get_requests()) == len(ef.BLOCK_COOLOFF_DELAYS) + 1
+    # The next delay (90 s) is past MAX_RETRY_AFTER: no wait, the board fails.
+    assert sleeps == [ef.BLOCK_COOLOFF_DELAYS[0]]
+    assert len(httpx_mock.get_requests()) == 2
 
 
 def test_smartapply_405_waits_out_the_block(monkeypatch, httpx_mock) -> None:
@@ -1071,18 +1072,18 @@ def test_listing_429_past_the_first_page_pauses_then_reads_on(
     assert sleeps == [pytest.approx(ef.RATE_LIMIT_COOLOFF_DELAYS[0], abs=0.1)]
 
 
-def test_listing_429_that_persists_fails_after_every_pause(monkeypatch, httpx_mock) -> None:
-    import ats_scrapers.scrapers.eightfold as ef
+def test_listing_429_that_persists_fails_at_a_pause_past_the_cap(monkeypatch, httpx_mock) -> None:
     sleeps = _record_sleeps(monkeypatch)
     _two_page_board(httpx_mock, second=[{"status_code": 429, "is_reusable": True}])
 
     with pytest.raises(
-        ScraperError, match=r"rate-limited \(429\) at start=10 after waiting 225s"
+        ScraperError, match=r"rate-limited \(429\) at start=10 after 4 refusals in a row"
     ):
         EightfoldScraper("dolby", include_descriptions=False).fetch()
 
-    assert sleeps == [pytest.approx(d, abs=0.1) for d in ef.RATE_LIMIT_COOLOFF_DELAYS]
-    assert len(httpx_mock.get_requests(url=_mock_url(10))) == len(ef.RATE_LIMIT_COOLOFF_DELAYS) + 1
+    # The fourth pause (120 s) is past MAX_RETRY_AFTER.
+    assert sleeps == [pytest.approx(d, abs=0.1) for d in (15.0, 30.0, 60.0)]
+    assert len(httpx_mock.get_requests(url=_mock_url(10))) == 4
 
 
 def test_listing_429_with_a_long_retry_after_is_a_refusal(monkeypatch, httpx_mock) -> None:
@@ -1090,6 +1091,18 @@ def test_listing_429_with_a_long_retry_after_is_a_refusal(monkeypatch, httpx_moc
     _two_page_board(httpx_mock, second=[{"status_code": 429, "headers": {"Retry-After": "3600"}}])
 
     with pytest.raises(ScraperError, match=r"start=10, Retry-After 3600s"):
+        EightfoldScraper("dolby", include_descriptions=False).fetch()
+
+    assert sleeps == []
+
+
+def test_listing_429_with_a_retry_after_past_the_cap_is_a_refusal(
+    monkeypatch, httpx_mock
+) -> None:
+    sleeps = _record_sleeps(monkeypatch)
+    _two_page_board(httpx_mock, second=[{"status_code": 429, "headers": {"Retry-After": "90"}}])
+
+    with pytest.raises(ScraperError, match=r"start=10, Retry-After 90s"):
         EightfoldScraper("dolby", include_descriptions=False).fetch()
 
     assert sleeps == []
@@ -1106,6 +1119,23 @@ def test_listing_429_waits_at_least_the_retry_after(monkeypatch, httpx_mock) -> 
 
     assert len(jobs) == 11
     assert sleeps == [pytest.approx(40.0, abs=0.1)]
+
+
+def test_first_page_429_with_a_retry_after_past_the_cap_fails_at_once(
+    monkeypatch, httpx_mock
+) -> None:
+    import ats_scrapers.scrapers.eightfold as ef
+    monkeypatch.setattr(ef, "MAX_RETRIES", 3)
+    sleeps = _record_sleeps(monkeypatch)
+    httpx_mock.add_response(
+        url=_mock_url(0), status_code=429, headers={"Retry-After": "3600"}, is_reusable=True
+    )
+
+    with pytest.raises(ScraperError, match=r"rate-limited \(429\) at start=0, Retry-After 3600s"):
+        EightfoldScraper("dolby").fetch()
+
+    assert len(httpx_mock.get_requests()) == 1
+    assert sleeps == []
 
 
 def test_listing_429_on_the_first_page_fails_after_the_retries(
@@ -1270,6 +1300,157 @@ def test_listing_pace_holds_concurrent_requests_through_a_new_pause(monkeypatch)
 
     for k, start in enumerate(starts):
         assert start >= second_pause + 0.2 + k * 0.02 - 0.005
+
+
+# --- Routes: a refused or failed request moves to the next address ----------
+
+
+A = "http://a.test:1"
+B = "http://b.test:1"
+
+
+@pytest.fixture
+def sent_routes(monkeypatch: pytest.MonkeyPatch) -> list[str | None]:
+    """The route of each request sent: the proxy its client was opened with,
+    ``""`` for a direct client."""
+    sent: list[str | None] = []
+    real = httpx.AsyncClient
+
+    def client(**options: Any) -> httpx.AsyncClient:
+        route = options.get("proxy") or ("" if options.get("trust_env") is False else None)
+
+        async def note(request: httpx.Request) -> None:
+            sent.append(route)
+
+        return real(**options, event_hooks={"request": [note]})
+
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    return sent
+
+
+def _scraper_with_routes(*others: str, **kwargs: Any) -> EightfoldScraper:
+    scraper = EightfoldScraper("dolby", proxy=A, **kwargs)
+    scraper.retry_routes = list(others)
+    return scraper
+
+
+def test_a_refused_page_moves_to_the_next_route_at_once_and_stays(
+    monkeypatch, httpx_mock, sent_routes
+) -> None:
+    import ats_scrapers.scrapers.eightfold as ef
+    monkeypatch.setattr(ef, "MAX_RETRIES", 3)
+    sleeps = _record_sleeps(monkeypatch)
+    httpx_mock.add_response(url=_mock_url(0), status_code=429, headers={"Retry-After": "1800"})
+    _two_page_board(httpx_mock, second=[{"json": _page([_position(job_id="B")], count=20)}])
+
+    jobs = _scraper_with_routes("", B, include_descriptions=False).fetch()
+
+    assert len(jobs) == 11
+    assert sent_routes == [A, "", ""]
+    assert sleeps == []
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [{"status_code": 503}, {"status_code": 405}, {"exception": httpx.ConnectError("boom")}],
+)
+def test_a_failed_page_moves_to_the_next_route_at_once(
+    monkeypatch, httpx_mock, sent_routes, failure: dict[str, Any]
+) -> None:
+    import ats_scrapers.scrapers.eightfold as ef
+    monkeypatch.setattr(ef, "MAX_RETRIES", 3)
+    sleeps = _record_sleeps(monkeypatch)
+    if "exception" in failure:
+        httpx_mock.add_exception(failure["exception"], url=_mock_url(0))
+    else:
+        httpx_mock.add_response(url=_mock_url(0), **failure)
+    httpx_mock.add_response(url=_mock_url(0), json=_page([_position(job_id="OK")]))
+
+    jobs = _scraper_with_routes(B).fetch()
+
+    assert [j.ats_id for j in jobs] == ["OK"]
+    assert sent_routes == [A, B]
+    assert sleeps == []
+
+
+@pytest.mark.parametrize(("headers", "rest"), [({}, 15.0), ({"Retry-After": "3600"}, 60.0)])
+def test_a_paced_429_rests_only_the_refused_route_at_most_the_cap(
+    monkeypatch, httpx_mock, sent_routes, headers: dict[str, str], rest: float
+) -> None:
+    import ats_scrapers.scrapers.eightfold as ef
+    sleeps = _record_sleeps(monkeypatch)
+    _two_page_board(httpx_mock, second=[
+        {"status_code": 429, "headers": headers},
+        {"status_code": 429, "headers": headers},
+        {"json": _page([_position(job_id="B")], count=20)},
+    ])
+
+    jobs = _scraper_with_routes(B, include_descriptions=False).fetch()
+
+    assert len(jobs) == 11
+    # A refused, B took the page at once and was refused too: the page waits
+    # for the end of A's rest, the shorter one, and is read there.
+    assert sent_routes == [A, A, B, A]
+    assert sleeps == pytest.approx([ef.RATE_LIMITED_INTERVAL, rest], abs=0.1)
+
+
+@pytest.mark.parametrize(
+    "refusal", [{"status_code": 405}, {"status_code": 429, "headers": {"Retry-After": "3600"}}]
+)
+def test_a_refused_detail_moves_to_the_next_route_at_once(
+    detail_retries, monkeypatch, httpx_mock, sent_routes, refusal: dict[str, Any]
+) -> None:
+    sleeps = _record_sleeps(monkeypatch)
+    _search_with_jobs(httpx_mock, ["100"])
+    httpx_mock.add_response(url=DETAIL_URL, **refusal)
+    httpx_mock.add_response(url=DETAIL_URL, json=_detail_ok())
+
+    scraper = _scraper_with_routes(B)
+    jobs = scraper.fetch()
+
+    assert jobs[0].description == "<p>Desc</p>"
+    assert sent_routes == [A, A, A, B]
+    assert sleeps == []
+    assert scraper._detail_blocked is False
+
+
+def test_requests_in_flight_on_a_failed_route_move_it_once() -> None:
+    import ats_scrapers.scrapers.eightfold as ef
+
+    async def run() -> list[str | None]:
+        async with ef._Routes(A, [B, "", A]) as routes:
+            seen = [routes.current]
+            sent_on = routes.moves
+            assert routes.move(sent_on)
+            assert routes.move(sent_on)
+            seen.append(routes.current)
+            assert routes.move(routes.moves)
+            seen.append(routes.current)
+            return seen
+
+    assert asyncio.run(run()) == [A, B, ""]
+
+
+def test_a_direct_route_ignores_the_proxy_environment() -> None:
+    import ats_scrapers.scrapers.eightfold as ef
+
+    async def run() -> list[bool]:
+        async with ef._Routes(None, [A]) as default, ef._Routes(A, [""]) as routes:
+            trust = [default.client().trust_env, routes.client().trust_env]
+            routes.move(routes.moves)
+            return [*trust, routes.client().trust_env]
+
+    assert asyncio.run(run()) == [True, True, False]
+
+
+def test_a_single_route_never_moves() -> None:
+    import ats_scrapers.scrapers.eightfold as ef
+
+    async def run() -> bool:
+        async with ef._Routes(A, [A]) as routes:
+            return routes.move(routes.moves, rest=30.0)
+
+    assert asyncio.run(run()) is False
 
 
 # --- Extra fields extraction (department, is_remote) -----------------------

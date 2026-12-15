@@ -1505,13 +1505,99 @@ def test_oracle_get_description_waits_at_most_30_seconds(httpx_mock, monkeypatch
     sleeps: list[float] = []
     monkeypatch.setattr("ats_scrapers.scrapers.oracle.time.sleep", sleeps.append)
     httpx_mock.add_response(
-        url=_ORACLE_DETAIL_URL.format(id="001"), status_code=429, headers={"Retry-After": "3600"}
+        url=_ORACLE_DETAIL_URL.format(id="001"), status_code=429, headers={"Retry-After": "45"}
     )
     httpx_mock.add_response(url=_ORACLE_DETAIL_URL.format(id="001"), json={"items": []})
 
     OracleScraper("https://acme.fa.us2.oraclecloud.com").get_description(_oracle_listed())
 
     assert sleeps == [30.0]
+
+
+def test_oracle_get_description_asked_to_wait_past_a_minute_fails_at_once(
+    httpx_mock, monkeypatch
+) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr("ats_scrapers.scrapers.oracle.time.sleep", sleeps.append)
+    httpx_mock.add_response(
+        url=_ORACLE_DETAIL_URL.format(id="001"), status_code=429, headers={"Retry-After": "61"}
+    )
+
+    with pytest.raises(ScraperError, match="retry after 61s"):
+        OracleScraper("https://acme.fa.us2.oraclecloud.com").get_description(_oracle_listed())
+    assert sleeps == []
+    assert len(httpx_mock.get_requests()) == 1
+
+
+def _oracle_routes(monkeypatch, answers: dict[str | None, list[object]]) -> list[str | None]:
+    """Detail clients that answer per route from ``answers``; the routes used,
+    in order. ``""`` is a direct connection, which leaves the environment aside."""
+    used: list[str | None] = []
+
+    class Client:
+        def __init__(self, proxy: str | None, trust_env: bool = True, **kwargs: object) -> None:
+            self.proxy = proxy or ("" if not trust_env else None)
+
+        def get(self, url: str) -> httpx.Response:
+            used.append(self.proxy)
+            answer = answers[self.proxy].pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer  # type: ignore[return-value]
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr("ats_scrapers.scrapers.oracle.httpx.Client", Client)
+    return used
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        httpx.Response(429, headers={"Retry-After": "3600"}),
+        httpx.Response(503),
+        httpx.ConnectError("proxy refused the connection"),
+    ],
+    ids=["rate-limit", "server-error", "network"],
+)
+def test_oracle_get_description_moves_a_refused_detail_to_the_next_route(
+    monkeypatch, refusal
+) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr("ats_scrapers.scrapers.oracle.time.sleep", sleeps.append)
+    detail = {"items": [{"ExternalDescriptionStr": "Run the ward."}]}
+    used = _oracle_routes(monkeypatch, {
+        "http://a.test:1": [refusal],
+        "http://b.test:1": [httpx.Response(200, json=detail), httpx.Response(200, json=detail)],
+    })
+    scraper = OracleScraper("https://acme.fa.us2.oraclecloud.com", proxy="http://a.test:1")
+    scraper.retry_routes = ["http://b.test:1", ""]
+
+    assert scraper.get_description(_oracle_listed("001")) == "Run the ward."
+    assert scraper.get_description(_oracle_listed("002")) == "Run the ward."
+
+    # The next detail stays on the route that answered.
+    assert used == ["http://a.test:1", "http://b.test:1", "http://b.test:1"]
+    assert sleeps == []
+
+
+def test_oracle_detail_reads_take_the_routes_in_turn(monkeypatch) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr("ats_scrapers.scrapers.oracle.time.sleep", sleeps.append)
+    used = _oracle_routes(monkeypatch, {
+        "http://a.test:1": [httpx.Response(503)],
+        "": [httpx.Response(503)],
+        "http://b.test:1": [httpx.Response(503)],
+    })
+    scraper = OracleScraper("https://acme.fa.us2.oraclecloud.com", proxy="http://a.test:1")
+    scraper.retry_routes = ["", "http://a.test:1", "http://b.test:1"]
+
+    with pytest.raises(ScraperError, match="3 attempts"):
+        scraper.get_description(_oracle_listed())
+
+    assert used == ["http://a.test:1", "", "http://b.test:1"]
+    assert sleeps == []
 
 
 def test_oracle_get_description_retries_a_transient_failure(httpx_mock, monkeypatch) -> None:
