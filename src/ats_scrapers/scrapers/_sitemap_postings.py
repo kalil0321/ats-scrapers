@@ -53,7 +53,12 @@ from ats_scrapers.models import (
     primary_country,
 )
 from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
-from ats_scrapers.scrapers._job_places import distinct_places, job_location, label_country
+from ats_scrapers.scrapers._job_places import (
+    COUNTRY_ALIASES,
+    distinct_places,
+    job_location,
+    label_country,
+)
 from ats_scrapers.scrapers._posting_detail import body_text, job_posting
 from ats_scrapers.scrapers._posting_fields import finite_number
 from ats_scrapers.scrapers._public_page import REDIRECTS
@@ -501,14 +506,21 @@ def fill_posting(job: Job, posting: dict[str, Any], company: str | None) -> None
     value = identifier.get("value") if isinstance(identifier, dict) else None
     job.requisition_id = (clean(value) or None) if isinstance(value, str) else None
     job.is_remote = True if posting.get("jobLocationType") == "TELECOMMUTE" else None
-    _fill_places(job, posting.get("jobLocation"))
+    applicants = posting.get("applicantLocationRequirements") if job.is_remote else None
+    _fill_places(job, posting.get("jobLocation"), applicants)
     _fill_salary(job, posting.get("baseSalary"))
 
 
-def _fill_places(job: Job, found: object) -> None:
+def _fill_places(job: Job, found: object, applicants: object = None) -> None:
+    """Places from ``jobLocation``; a remote posting without one is placed in
+    the countries its ``applicantLocationRequirements`` name."""
     places = [p for p in (found if isinstance(found, list) else [found]) if isinstance(p, dict)]
     addresses = [p["address"] for p in places if isinstance(p.get("address"), dict)]
     located = distinct_places(_place(address) for address in addresses)
+    if not located:
+        areas = applicants if isinstance(applicants, list) else [applicants]
+        countries = [a for a in areas if isinstance(a, dict) and a.get("@type") == "Country"]
+        located = distinct_places(_place({"addressCountry": country}) for country in countries)
     job.locations = located or None
     job.country_iso = primary_country(located) if located else None
     job.location = "; ".join(place.label for place in located) if located else None
@@ -522,7 +534,8 @@ def _place(address: dict[str, Any]) -> JobLocation | None:
         last = city.rsplit(",", 1)[1].strip()
         return job_location(city, country_code=label_country(city) or _ENDONYMS.get(last.casefold()))
     if country and len(country) == 2:
-        return job_location(city=city, region=region, country_code=country)
+        # "UK" is written like a code but is not one.
+        return job_location(city=city, region=region, country_code=COUNTRY_ALIASES.get(country.casefold(), country))
     code = _ENDONYMS.get(country.casefold()) if country else None
     return job_location(city=city, region=region, country=country, country_code=code)
 
