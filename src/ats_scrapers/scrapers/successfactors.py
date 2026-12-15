@@ -134,6 +134,7 @@ _EMPLOYER_TAG_IGNORED = frozenset({
     "careers.burckhardtcompression.com",  # Gaius HR AG
     "careers.faurecia.com",  # ADP LLC
     "careers.gpt.com.au",  # Careers at GPT Group
+    "careers.irco.com",  # Gardner Denver, Inc.
     "careers.syensqo.com",  # syensqo
     "jobpostings.alberta.ca",  # Accenture Inc.
     "jobs.aegeanair.com",  # aegeanairl
