@@ -4,7 +4,7 @@ import csv
 import re
 from pathlib import Path
 
-EXPECTED_ROWS = 348
+EXPECTED_ROWS = 349
 
 
 def test_greeting_catalogue_is_well_formed() -> None:
