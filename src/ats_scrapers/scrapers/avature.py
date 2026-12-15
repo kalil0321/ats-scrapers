@@ -682,28 +682,35 @@ class AvatureScraper(BaseScraper):
             key=lambda route: (route.rested_until > now, route.expected_wait(url)),
         )
 
-    def _rest(self, route: _Route, url: str | None = None) -> bool:
-        """Pass over ``route`` for a while; whether another route is free.
+    def _rest(
+        self, route: _Route, url: str | None = None, seconds: float | None = None,
+    ) -> bool:
+        """Pass over ``route`` for ``seconds``, by default ``ROUTE_REST_SECONDS``;
+        whether another route is free.
 
         ``url`` was refused for the address's rate limit: the route's pacer,
         shared with other boards, holds their requests through it too.
         """
+        if seconds is None:
+            seconds = ROUTE_REST_SECONDS
         now = time.monotonic()
-        route.rested_until = now + ROUTE_REST_SECONDS
+        route.rested_until = now + seconds
         hold = getattr(route.pacer, "hold", None)
         if url is not None and hold is not None:
-            hold(url, ROUTE_REST_SECONDS)
+            hold(url, seconds)
         return any(other.rested_until <= now for other in self._routes)
 
-    def _refused(self, route: _Route, url: str, switches: int) -> bool:
-        """Rest ``route`` after a listing refused for the rate limit; whether
-        to send the request again at once through another route.
+    def _refused(
+        self, route: _Route, url: str, switches: int, seconds: float | None = None,
+    ) -> bool:
+        """Rest ``route`` for ``seconds`` after a listing refused for the rate
+        limit; whether to send the request again at once through another route.
 
         A single route does not rest: the rate limit waits pace it.
         """
         if len(self._routes) < 2:
             return False
-        free = self._rest(route, url)
+        free = self._rest(route, url, seconds)
         return free and switches < len(self._routes) - 1
 
     async def afetch(self) -> list[Job]:
@@ -1300,7 +1307,7 @@ class AvatureScraper(BaseScraper):
             if response.status_code == 429 or 500 <= response.status_code < 600:
                 seconds = retry_after_seconds(response.headers)
                 if seconds is not None and seconds > MAX_RETRY_AFTER:
-                    if self._refused(route, list_url, switches):
+                    if self._refused(route, list_url, switches, MAX_RETRY_AFTER):
                         # Asked to wait long: another address sends it now.
                         switches += 1
                         attempt -= 1

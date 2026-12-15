@@ -3173,7 +3173,16 @@ def test_page_asked_to_wait_long_is_sent_again_through_another_route(
     httpx_mock.add_response(url=_url("acme", 12), status_code=503, headers={"Retry-After": "1800"})
     httpx_mock.add_response(url=_url("acme", 12), text=_rows(range(12, 24)))
     httpx_mock.add_response(url=_url("acme", 24), text=_rows(range(24, 30)))
-    first, second = WaitingPacer(0.0), WaitingPacer(1.0)
+
+    class HoldingPacer(WaitingPacer):
+        def __init__(self, wait: float) -> None:
+            super().__init__(wait)
+            self.held: list[tuple[str, float]] = []
+
+        def hold(self, url: str, seconds: float) -> None:
+            self.held.append((url, seconds))
+
+    first, second = HoldingPacer(0.0), HoldingPacer(1.0)
 
     read = AvatureScraper(
         "acme", proxies=["http://a.example", "http://b.example"], pacers=[first, second],
@@ -3184,6 +3193,9 @@ def test_page_asked_to_wait_long_is_sent_again_through_another_route(
     assert waits == []
     assert first.urls == [_url("acme", 0), _url("acme", 12)]
     assert second.urls == [_url("acme", 12), _url("acme", 24)]
+    # The route that asked rests no longer than the cap.
+    assert first.held == [(_url("acme", 12), av.MAX_RETRY_AFTER)]
+    assert second.held == []
 
 
 def test_page_asked_to_wait_long_on_the_only_route_fails_at_once(
