@@ -500,6 +500,7 @@ def test_url_is_full_when_relative(httpx_mock) -> None:
     )
     jobs = PhenomScraper(BASE, include_descriptions=False).fetch()
     assert str(jobs[0].url) == f"{BASE}/job/X"
+    assert jobs[0].raw == {"jobUrl": "/job/X"}, "the row's own link, kept as given"
 
 
 def test_url_is_synthesized_when_missing(httpx_mock) -> None:
@@ -510,6 +511,7 @@ def test_url_is_synthesized_when_missing(httpx_mock) -> None:
     )
     jobs = PhenomScraper(BASE, include_descriptions=False).fetch()
     assert str(jobs[0].url) == f"{BASE}/us/en/job/X"
+    assert jobs[0].raw is None, "a built link is not the row's own"
 
 
 def test_synthesized_url_uses_configured_country_and_language(httpx_mock) -> None:

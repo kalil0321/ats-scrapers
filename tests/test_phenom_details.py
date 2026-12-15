@@ -31,8 +31,9 @@ def _fixture(name: str) -> str:
     return (FIXTURES / name).read_text()
 
 
-def _job(url: str = LIVE_PAGE, ats_id: str | None = LIVE_ID) -> Job:
-    """A job as a caller holds it from an earlier listing."""
+def _job(url: str = LIVE_PAGE, ats_id: str | None = LIVE_ID, own_link: str | None = None) -> Job:
+    """A job as a caller holds it from an earlier listing: ``own_link`` is
+    the link its listing row gave, when it gave one."""
     return Job(
         url=url,
         title="Marketing Intern",
@@ -40,6 +41,7 @@ def _job(url: str = LIVE_PAGE, ats_id: str | None = LIVE_ID) -> Job:
         ats_type=ATSType.PHENOM,
         ats_id=ats_id,
         location="Atlanta",
+        raw={"jobUrl": own_link} if own_link else None,
     )
 
 
@@ -123,13 +125,46 @@ def test_a_job_without_a_posting_id_is_not_requested(httpx_mock) -> None:
     assert httpx_mock.get_requests() == []
 
 
-def test_a_removed_postings_410_page_is_a_closed_posting(httpx_mock) -> None:
+@pytest.mark.parametrize("own_link", [f"/us/en/job/{CLOSED_ID}", f"{CLOSED_PAGE}/Driver-Helper"])
+def test_a_removed_postings_410_page_at_its_own_link_is_a_closed_posting(httpx_mock, own_link) -> None:
     page = _fixture("ups_removed_410.html")
     assert page.index('"hits":0') > DETAIL_BODY_LIMIT
     httpx_mock.add_response(url=CLOSED_PAGE, status_code=410, text=page)
 
     with pytest.raises(PostingClosedError, match="410"):
-        PhenomScraper(UPS).get_details(_job(url=CLOSED_PAGE, ats_id=CLOSED_ID))
+        PhenomScraper(UPS).get_details(_job(url=CLOSED_PAGE, ats_id=CLOSED_ID, own_link=own_link))
+
+
+def test_a_410_at_a_link_built_from_the_scrapers_site_path_is_not_taken_for_closed(httpx_mock) -> None:
+    """A row without a link of its own gets one under the scraper's
+    /{country}/{lang}, where a live posting can be missing."""
+    httpx_mock.add_response(
+        url=f"{UPS}/us/en/search-results",
+        text='<html><script>window.config = {"csrfToken":"tok"};</script></html>',
+    )
+    httpx_mock.add_response(
+        url=f"{UPS}/widgets",
+        json={"refineSearch": {"data": {"jobs": [{"jobId": CLOSED_ID, "title": "Driver Helper"}], "totalHits": 1}}},
+    )
+    scraper = PhenomScraper(UPS, include_descriptions=False)
+    [listed] = scraper.fetch()
+    assert str(listed.url) == CLOSED_PAGE
+    httpx_mock.add_response(url=CLOSED_PAGE, status_code=410, text=_fixture("ups_removed_410.html"))
+
+    with pytest.raises(DetailFetchError) as excinfo:
+        scraper.get_details(listed)
+
+    assert excinfo.value.status_code == 410
+
+
+@pytest.mark.parametrize("own_link", [f"/ca/en/job/{CLOSED_ID}", f"/us/en/job/{LIVE_ID}", "/job/R24036417"])
+def test_a_410_away_from_the_rows_own_link_is_not_taken_for_closed(httpx_mock, own_link) -> None:
+    httpx_mock.add_response(url=CLOSED_PAGE, status_code=410, text=_fixture("ups_removed_410.html"))
+
+    with pytest.raises(DetailFetchError) as excinfo:
+        PhenomScraper(UPS).get_details(_job(url=CLOSED_PAGE, ats_id=CLOSED_ID, own_link=own_link))
+
+    assert excinfo.value.status_code == 410
 
 
 def test_a_410_under_the_scrapers_own_path_is_not_taken_for_closed(httpx_mock) -> None:
@@ -141,7 +176,7 @@ def test_a_410_under_the_scrapers_own_path_is_not_taken_for_closed(httpx_mock) -
     scraper = PhenomScraper(UPS, locale="en_ca", country="ca")
 
     with pytest.raises(DetailFetchError) as excinfo:
-        scraper.get_details(_job(url=f"{UPS}/job/{CLOSED_ID}", ats_id=CLOSED_ID))
+        scraper.get_details(_job(url=f"{UPS}/job/{CLOSED_ID}", ats_id=CLOSED_ID, own_link=f"/job/{CLOSED_ID}"))
 
     assert excinfo.value.status_code == 410
     assert excinfo.value.url == f"{UPS}/ca/en/job/{CLOSED_ID}"
@@ -156,7 +191,7 @@ def test_a_410_whose_page_holds_no_empty_job_detail_is_a_failure(httpx_mock, pag
     httpx_mock.add_response(url=CLOSED_PAGE, status_code=410, text=page)
 
     with pytest.raises(DetailFetchError) as excinfo:
-        PhenomScraper(UPS).get_details(_job(url=CLOSED_PAGE, ats_id=CLOSED_ID))
+        PhenomScraper(UPS).get_details(_job(url=CLOSED_PAGE, ats_id=CLOSED_ID, own_link=CLOSED_PAGE))
 
     assert excinfo.value.status_code == 410
 
