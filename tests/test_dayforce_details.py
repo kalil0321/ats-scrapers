@@ -99,6 +99,44 @@ def test_live_posting_returns_a_filled_copy(httpx_mock) -> None:
     assert len(httpx_mock.get_requests()) == 1
 
 
+@pytest.mark.parametrize("virtual", [False, True])
+def test_virtual_flag_sets_remote_either_way(httpx_mock, virtual: bool) -> None:
+    httpx_mock.add_response(url=PAGE_URL, text=_page(_posting(hasVirtualLocation=virtual)))
+
+    read = _scraper().get_details(_job(is_remote=not virtual))
+
+    assert read.is_remote is virtual
+
+
+def test_page_naming_another_location_drops_the_old_places(httpx_mock) -> None:
+    httpx_mock.add_response(url=PAGE_URL, text=_page(_posting()))
+    job = _job(location="Leeds, England, GB", lat=53.8, lon=-1.55, country_iso="GB")
+
+    read = _scraper().get_details(job)
+
+    assert read.location == "Stoke-on-Trent, England, GB"
+    assert (read.lat, read.lon) == (None, None)
+
+
+def test_page_naming_the_same_location_keeps_its_coordinates(httpx_mock) -> None:
+    httpx_mock.add_response(url=PAGE_URL, text=_page(_posting()))
+    job = _job(location="Stoke-on-Trent, England, GB", lat=53.03, lon=-2.2)
+
+    read = _scraper().get_details(job)
+
+    assert (read.lat, read.lon) == (53.03, -2.2)
+
+
+def test_two_letter_tenant_without_a_locale_is_not_taken_for_one(httpx_mock) -> None:
+    url = "https://jobs.dayforcehcm.com/fi/CANDIDATEPORTAL/jobs/123"
+    httpx_mock.add_response(url=url, text=_page(_posting(jobPostingId=123)))
+
+    read = _scraper().get_details(_job(url=url, ats_id="fi:CANDIDATEPORTAL:123"))
+
+    assert read.title == "Business Intelligence Apprentice"
+    assert [str(request.url) for request in httpx_mock.get_requests()] == [url]
+
+
 @pytest.mark.parametrize(
     ("status", "word"), [(2, "expired"), (4, "deleted"), (5, "closed"), (6, "inactive")]
 )

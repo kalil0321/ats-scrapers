@@ -256,7 +256,8 @@ class DayforceScraper(BaseScraper):
         url = str(job.url)
         parsed = urlparse(url)
         segments = [segment for segment in parsed.path.split("/") if segment]
-        if segments and _LOCALE_RE.fullmatch(segments[0]):
+        # A locale leads only a five-segment path: "fi" and "gm" are tenants too.
+        if len(segments) == 5 and _LOCALE_RE.fullmatch(segments[0]):
             segments = segments[1:]
         if (
             parsed.scheme == "https"
@@ -480,14 +481,19 @@ def _apply_posting(job: Job, data: dict[str, Any], title: str) -> None:
             if place := _place(row, label):
                 places.append(place)
     if labels:
-        job.location = "; ".join(labels)
-    if places:
-        country = places[0].country_iso
-        job.locations = places
+        # The page's places replace the job's whole: none of another location stays.
+        location = "; ".join(labels)
+        if location != job.location:
+            job.lat = None
+            job.lon = None
+        country = places[0].country_iso if places else None
+        job.location = location
+        job.locations = places or None
         job.country_iso = country
         job.region = _CONTINENTS.get(country) if country else None
-    if data.get("hasVirtualLocation") is True:
-        job.is_remote = True
+    virtual = data.get("hasVirtualLocation")
+    if isinstance(virtual, bool):
+        job.is_remote = virtual
 
 
 def _select_job_variant(
