@@ -12,6 +12,7 @@ Two layers of progressive disclosure:
 """
 
 from ats_scrapers._version import __version__
+from ats_scrapers.catalogue import scraper_for
 from ats_scrapers.client import Client, find_company, list_ats, search
 from ats_scrapers.cloud_browser import CloudBrowser, RenderedPage
 from ats_scrapers.exceptions import (
@@ -80,5 +81,6 @@ __all__ = [
     "get_scraper_for_url",
     "list_ats",
     "resolve_careers_url",
+    "scraper_for",
     "search",
 ]

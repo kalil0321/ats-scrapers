@@ -102,7 +102,7 @@ class Client:
         return self._snapshot
 
     def companies(self) -> pd.DataFrame:
-        """Load the companies directory (``ats``, ``name``, ``slug``, ``url``).
+        """Load the companies directory (``ats``, ``name``, ``slug``, ``url``, ``options``).
 
         One row per tracked tenant. Cached in memory for the client's
         lifetime — it's a few MB, far smaller than any jobs slice.
@@ -124,8 +124,8 @@ class Client:
         0  ashby  OpenAI  openai  https://jobs.ashbyhq.com/openai
 
         Rows whose slug matches exactly sort first, then exact name
-        matches, then everything else. Feed ``ats``/``slug`` straight
-        into ``get_scraper``.
+        matches, then everything else. Pass a row to
+        :func:`~ats_scrapers.scraper_for` to scrape it.
         """
         df = self.companies()
         needle = name.strip().lower()
@@ -399,7 +399,7 @@ def find_company(name: str, *, limit: int = 10) -> pd.DataFrame:
     "which ATS is this company on?" so you can scrape it without
     knowing the ATS landscape:
 
-    >>> find_company("openai")
-    >>> get_scraper("ashby", "openai")  # from the ats/slug columns
+    >>> row = find_company("openai").iloc[0]
+    >>> scraper_for(row).fetch()
     """
     return _default_client().find_company(name, limit=limit)

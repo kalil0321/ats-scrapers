@@ -27,7 +27,10 @@ Notes:
 - Hashes are computed locally (sha256) so consumers can verify
   downloads without trusting the bucket's ETag.
 - Parquet is generated with ``pandas.to_parquet`` (snappy by default).
-  Schema: ``ats,name,slug,url``. The ``slug`` column was introduced in
+  Schema: ``ats,name,slug,url,options``. ``options`` holds a row's other
+  non-empty columns as a JSON object (Phenom ``locale``/``country``,
+  Eightfold ``domain``…), which ``ats_scrapers.scraper_for`` passes to the
+  scraper; empty when there are none. The ``slug`` column was introduced in
   the 2026-05 migration as the scraper/API identifier; ``url`` holds
   the canonical public careers URL. Per-ATS files that haven't been
   migrated yet (still ``name,url``) get an empty ``slug`` column in
@@ -133,7 +136,7 @@ def build_aggregated(ats_files: dict[str, bytes]) -> tuple[bytes, bytes, int]:
     """Concatenate per-ATS CSVs adding an ``ats`` column. Returns
     ``(csv_bytes, parquet_bytes, row_count)``.
 
-    Aggregated schema is ``ats,name,slug,url``. The ``slug`` column was
+    Aggregated schema is ``ats,name,slug,url,options``. The ``slug`` column was
     introduced in the 2026-05 migration as the scraper/API identifier;
     ``url`` is now the canonical public careers URL. CSVs that haven't
     been migrated yet (still ``name,url``) get an empty ``slug`` value
@@ -142,21 +145,29 @@ def build_aggregated(ats_files: dict[str, bytes]) -> tuple[bytes, bytes, int]:
     frames: list[pd.DataFrame] = []
     for ats, raw in sorted(ats_files.items()):
         df = pd.read_csv(io.BytesIO(raw), dtype=str, keep_default_na=False)
-        # Some legacy phenom rows carry a 5-column schema (url, name,
-        # company_code, locale, country). For the aggregate we keep
-        # only the universal trio to match the documented schema.
+        # Columns beyond name/slug/url are scraper options (Phenom locale
+        # and country, Eightfold domain…): kept as one JSON column.
         if not {"name", "url"}.issubset(df.columns):
             print(f"  WARN: {ats} CSV missing name/url columns: {df.columns.tolist()}")
             continue
+        extra = [c for c in df.columns if c not in ("name", "slug", "url")]
+        filled = ({c: row[c] for c in extra if row[c].strip()} for row in df.to_dict("records"))
+        options = [
+            json.dumps(values, sort_keys=True, ensure_ascii=False) if values else ""
+            for values in filled
+        ]
         if "slug" in df.columns:
             df = df[["name", "slug", "url"]].copy()
         else:
             df = df[["name", "url"]].copy()
             df.insert(1, "slug", "")
         df.insert(0, "ats", ats)
+        df["options"] = options
         frames.append(df)
-    combined = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(
-        columns=["ats", "name", "slug", "url"]
+    combined = (
+        pd.concat(frames, ignore_index=True)
+        if frames
+        else pd.DataFrame(columns=["ats", "name", "slug", "url", "options"])
     )
     csv_buf = io.BytesIO()
     combined.to_csv(csv_buf, index=False)
