@@ -7,6 +7,10 @@ The portal publishes every open posting through one public JSON feed::
 Each page carries the full posting, text included, so no detail request is
 needed. ``company_slug`` is ignored: the feed is one source for the country.
 
+``get_details`` reads one posting from ``/v2/jobs/{uuid}``, which still
+answers for a closed posting, with its status ``Closed``; a live one is
+``Open`` or ``Re-open``.
+
 The feed refuses an address once it has served it about 400 pages within ten
 minutes, so pages are requested 1.6 s apart and a full read takes about 25
 minutes. A refused page goes out again at once through the next of
@@ -20,10 +24,20 @@ import re
 import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, ClassVar
+from urllib.parse import urlsplit
 
-from ats_scrapers.exceptions import ScraperError
+import httpx
+
+from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
 from ats_scrapers.fetch import MAX_RETRY_AFTER
 from ats_scrapers.models import ATSType, EmploymentType, Job
+from ats_scrapers.scrapers._details import (
+    detail_request,
+    json_text,
+    response_error,
+    transport_error,
+    with_known,
+)
 from ats_scrapers.scrapers._htmltree import parse_html
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -66,6 +80,10 @@ _SALARY_PERIOD = {
     "yearly": "YEAR",
 }
 _DISTRICT_CODE_RE = re.compile(r"^D\d{1,2}\s+")
+# A posting reopened after it closed keeps the ``deletedAt`` of its closing.
+_OPEN_STATUSES = frozenset({"open", "re-open"})
+# The posting id ends its page's URL: /job/{category}/{slug}-{uuid}.
+_PAGE_UUID_RE = re.compile(r"([0-9a-f]{32})/?$")
 
 
 @ScraperRegistry.register(ATSType.MYCAREERSFUTURE)
@@ -125,6 +143,64 @@ class MyCareersFutureScraper(BaseScraper):
                 f"MyCareersFuture returned {len(fetched)} of {total} postings"
             )
         return list(jobs.values())
+
+    def get_details(self, job: Job) -> Job:
+        """Read ``job``'s posting again and return a filled copy, parsed as
+        the feed parses it; never mutates ``job``. One request, no retry.
+
+        Raises :class:`PostingClosedError` when the posting's status is
+        ``Closed``, and :class:`DetailFetchError` on any failure: a posting
+        the API does not know answers 404 "UUID is not found in the database.".
+        These reads count towards the feed's limit of about 400 requests per
+        address in ten minutes, past which it answers 429.
+        """
+        return with_known(self._read_posting(job), job)
+
+    def get_description(self, job: Job) -> str | None:
+        """The feed carries descriptions; a job without one is read again."""
+        if job.description:
+            return job.description
+        try:
+            return self._read_posting(job).description
+        except (DetailFetchError, PostingClosedError):
+            return None
+
+    def _read_posting(self, job: Job) -> Job:
+        """GET one posting and parse it."""
+        uuid = _posting_uuid(job)
+        if not uuid:
+            raise DetailFetchError(
+                "MyCareersFuture job has no posting id", status_code=None, url=str(job.url)
+            )
+        url = f"{API}/{uuid}"
+        try:
+            response = detail_request(self, url)
+        except httpx.HTTPError as exc:
+            raise transport_error("MyCareersFuture", url, exc) from exc
+        if response.status_code != 200:
+            message = json_text(response, "message")
+            reason = f"{response.status_code} {message}" if message else None
+            raise response_error("MyCareersFuture", url, response, reason=reason)
+        try:
+            item = response.json()
+        except ValueError as exc:
+            raise response_error("MyCareersFuture", url, response, reason="non-JSON") from exc
+        if not isinstance(item, dict) or item.get("uuid") != uuid:
+            # A posting is live only when its own answer names it.
+            raise response_error(
+                "MyCareersFuture", url, response, reason="an answer that does not name the posting"
+            )
+        status = str(_dict(item.get("status")).get("jobStatus") or "").strip()
+        if status.lower() == "closed":
+            raise PostingClosedError(f"MyCareersFuture posting {uuid} is closed")
+        if status.lower() not in _OPEN_STATUSES:
+            raise response_error("MyCareersFuture", url, response, reason=f"status {status or 'missing'}")
+        read = self._parse(item)
+        if read is None:
+            raise response_error(
+                "MyCareersFuture", url, response, reason="a posting without a title or an employer"
+            )
+        return read.model_copy(update={"fetched_at": datetime.now(UTC)})
 
     def _parse(self, item: dict[str, Any]) -> Job | None:
         ats_id = str(item.get("uuid") or "").strip()
@@ -216,6 +292,14 @@ async def _page(
 
 def _dict(value: object) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
+
+
+def _posting_uuid(job: Job) -> str:
+    """The posting id: ``job.ats_id``, else the end of its page's URL."""
+    if uuid := (job.ats_id or "").strip():
+        return uuid
+    match = _PAGE_UUID_RE.search(urlsplit(str(job.url)).path)
+    return match[1] if match else ""
 
 
 def _labels(items: object, key: str) -> list[str]:
