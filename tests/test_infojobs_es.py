@@ -1372,3 +1372,10 @@ def test_a_read_of_the_changes_out_of_pages_before_the_cut_is_incomplete(
 def test_changed_since_needs_a_time_zone() -> None:
     with pytest.raises(ValueError, match="time zone"):
         InfoJobsSpainScraper("any", changed_since=datetime(2026, 12, 14, 12, 0))
+
+
+def test_a_direct_retry_route_stays_beside_an_unset_proxy() -> None:
+    scraper = InfoJobsSpainScraper("infojobs_es")
+    scraper.retry_routes = ["", "http://b.test:1"]
+
+    assert scraper._failover_routes() == [None, "", "http://b.test:1"]

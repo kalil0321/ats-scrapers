@@ -263,6 +263,30 @@ def test_long_retry_after_fails_at_once(httpx_mock) -> None:
         WorkableFeedScraper(feed_url=FEED_URL).fetch()
 
 
+def test_a_retry_after_past_a_minute_fails_at_once_with_one_route(httpx_mock) -> None:
+    httpx_mock.add_response(url=FEED_URL, status_code=503, headers={"Retry-After": "120"})
+    with pytest.raises(ScraperError, match="Retry-After 120s"):
+        WorkableFeedScraper(feed_url=FEED_URL).fetch()
+
+
+def test_a_long_retry_after_moves_the_download_to_the_next_route(
+    httpx_mock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits: list[float] = []
+
+    async def record(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(workable_feed.asyncio, "sleep", record)
+    httpx_mock.add_response(url=FEED_URL, status_code=429, headers={"Retry-After": "3600"})
+    httpx_mock.add_response(url=FEED_URL, content=FEED.encode())
+    scraper = WorkableFeedScraper(feed_url=FEED_URL, proxy="http://a.test:1")
+    scraper.retry_routes = ["http://b.test:1"]
+
+    assert len(scraper.fetch()) == 3
+    assert waits == []
+
+
 def test_dates_do_not_depend_on_the_locale() -> None:
     import locale
 

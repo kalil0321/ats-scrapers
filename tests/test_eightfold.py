@@ -1414,6 +1414,32 @@ def test_a_refused_detail_moves_to_the_next_route_at_once(
     assert scraper._detail_blocked is False
 
 
+def test_a_wait_for_a_rest_also_waits_out_the_route_moved_to_meanwhile(monkeypatch) -> None:
+    import ats_scrapers.scrapers.eightfold as ef
+
+    async def run() -> list[float]:
+        loop = asyncio.get_running_loop()
+        waits: list[float] = []
+        async with ef._Routes(A, [B]) as routes:
+            now = loop.time()
+            routes._resting_until = {0: now + 60.0, 1: now + 30.0}
+            routes._current = 1
+
+            async def sleep(seconds: float) -> None:
+                waits.append(seconds)
+                if len(waits) == 1:
+                    # A sibling, refused on B meanwhile, moved the routes to A.
+                    routes._current = 0
+
+            monkeypatch.setattr(ef.asyncio, "sleep", sleep)
+            await routes.ready()
+        return waits
+
+    waits = asyncio.run(run())
+
+    assert waits == [pytest.approx(30.0, abs=0.5), pytest.approx(60.0, abs=0.5)]
+
+
 def test_requests_in_flight_on_a_failed_route_move_it_once() -> None:
     import ats_scrapers.scrapers.eightfold as ef
 

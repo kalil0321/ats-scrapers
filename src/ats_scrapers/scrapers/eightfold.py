@@ -1009,10 +1009,17 @@ class _Routes:
 
     async def ready(self) -> None:
         """Wait out the current route's rest, which it only has while every
-        route rests."""
-        left = self._resting_until.get(self._current, 0.0) - asyncio.get_running_loop().time()
-        if left > 0:
+        route rests. Another request may move the routes meanwhile: the rest
+        of the route moved to is waited out too, once per route at most."""
+        loop = asyncio.get_running_loop()
+        for _ in self._routes:
+            current = self._current
+            left = self._resting_until.get(current, 0.0) - loop.time()
+            if left <= 0:
+                return
             await asyncio.sleep(left)
+            if self._current == current:
+                return
 
     def move(self, sent_on: int, *, rest: float = 0.0) -> bool:
         """Move later requests to the next route after a request sent when

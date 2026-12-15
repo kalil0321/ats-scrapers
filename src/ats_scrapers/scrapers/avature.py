@@ -572,7 +572,8 @@ class AvatureScraper(BaseScraper):
         own = [route for route in self._routes if not route.spare]
         spares: list[_Route] = []
         if len(own) == 1:
-            taken = {own[0].proxy or ""}
+            # An unset proxy is the environment's: ``""`` stays beside it.
+            taken = {"" if own[0].direct else own[0].proxy}
             for address in addresses or ():
                 if address not in taken:
                     taken.add(address)

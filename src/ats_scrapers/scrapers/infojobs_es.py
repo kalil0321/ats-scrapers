@@ -262,7 +262,8 @@ class InfoJobsSpainScraper(BaseScraper):
 
     def _failover_routes(self) -> list[str | None]:
         """``routes``, then the other addresses of ``retry_routes``."""
-        own = {route or "" for route in self.routes}
+        # An unset route is the environment's proxy: ``""`` stays beside it.
+        own = set(self.routes)
         return [
             *self.routes,
             *(route for route in dict.fromkeys(self.retry_routes or ()) if route not in own),

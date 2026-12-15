@@ -3751,3 +3751,13 @@ def test_no_rest_hold_or_browser_wait_outlasts_the_wait_cap() -> None:
     pace.rest()
     assert pace.next_turn()[1] <= cap
     assert max(BROWSER_RETRY_WAITS) <= cap
+
+
+def test_a_direct_retry_route_stays_beside_an_unset_proxy() -> None:
+    unset = AvatureScraper("acme")
+    unset.retry_routes = [""]
+    direct = AvatureScraper("acme", proxies=[None])
+    direct.retry_routes = [""]
+
+    assert [route.spare for route in unset._routes] == [False, True]
+    assert [route.spare for route in direct._routes] == [False]
