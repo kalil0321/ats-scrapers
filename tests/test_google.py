@@ -165,10 +165,58 @@ def test_read_short_of_the_announced_total_raises(httpx_mock) -> None:
         url=_page_url(1),
         text=_counted_page([_job_anchor(str(i), f"Job {i}") for i in range(20)], 2_971),
     )
-    # A page that comes back without its jobs ends the listing early.
-    httpx_mock.add_response(url=_page_url(2), text=_page([]))
+    # Pages that keep coming back without their jobs end the listing early.
+    _end_after(httpx_mock, 1)
     with pytest.raises(ScraperError, match="20 of 2971"):
         GoogleScraper("google", include_descriptions=False).fetch()
+
+
+def _jobs(ids: range) -> list[str]:
+    return [_job_anchor(str(i), f"Job {i}") for i in ids]
+
+
+def _end_after(httpx_mock, page: int) -> None:
+    """Empty pages after ``page``, as many as a short read looks at."""
+    import ats_scrapers.scrapers.google as google
+
+    for empty in range(page + 1, page + 1 + google.PAGES_WITHOUT_NEW):
+        httpx_mock.add_response(url=_page_url(empty), text=_page([]), is_reusable=True)
+
+
+def test_a_page_back_without_its_jobs_is_read_again(httpx_mock) -> None:
+    httpx_mock.add_response(url=_page_url(1), text=_counted_page(_jobs(range(20)), 40))
+    httpx_mock.add_response(url=_page_url(2), text=_page([]))
+    httpx_mock.add_response(url=_page_url(2), text=_page(_jobs(range(20, 40))))
+    # The total reached, the first empty page ends the read.
+    httpx_mock.add_response(url=_page_url(3), text=_page([]))
+
+    jobs = GoogleScraper("google", include_descriptions=False).fetch()
+
+    assert len(jobs) == 40
+
+
+def test_a_page_of_jobs_already_read_does_not_end_a_short_read(httpx_mock) -> None:
+    httpx_mock.add_response(url=_page_url(1), text=_counted_page(_jobs(range(20)), 41))
+    # The order drifted: page 2 repeats page 1.
+    httpx_mock.add_response(url=_page_url(2), text=_page(_jobs(range(20))), is_reusable=True)
+    httpx_mock.add_response(url=_page_url(3), text=_page(_jobs(range(20, 40))))
+    _end_after(httpx_mock, 3)
+
+    jobs = GoogleScraper("google", include_descriptions=False).fetch()
+
+    assert len(jobs) == 40
+
+
+def test_a_read_that_reached_the_total_ends_on_the_first_page_without_new_jobs(
+    httpx_mock,
+) -> None:
+    httpx_mock.add_response(url=_page_url(1), text=_counted_page(_jobs(range(20)), 20))
+    httpx_mock.add_response(url=_page_url(2), text=_page([]))
+
+    jobs = GoogleScraper("google", include_descriptions=False).fetch()
+
+    assert len(jobs) == 20
+    assert len(httpx_mock.get_requests()) == 2
 
 
 def test_read_close_to_the_announced_total_passes(httpx_mock) -> None:
@@ -176,7 +224,7 @@ def test_read_close_to_the_announced_total_passes(httpx_mock) -> None:
         url=_page_url(1),
         text=_counted_page([_job_anchor(str(i), f"Job {i}") for i in range(20)], 21),
     )
-    httpx_mock.add_response(url=_page_url(2), text=_page([]))
+    _end_after(httpx_mock, 1)
     jobs = GoogleScraper("google", include_descriptions=False).fetch()
     assert len(jobs) == 20
 
