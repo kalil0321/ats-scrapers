@@ -495,10 +495,12 @@ def _apply_detail(job: Job, detail: dict[str, Any]) -> None:
         job.source_updated_at = source_timestamp(detail.get("UpdatedDate"))
     location, country_iso, lat, lon = _locations(detail.get("Locations"))
     if location:
+        # The page's places replace the job's whole: none of another location stays.
+        if location != job.location:
+            job.region = None
+            job.locations = None
         job.location = location
-    if country_iso:
         job.country_iso = country_iso
-    if lat is not None and lon is not None:
         job.lat = lat
         job.lon = lon
     location_type = detail.get("JobLocationType")
@@ -579,14 +581,24 @@ def _apply_compensation(job: Job, detail: dict[str, Any]) -> None:
         detail.get("CompensationCurrencyCode")
         or detail.get("PayRangeCurrencyCode")
     )
-    if minimum is not None:
-        job.salary_min = minimum
-    if maximum is not None:
-        job.salary_max = maximum
-    if isinstance(currency, str) and len(currency.strip()) == 3:
-        job.salary_currency = currency.strip().upper()
-    if period is not None:
-        job.salary_period = period
+    code = (
+        currency.strip().upper()
+        if isinstance(currency, str) and len(currency.strip()) == 3
+        else None
+    )
+    if minimum is None and maximum is None:
+        # Pages name a currency even without pay: it never joins another pay.
+        if code and job.salary_min is None and job.salary_max is None:
+            job.salary_currency = code
+        return
+    # The page's pay replaces the job's whole: no bound, currency, period or
+    # summary of another pay stays beside it.
+    job.salary_min = minimum
+    job.salary_max = maximum
+    job.salary_currency = code
+    job.salary_period = period
+    job.salary_summary = None
+    job.compensation_components = None
 
 
 def _required_string(item: dict[str, Any], key: str) -> str:

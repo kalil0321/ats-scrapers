@@ -8,6 +8,9 @@ recruiting.ultipro.com on 15 Dec 2026.
 
 from __future__ import annotations
 
+import json
+from typing import Any
+
 import httpx
 import pytest
 
@@ -25,6 +28,14 @@ UNAVAILABLE = (
     '<html><h3 data-i18n="Opportunity.OpportunityError.OpportunityUnavailableMessage" '
     'data-automation="opportunity-internal-only-message"></h3></html>'
 )
+
+
+def _page(**changes: Any) -> str:
+    """The recorded page shape with some opportunity fields changed."""
+    head, rest = _detail(JOB_ID).split("CandidateOpportunityDetail(", 1)
+    payload = json.loads(rest.rsplit(");", 1)[0])
+    payload.update(changes)
+    return f"{head}CandidateOpportunityDetail({json.dumps(payload)});</script>"
 
 
 def _closed_detail(job_id: str = JOB_ID) -> str:
@@ -59,6 +70,59 @@ def test_live_opportunity_returns_a_filled_copy(httpx_mock) -> None:
     assert read.workplace_type == "remote"
     assert (read.salary_min, read.salary_max, read.salary_period) == (100000, 125000, "YEAR")
     assert read.ats_id == JOB_ID
+
+
+def test_page_pay_replaces_the_jobs_whole(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url=DETAIL_URL,
+        text=_page(CompensationAnnualMinimum=None, CompensationAnnualMaximum=125000),
+    )
+    job = _job(
+        salary_min=25.0,
+        salary_max=30.0,
+        salary_currency="CAD",
+        salary_period="HOUR",
+        salary_summary="$25 - $30 an hour",
+    )
+
+    read = UKGProScraper(BOARD).get_details(job)
+
+    assert (read.salary_min, read.salary_max) == (None, 125000)
+    assert (read.salary_currency, read.salary_period) == ("USD", "YEAR")
+    assert read.salary_summary is None
+
+
+def test_page_without_pay_keeps_the_jobs(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url=DETAIL_URL,
+        text=_page(
+            CompensationAnnualMinimum=None,
+            CompensationAnnualMaximum=None,
+            PayRangeCurrencyCode="USD",
+        ),
+    )
+    job = _job(salary_min=25.0, salary_max=30.0, salary_currency="CAD", salary_period="HOUR")
+
+    read = UKGProScraper(BOARD).get_details(job)
+
+    assert (read.salary_min, read.salary_max) == (25.0, 30.0)
+    assert (read.salary_currency, read.salary_period) == ("CAD", "HOUR")
+
+
+def test_page_naming_another_location_drops_the_old_places(httpx_mock) -> None:
+    two_places = [
+        {"LocalizedName": "Austin", "Address": {"Country": {"Code": "USA", "Name": "United States"}},
+         "Coordinates": {"Latitude": 30.3, "Longitude": -97.7}},
+        {"LocalizedName": "Toronto", "Address": {"Country": {"Code": "CAN", "Name": "Canada"}},
+         "Coordinates": {"Latitude": 43.7, "Longitude": -79.4}},
+    ]
+    httpx_mock.add_response(url=DETAIL_URL, text=_page(Locations=two_places))
+    job = _job(location="Houston", country_iso="US", region="North America", lat=29.8, lon=-95.4)
+
+    read = UKGProScraper(BOARD).get_details(job)
+
+    assert read.location == "Austin, United States; Toronto, Canada"
+    assert (read.country_iso, read.region, read.lat, read.lon) == (None, None, None, None)
 
 
 def test_closed_opportunity_raises_posting_closed(httpx_mock) -> None:
