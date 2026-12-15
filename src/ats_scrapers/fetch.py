@@ -178,6 +178,13 @@ def proxy_url_from_env() -> str | None:
     return f"http://{user}:{password}@{host}:{port}"
 
 
+class _Unset:
+    """No argument given."""
+
+
+_UNSET = _Unset()
+
+
 class Routes:
     """The addresses a scraper sends through, one at a time: ``own`` first,
     then ``others`` (proxy URLs, ``""`` for a direct connection). ``own`` is
@@ -190,8 +197,9 @@ class Routes:
 
     def __init__(self, label: str, own: str | None, others: Sequence[str] | None = None) -> None:
         self.label = label
+        # ``""`` stays beside a ``None`` own: the environment may name a proxy.
         self.addresses: list[str | None] = [
-            own, *(route for route in dict.fromkeys(others or ()) if route != (own or "")),
+            own, *(route for route in dict.fromkeys(others or ()) if route != own),
         ]
         self._in_use = 0
         self._lock = threading.Lock()
@@ -419,10 +427,11 @@ class Fetcher:
         """
         return self._httpx_client().cookies
 
-    def _httpx_client(self) -> httpx.AsyncClient:
-        """The client of the address in use. The session's cookies go along
-        to it from the client used before."""
-        proxy = self.proxy
+    def _httpx_client(self, proxy: str | None | _Unset = _UNSET) -> httpx.AsyncClient:
+        """The client of ``proxy``, by default the address in use. It takes the
+        session's cookies, deletions included, from the client used before."""
+        if isinstance(proxy, _Unset):
+            proxy = self.proxy
         client = self._clients.get(proxy)
         if client is None:
             trust_env = proxy != ""
@@ -444,7 +453,7 @@ class Fetcher:
                 transport=borrowed_transport(self.transport) if self.transport else None,
             )
         if self._last_client is not None and self._last_client is not client:
-            client.cookies.update(self._last_client.cookies)
+            client.cookies = self._last_client.cookies
         self._last_client = client
         return client
 
@@ -509,10 +518,11 @@ class Fetcher:
 
         last_error: str = "exhausted retries"
         for attempt in range(1, retries + 1):
-            used = self._routes.current()[0]
+            used, address = self._routes.current()
             try:
                 response = await self._perform(
-                    method, url, params=params, headers=headers, json=json, into=into
+                    method, url, params=params, headers=headers, json=json, into=into,
+                    proxy=self._env_proxy if address is None else address,
                 )
                 response.route = used
             except ScraperError:
@@ -623,10 +633,15 @@ class Fetcher:
         headers: dict[str, str] | None,
         json: Any,
         into: Path | None = None,
+        proxy: str | None | _Unset = _UNSET,
     ) -> FetchResponse:
+        """Send through ``proxy``, by default the address in use."""
+        if isinstance(proxy, _Unset):
+            proxy = self.proxy
         if self.engine == "cloak":
             cloaked, body = await asyncio.to_thread(
-                self._cloak_request_sync, method, url, params, headers, json, into is not None
+                self._cloak_request_sync, method, url, params, headers, json, into is not None,
+                proxy,
             )
             # Written here, not in the thread: a cancelled request writes nothing.
             if into is not None and body is not None:
@@ -634,9 +649,9 @@ class Fetcher:
             return cloaked
         if into is not None:
             return await self._perform_into(
-                method, url, params=params, headers=headers, json=json, into=into
+                method, url, params=params, headers=headers, json=json, into=into, proxy=proxy,
             )
-        response = await self._httpx_client().request(
+        response = await self._httpx_client(proxy).request(
             method, url, params=params, headers=headers, json=json
         )
         return FetchResponse(
@@ -656,8 +671,9 @@ class Fetcher:
         headers: dict[str, str] | None,
         json: Any,
         into: Path,
+        proxy: str | None,
     ) -> FetchResponse:
-        async with self._httpx_client().stream(
+        async with self._httpx_client(proxy).stream(
             method, url, params=params, headers=headers, json=json
         ) as response:
             text = ""
@@ -684,9 +700,13 @@ class Fetcher:
         headers: dict[str, str] | None,
         json: Any,
         keep_body: bool = False,
+        proxy: str | None | _Unset = _UNSET,
     ) -> tuple[FetchResponse, bytes | None]:
-        """The response, and with ``keep_body`` the bytes of a successful
-        one, whose ``text`` is then empty."""
+        """The response through ``proxy``, by default the address in use, and
+        with ``keep_body`` the bytes of a successful one, whose ``text`` is
+        then empty."""
+        if isinstance(proxy, _Unset):
+            proxy = self.proxy
         import httpcloak  # type: ignore[import-untyped]
 
         merged_headers = {**self.headers, **(headers or {})}
@@ -695,8 +715,8 @@ class Fetcher:
             "headers": merged_headers or None,
             "timeout": self.timeout,
         }
-        if self.proxy:
-            kwargs["proxy"] = self.proxy
+        if proxy:
+            kwargs["proxy"] = proxy
         if not self.follow_redirects:
             kwargs["allow_redirects"] = False
         if method.upper() == "GET":

@@ -260,6 +260,52 @@ async def test_a_scraper_s_fetchers_follow_one_another_s_move(httpx_mock, monkey
     assert len(httpx_mock.get_requests()) == 3
 
 
+def test_a_direct_route_stays_beside_the_environment_s_proxy() -> None:
+    from ats_scrapers.fetch import Routes
+
+    assert Routes("x", None, ["", "http://b.test:1"]).addresses == [None, "", "http://b.test:1"]
+    assert Routes("x", "", ["", "http://b.test:1"]).addresses == ["", "http://b.test:1"]
+
+
+async def test_a_cookie_deleted_on_one_route_stays_deleted_on_the_next(httpx_mock) -> None:
+    session = "https://api.example.com/session"
+    httpx_mock.add_response(url=session, headers={"Set-Cookie": "sid=1; Path=/"})
+    httpx_mock.add_response(url=URL, status_code=503)
+    httpx_mock.add_response(url=URL, text="ok")
+    httpx_mock.add_response(url=URL, status_code=503)
+    httpx_mock.add_response(url=URL, text="ok")
+
+    async with _fetcher(proxy="http://a.test:1", routes=["http://b.test:1"]) as fetch:
+        await fetch.get_text(session)
+        await fetch.get_text(URL)
+        fetch.cookies.clear()
+        await fetch.get_text(URL)
+        assert fetch.proxy == "http://a.test:1"
+
+    assert "cookie" not in httpx_mock.get_requests()[-1].headers
+
+
+async def test_a_cloak_request_goes_through_the_address_it_is_blamed_on(monkeypatch) -> None:
+    _recorded_sleeps(monkeypatch)
+    fetch = _fetcher(
+        engine="cloak", proxy="http://a.test:1", routes=["http://b.test:1", "http://c.test:1"],
+    )
+    sent: list[str | None] = []
+
+    def send(method, url, params, headers, json, keep_body=False, proxy=None):
+        sent.append(proxy)
+        if len(sent) == 1:
+            # Another request moves the routes on while this one is sent.
+            fetch.rotate(url, "returned 429")
+            return FetchResponse(429, "", {}), None
+        return FetchResponse(200, "ok", {}), None
+
+    monkeypatch.setattr(fetch, "_cloak_request_sync", send)
+
+    assert await fetch.get_text(URL) == "ok"
+    assert sent == ["http://a.test:1", "http://b.test:1"]
+
+
 def test_setting_the_proxy_pins_the_fetcher_to_it(monkeypatch) -> None:
     monkeypatch.setenv("ATS_SCRAPERS_PROXY", "http://env.test:1")
     fetch = _fetcher(routes=["http://b.test:1"])
