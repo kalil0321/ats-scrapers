@@ -51,6 +51,7 @@ import ssl
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
+from http.cookiejar import CookieJar
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Literal, Self
@@ -359,9 +360,11 @@ class Fetcher:
         else:
             own = proxy if proxy is not None else self._env_proxy
             self._routes = Routes(label, own, routes)
-        # One client per address, opened on first use.
+        # One client per address, opened on first use. They share one cookie
+        # jar, its policy included: the session is the fetcher's, whatever
+        # address a response came through.
         self._clients: dict[str | None, httpx.AsyncClient] = {}
-        self._last_client: httpx.AsyncClient | None = None
+        self._jar: CookieJar | None = None
 
     @property
     def proxy(self) -> str | None:
@@ -389,10 +392,13 @@ class Fetcher:
         move them again. ``failure`` is for the log."""
         return self._routes.move_on(self.route if route is None else route, url, failure)
 
-    def _uses_proxy(self) -> bool:
-        """Whether requests go through a proxy, ours or one httpx reads from
-        the standard environment variables, or through a given transport."""
-        return self.transport is not None or bool(self.proxy) or any(
+    def _uses_proxy(self, proxy: str | _Unset | None = _UNSET) -> bool:
+        """Whether requests through ``proxy``, by default the address in use,
+        go through a proxy, ours or one httpx reads from the standard
+        environment variables, or through a given transport."""
+        if isinstance(proxy, _Unset):
+            proxy = self.proxy
+        return self.transport is not None or bool(proxy) or any(
             os.environ.get(name)
             for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
         )
@@ -411,7 +417,7 @@ class Fetcher:
         await self.aclose()
 
     async def aclose(self) -> None:
-        clients, self._clients, self._last_client = list(self._clients.values()), {}, None
+        clients, self._clients = list(self._clients.values()), {}
         for client in clients:
             await client.aclose()
 
@@ -427,9 +433,8 @@ class Fetcher:
         """
         return self._httpx_client().cookies
 
-    def _httpx_client(self, proxy: str | None | _Unset = _UNSET) -> httpx.AsyncClient:
-        """The client of ``proxy``, by default the address in use. It takes the
-        session's cookies, deletions included, from the client used before."""
+    def _httpx_client(self, proxy: str | _Unset | None = _UNSET) -> httpx.AsyncClient:
+        """The client of ``proxy``, by default the address in use."""
         if isinstance(proxy, _Unset):
             proxy = self.proxy
         client = self._clients.get(proxy)
@@ -452,9 +457,10 @@ class Fetcher:
                 trust_env=trust_env,
                 transport=borrowed_transport(self.transport) if self.transport else None,
             )
-        if self._last_client is not None and self._last_client is not client:
-            client.cookies = self._last_client.cookies
-        self._last_client = client
+            if self._jar is None:
+                self._jar = client.cookies.jar
+            else:
+                client.cookies.jar = self._jar
         return client
 
     # --- public API -------------------------------------------------------
@@ -519,10 +525,11 @@ class Fetcher:
         last_error: str = "exhausted retries"
         for attempt in range(1, retries + 1):
             used, address = self._routes.current()
+            proxy = self._env_proxy if address is None else address
             try:
                 response = await self._perform(
                     method, url, params=params, headers=headers, json=json, into=into,
-                    proxy=self._env_proxy if address is None else address,
+                    proxy=proxy,
                 )
                 response.route = used
             except ScraperError:
@@ -530,7 +537,7 @@ class Fetcher:
             except Exception as exc:  # network layer (httpx transport, cloak)
                 last_error = str(exc)
                 reason = (
-                    _missing_host_reason(exc, via_proxy=self._uses_proxy())
+                    _missing_host_reason(exc, via_proxy=self._uses_proxy(proxy))
                     if self.missing_host_not_found
                     else None
                 )
@@ -633,7 +640,7 @@ class Fetcher:
         headers: dict[str, str] | None,
         json: Any,
         into: Path | None = None,
-        proxy: str | None | _Unset = _UNSET,
+        proxy: str | _Unset | None = _UNSET,
     ) -> FetchResponse:
         """Send through ``proxy``, by default the address in use."""
         if isinstance(proxy, _Unset):
@@ -700,7 +707,7 @@ class Fetcher:
         headers: dict[str, str] | None,
         json: Any,
         keep_body: bool = False,
-        proxy: str | None | _Unset = _UNSET,
+        proxy: str | _Unset | None = _UNSET,
     ) -> tuple[FetchResponse, bytes | None]:
         """The response through ``proxy``, by default the address in use, and
         with ``keep_body`` the bytes of a successful one, whose ``text`` is

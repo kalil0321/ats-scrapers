@@ -285,6 +285,56 @@ async def test_a_cookie_deleted_on_one_route_stays_deleted_on_the_next(httpx_moc
     assert "cookie" not in httpx_mock.get_requests()[-1].headers
 
 
+async def test_every_route_keeps_the_fetcher_s_cookie_policy(httpx_mock) -> None:
+    from http.cookiejar import DefaultCookiePolicy
+
+    httpx_mock.add_response(url=URL, status_code=503)
+    httpx_mock.add_response(url=URL, text="ok", headers={"Set-Cookie": "sid=1; Path=/"})
+    httpx_mock.add_response(url=URL, text="ok")
+
+    async with _fetcher(proxy="http://a.test:1", routes=["http://b.test:1"]) as fetch:
+        fetch.cookies.jar.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+        await fetch.get_text(URL)
+        await fetch.get_text(URL)
+        assert fetch.proxy == "http://b.test:1"
+
+    assert "cookie" not in httpx_mock.get_requests()[-1].headers
+
+
+async def test_a_cookie_set_on_the_route_left_reaches_the_next(httpx_mock) -> None:
+    session = "https://api.example.com/session"
+    httpx_mock.add_response(url=URL, status_code=503)
+    httpx_mock.add_response(url=session, headers={"Set-Cookie": "sid=1; Path=/"})
+    httpx_mock.add_response(url=URL, text="ok", is_reusable=True)
+
+    async with _fetcher(proxy="http://a.test:1", routes=["http://b.test:1"]) as fetch:
+        # A response that came back through the first route after the move.
+        left = fetch._httpx_client("http://a.test:1")
+        await fetch.get_text(URL)
+        await left.get(session)
+        await fetch.get_text(URL)
+
+    assert httpx_mock.get_requests()[-1].headers["cookie"] == "sid=1"
+
+
+async def test_a_failed_lookup_is_judged_by_the_address_it_went_through(monkeypatch) -> None:
+    fetch = _fetcher(missing_host_not_found=True, proxy="http://proxy.invalid:8080", routes=[""])
+    tried: list[str | None] = []
+
+    async def perform(method, url, *, params, headers, json, into=None, proxy=None):
+        tried.append(proxy)
+        if len(tried) == 1:
+            # Another request moved on to the direct route meanwhile.
+            fetch.rotate(url, "failed")
+            raise _connect_error(socket.gaierror(socket.EAI_NONAME, "unknown"))
+        return FetchResponse(200, "ok", {})
+
+    monkeypatch.setattr(fetch, "_perform", perform)
+
+    assert await fetch.get_text(URL) == "ok"
+    assert tried == ["http://proxy.invalid:8080", ""]
+
+
 async def test_a_cloak_request_goes_through_the_address_it_is_blamed_on(monkeypatch) -> None:
     _recorded_sleeps(monkeypatch)
     fetch = _fetcher(
