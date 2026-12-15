@@ -670,6 +670,8 @@ class _Slice:
     count: int | None = None
     # ``navigation.totalPages`` as the slice's first page gives it.
     pages: int | None = None
+    # The page a read of it starts at: where a lane stopped in it.
+    resume: int = 1
 
 
 @dataclass
@@ -747,7 +749,7 @@ class _Catalogue:
                 current.pages = pages if isinstance(pages, int) else None
             if not offers or (current.pages is not None and self.page >= current.pages):
                 self.slice += 1
-                self.page = 1
+                self.page = self.slices[self.slice].resume if self.slice < len(self.slices) else 1
             else:
                 self.page += 1
             return
@@ -817,20 +819,24 @@ def _lanes(state: _Catalogue, count: int) -> list[_Lane]:
         )
         for _ in range(count)
     ]
-    lanes[0].page = state.page
     loads = [0] * count
     for index, piece in enumerate(left):
         lane = 0 if index == 0 else loads.index(min(loads))
         lanes[lane].slices.append(piece)
         loads[lane] += piece.count or 0
+    for lane in lanes:
+        lane.page = lane.slices[0].resume
+    lanes[0].page = state.page
     return lanes
 
 
 def _gather_lanes(state: _Catalogue, lanes: list[_Lane]) -> None:
     """Bring ``state`` to where its lanes stopped: the provinces they read,
-    then those left, from the page the first unfinished lane stands on."""
+    then those left, each province under way from the page its lane stands on."""
     read = [piece for lane in lanes for piece in lane.slices[:lane.slice]]
     stopped = [lane for lane in lanes if not lane.done]
+    for lane in stopped:
+        lane.slices[lane.slice].resume = lane.page
     state.slices = read + [piece for lane in stopped for piece in lane.slices[lane.slice:]]
     state.slice = len(read)
     state.page = stopped[0].page if stopped else 1

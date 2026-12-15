@@ -1486,6 +1486,34 @@ def test_a_refused_lane_leaves_its_provinces_to_the_cloud_browser(
     assert cloud.page.read == [("9", 1), ("44", 1)]
 
 
+def test_the_cloud_browser_picks_up_each_province_where_its_lane_stopped(
+    fake_httpcloak, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_httpcloak.queue(html=_listing_html(
+        [_offer(code="n1")], total=7, provinces=[("33", "Madrid", 3), ("9", "Barcelona", 3)], pages=1))
+    for _ in range(3):
+        fake_httpcloak.queue_status(403)
+    pages = {
+        (province, page): _listing_html(
+            [_offer(code=f"{province}-{page}")], page=page, pages=3, province=province)
+        for province in ("33", "9") for page in (1, 2, 3)
+    }
+    # Each lane reads the first page of its province, then is refused.
+    lane_pages = {
+        "http://a:1": _ProvincePage({("33", 1): pages[("33", 1)]}),
+        "http://b:2": _ProvincePage({("9", 1): pages[("9", 1)]}),
+    }
+    _lane_browsers(monkeypatch, lambda proxy: lane_pages[proxy])
+    cloud = _FakeCloudBrowser(_ProvincePage(pages))
+
+    jobs = InfoJobsSpainScraper(
+        "any", proxies=["http://a:1", "http://b:2"], cloud_browser=cloud,
+    ).fetch()
+
+    assert len(jobs) == 7
+    assert cloud.page.read == [("33", 2), ("33", 3), ("9", 2), ("9", 3)]
+
+
 def test_the_pages_of_every_lane_count_against_max_pages(
     fake_httpcloak, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
