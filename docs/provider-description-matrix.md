@@ -1,6 +1,6 @@
 # Provider Description Matrix
 
-This table covers the 91 providers listed below.
+This table covers the 94 providers listed below.
 `API/feed` means the data comes from a machine-readable endpoint such as JSON,
 XML, RSS, GraphQL, or a markdown endpoint. `HTML` means the scraper parses a
 page/rendered page rather than a structured job payload.
@@ -54,6 +54,7 @@ page/rendered page rather than a structured job payload.
 | `join_com` | Yes | Yes | HTML | HTML |
 | `keka` | Yes | No | HTML bootstrap + API | API |
 | `lever` | Yes | No | API | API |
+| `magnit` | Yes | No | API | API |
 | `manatal` | Yes | No | API | API |
 | `manfred` | Yes | Yes | API/feed | API/feed |
 | `mycareersfuture` | Yes | No | API | API |
@@ -80,11 +81,13 @@ page/rendered page rather than a structured job payload.
 | `smartrecruiters` | Yes | Yes | API/feed | API/feed |
 | `softgarden` | Yes | No | API/feed | API/feed |
 | `successfactors` | Yes | No | API/feed (RSS/XML) | API/feed (RSS/XML) |
+| `taiwanjobs` | Yes | No | API/feed (XML) | API/feed (XML) |
 | `talentbrew` | Yes | Yes | API (HTML fragment) | HTML (JSON-LD, else the page) |
 | `talentio` | Yes | Yes | HTML bootstrap | HTML (JSON-LD) |
 | `talentsoft` | Yes | Yes | HTML | HTML |
 | `taleo` | Yes | Yes | HTML | HTML |
 | `taleo_enterprise` | Yes | Yes | API/feed | HTML |
+| `teaching_vacancies` | Yes | No | API | API |
 | `teamtailor` | Yes | No | API/feed (RSS/XML) | API/feed (RSS/XML) |
 | `tesla` | Yes | Yes | API/feed / browser | API/feed |
 | `thehub` | Yes | No | API/feed | API/feed |

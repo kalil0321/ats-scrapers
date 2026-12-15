@@ -7,6 +7,12 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- TaiwanJobs (`taiwanjobs`): the job bank of Taiwan's Ministry of Labor, from
+  its open data service, text and pay included.
+- Teaching Vacancies (`teaching_vacancies`): the Department for Education's jobs
+  in England's schools, from its public API.
+- Magnit careers scraper: the shop, warehouse and transport jobs of the Russian
+  food retailer, with their text, pay and address.
 - Comeet careers pages, read from the positions data each company's hosted
   page carries (`comeet`).
 - Ping An careers scraper: the openings of the whole group on the social

@@ -136,6 +136,7 @@ class ATSType(StrEnum):
     BYTEDANCE = "bytedance"
     GOOGLE = "google"
     JD = "jd"
+    MAGNIT = "magnit"
     META = "meta"
     PINGAN = "pingan"
     SHOPIFY = "shopify"
@@ -170,6 +171,9 @@ class ATSType(StrEnum):
     INFOJOBSES = "infojobs_es"
     JOBBANKCA = "jobbankca"
     MYCAREERSFUTURE = "mycareersfuture"
+    TAIWANJOBS = "taiwanjobs"
+    # Jobs in England's schools and colleges, published by the Department for Education.
+    TEACHING_VACANCIES = "teaching_vacancies"
     SEEK = "seek"
     # Additional multi-tenant ATSes (post-0.1)
     BAMBOOHR = "bamboohr"

@@ -34,7 +34,7 @@ def test_ats_type_includes_every_supported_platform() -> None:
         "paradox",
         "career_site",
         # Big-tech custom careers systems
-        "amazon", "apple", "bending_spoons", "bytedance", "google", "jd", "meta",
+        "amazon", "apple", "bending_spoons", "bytedance", "google", "jd", "magnit", "meta",
         "pingan", "shopify", "tesla", "tiktok", "uber", "usajobs",
         # National / supranational public-sector aggregators
         "bundesagentur", "arbetsformedlingen", "eures",
@@ -42,7 +42,7 @@ def test_ats_type_includes_every_supported_platform() -> None:
         "welcometothejungle", "getonbrd", "wanted", "wantedly", "remoteok",
         "weworkremotely", "programathor", "builtin", "jobsch",
         "jobs_cz", "manfred", "thehub", "ycombinator", "wellfound",
-        "infojobs_es", "jobbankca", "seek", "mycareersfuture",
+        "infojobs_es", "jobbankca", "seek", "mycareersfuture", "taiwanjobs", "teaching_vacancies",
         "jobberman", "brightermonday", "emploitic",
         # Additional multi-tenant ATSes
         "ninehire",
