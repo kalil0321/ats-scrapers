@@ -1,0 +1,248 @@
+"""Tests for ``DayforceScraper.get_details`` and ``get_description``.
+
+A career-site job page carries the posting in its Next.js data. Its
+``postingStatus`` and ``postingExpiryTimestampUTC`` are what the site reads to
+show a posting as deleted; the statuses and the redirect of a turned-off site
+to ``disabledSite`` were recorded from jobs.dayforcehcm.com on 15 Dec 2026.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import httpx
+import pytest
+
+from ats_scrapers.exceptions import DetailFetchError, PostingClosedError
+from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers.dayforce import DayforceScraper
+
+PAGE_URL = "https://jobs.dayforcehcm.com/en-GB/nvsgroup/CANDIDATEPORTAL/jobs/1272"
+
+
+def _posting(**changes: Any) -> dict[str, Any]:
+    posting: dict[str, Any] = {
+        "jobPostingId": 1272,
+        "jobTitle": "Business Intelligence Apprentice",
+        "postingStartTimestampUTC": "2026-11-12T06:00:00+00:00",
+        "postingExpiryTimestampUTC": None,
+        "isInternal": False,
+        "jobPostingContent": {
+            "jobDescriptionHeader": "<p>About us</p>",
+            "jobDescription": "<p>Build reports &amp; models.</p>",
+            "jobDescriptionFooter": None,
+        },
+        "hasVirtualLocation": False,
+        "postingLocations": [
+            {
+                "formattedAddress": "Stoke-on-Trent ST1 5PU, UK",
+                "isoCountryCode": "GB",
+                "stateCode": "England",
+                "cityName": "Stoke-on-Trent",
+            }
+        ],
+        "postingType": 0,
+        "postingStatus": 1,
+    }
+    posting.update(changes)
+    return posting
+
+
+def _page(posting: dict[str, Any] | None) -> str:
+    page_props: dict[str, Any] = {"_nextI18Next": {}}
+    if posting is not None:
+        page_props["jobData"] = posting
+    data = {"props": {"pageProps": page_props}, "page": "/[clientNamespace]/[careerSiteXRefCode]/jobs/[id]"}
+    return (
+        '<html><body><div id="__next"></div>'
+        f'<script id="__NEXT_DATA__" type="application/json">{json.dumps(data)}</script>'
+        "</body></html>"
+    )
+
+
+def _job(url: str = PAGE_URL, ats_id: str | None = "nvsgroup:CANDIDATEPORTAL:1272", **extra: Any) -> Job:
+    """A job as a caller rebuilds it from a stored row: no raw, no description."""
+    return Job(
+        url=url,
+        title="Apprentice (listed)",
+        company="NVS Group",
+        ats_type=ATSType.DAYFORCE,
+        ats_id=ats_id,
+        **extra,
+    )
+
+
+def _scraper() -> DayforceScraper:
+    return DayforceScraper("nvsgroup/CANDIDATEPORTAL")
+
+
+def test_live_posting_returns_a_filled_copy(httpx_mock) -> None:
+    httpx_mock.add_response(url=PAGE_URL, text=_page(_posting()))
+    job = _job()
+    before = job.model_dump()
+
+    read = _scraper().get_details(job)
+
+    assert job.model_dump() == before
+    assert read is not job
+    assert read.title == "Business Intelligence Apprentice"
+    assert read.description == "<p>About us</p>\n<p>Build reports & models.</p>"
+    assert read.location == "Stoke-on-Trent, England, GB"
+    assert read.country_iso == "GB"
+    assert read.region == "Europe"
+    assert read.locations is not None
+    assert read.locations[0].city == "Stoke-on-Trent"
+    assert read.posted_at == datetime(2026, 11, 12, 6, tzinfo=UTC)
+    assert read.ats_id == job.ats_id
+    assert len(httpx_mock.get_requests()) == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "word"), [(2, "expired"), (4, "deleted"), (5, "closed"), (6, "inactive")]
+)
+def test_status_the_site_shows_as_deleted_is_closed(httpx_mock, status: int, word: str) -> None:
+    httpx_mock.add_response(url=PAGE_URL, text=_page(_posting(postingStatus=status)))
+
+    with pytest.raises(PostingClosedError, match=f"is {word}"):
+        _scraper().get_details(_job())
+
+
+def test_posting_past_its_expiry_is_closed(httpx_mock) -> None:
+    expiry = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+    httpx_mock.add_response(
+        url=PAGE_URL, text=_page(_posting(postingExpiryTimestampUTC=expiry))
+    )
+
+    with pytest.raises(PostingClosedError, match="expired on"):
+        _scraper().get_details(_job())
+
+
+def test_posting_before_its_expiry_is_live(httpx_mock) -> None:
+    expiry = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+    httpx_mock.add_response(
+        url=PAGE_URL, text=_page(_posting(postingExpiryTimestampUTC=expiry))
+    )
+
+    assert _scraper().get_details(_job()).title == "Business Intelligence Apprentice"
+
+
+@pytest.mark.parametrize("status", [0, 3])
+def test_unknown_or_pending_status_is_a_failed_read(httpx_mock, status: int) -> None:
+    httpx_mock.add_response(url=PAGE_URL, text=_page(_posting(postingStatus=status)))
+
+    with pytest.raises(DetailFetchError, match=f"status {status}") as caught:
+        _scraper().get_details(_job())
+
+    assert caught.value.status_code == 200
+
+
+def test_preview_posting_is_a_failed_read(httpx_mock) -> None:
+    httpx_mock.add_response(url=PAGE_URL, text=_page(_posting(postingType=1)))
+
+    with pytest.raises(DetailFetchError, match="type 1"):
+        _scraper().get_details(_job())
+
+
+def test_disabled_career_site_is_a_failed_read(httpx_mock) -> None:
+    disabled = "https://jobs.dayforcehcm.com/en-GB/nvsgroup/CANDIDATEPORTAL/disabledSite"
+    httpx_mock.add_response(url=PAGE_URL, status_code=307, headers={"Location": disabled})
+    httpx_mock.add_response(url=disabled, text="<html>Site disabled</html>")
+
+    with pytest.raises(DetailFetchError, match="disabled career site") as caught:
+        _scraper().get_details(_job())
+
+    assert caught.value.status_code == 200
+    assert caught.value.url == PAGE_URL
+
+
+def test_redirect_to_the_posting_locale_is_followed(httpx_mock) -> None:
+    asked = PAGE_URL.replace("/en-GB/", "/en-US/")
+    httpx_mock.add_response(url=asked, status_code=307, headers={"Location": PAGE_URL})
+    httpx_mock.add_response(url=PAGE_URL, text=_page(_posting()))
+
+    read = _scraper().get_details(_job(url=asked))
+
+    assert read.title == "Business Intelligence Apprentice"
+
+
+def test_not_found_page_is_a_failed_read(httpx_mock) -> None:
+    httpx_mock.add_response(url=PAGE_URL, status_code=404, text=_page(None))
+
+    with pytest.raises(DetailFetchError) as caught:
+        _scraper().get_details(_job())
+
+    assert caught.value.status_code == 404
+
+
+def test_page_of_another_posting_is_a_failed_read(httpx_mock) -> None:
+    httpx_mock.add_response(url=PAGE_URL, text=_page(_posting(jobPostingId=1, postingStatus=4)))
+
+    with pytest.raises(DetailFetchError, match="does not name the posting"):
+        _scraper().get_details(_job())
+
+
+def test_page_without_next_data_is_a_failed_read(httpx_mock) -> None:
+    httpx_mock.add_response(url=PAGE_URL, text="<html>Just a moment...</html>")
+
+    with pytest.raises(DetailFetchError, match="does not name the posting"):
+        _scraper().get_details(_job())
+
+
+def test_challenge_is_not_retried(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url=PAGE_URL, status_code=403, headers={"cf-mitigated": "challenge"}, text="Just a moment..."
+    )
+
+    with pytest.raises(DetailFetchError) as caught:
+        _scraper().get_details(_job())
+
+    assert caught.value.status_code == 403
+    assert len(httpx_mock.get_requests()) == 1
+
+
+def test_transport_failure_has_no_status(httpx_mock) -> None:
+    httpx_mock.add_exception(httpx.ConnectTimeout("timed out"), url=PAGE_URL)
+
+    with pytest.raises(DetailFetchError) as caught:
+        _scraper().get_details(_job())
+
+    assert caught.value.status_code is None
+    assert isinstance(caught.value.__cause__, httpx.ConnectTimeout)
+
+
+def test_job_without_a_page_url_is_read_on_this_board(httpx_mock) -> None:
+    built = "https://jobs.dayforcehcm.com/en-US/nvsgroup/CANDIDATEPORTAL/jobs/1272"
+    httpx_mock.add_response(url=built, text=_page(_posting()))
+
+    read = _scraper().get_details(_job(url="https://example.com/jobs/1272"))
+
+    assert read.title == "Business Intelligence Apprentice"
+
+
+def test_job_without_a_reference_sends_nothing(httpx_mock) -> None:
+    with pytest.raises(DetailFetchError) as caught:
+        _scraper().get_details(_job(url="https://example.com/", ats_id=None))
+
+    assert caught.value.status_code is None
+    assert httpx_mock.get_requests() == []
+
+
+def test_get_description_reads_the_page(httpx_mock) -> None:
+    httpx_mock.add_response(url=PAGE_URL, text=_page(_posting()))
+
+    assert _scraper().get_description(_job()) == (
+        "<p>About us</p>\n<p>Build reports & models.</p>"
+    )
+
+
+def test_get_description_is_none_for_a_closed_posting(httpx_mock) -> None:
+    httpx_mock.add_response(url=PAGE_URL, text=_page(_posting(postingStatus=4)))
+
+    assert _scraper().get_description(_job()) is None
+
+
+def test_get_description_keeps_a_listed_description(httpx_mock) -> None:
+    assert _scraper().get_description(_job(description="Listed.")) == "Listed."
+    assert httpx_mock.get_requests() == []
