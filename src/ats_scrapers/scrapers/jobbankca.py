@@ -330,18 +330,19 @@ class JobBankCAScraper(BaseScraper):
             for job in first_jobs:
                 jobs.setdefault(job.ats_id, job)
 
-            pages = range(2, min(_page_count(announced), self.max_pages) + 1)
+            first_page = 2
             # Pages can announce different counts. The highest one seen in a
             # pass sets the pages it reads and the coverage it must reach.
             counts = [announced]
-            unread: set[int] = set()
+            # A page read in any pass holds its postings in ``jobs``.
+            read_once: set[int] = {1}
+            failed: set[int] = set()
 
             async def read(batch: Sequence[int], missed: list[int], limit: int) -> None:
                 before = len(missed)
                 collect(await self._read_pages(client, batch, missed, limit))
-                failed = set(missed[before:])
-                unread.difference_update(set(batch) - failed)
-                unread.update(failed)
+                failed.update(missed[before:])
+                read_once.update(set(batch) - set(missed[before:]))
 
             def collect(results: list[tuple[int | None, list[Job]]]) -> None:
                 for page_announced, page_jobs in results:
@@ -357,18 +358,22 @@ class JobBankCAScraper(BaseScraper):
                     if self._full_catalogue else 0
                 )
                 missed: list[int] = []
-                # The count can grow while a pass runs; the pages it adds
-                # belong to the same pass.
-                while pages:
-                    await read(pages, missed, limit)
-                    announced = max(counts, default=announced)
-                    self._check_page_limit(announced)
-                    last_page = min(_page_count(announced), self.max_pages)
-                    pages = range(pages.stop, last_page + 1)
-                if missed:
+                next_page, retried = first_page, False
+                while True:
+                    # The count can grow while a pass runs, a page read again
+                    # included; the pages it adds belong to the same pass.
+                    while next_page <= (last_page := min(_page_count(announced), self.max_pages)):
+                        batch, next_page = range(next_page, last_page + 1), last_page + 1
+                        await read(batch, missed, limit)
+                        announced = max(counts, default=announced)
+                        self._check_page_limit(announced)
+                    if retried or not missed:
+                        break
+                    retried = True
                     again, missed = sorted(missed), []
                     await read(again, missed, limit)
                     announced = max(counts, default=announced)
+                    self._check_page_limit(announced)
                 logger.info(
                     "Job Bank pass %d: %d of %d announced results collected, "
                     "%d pages unread",
@@ -377,13 +382,13 @@ class JobBankCAScraper(BaseScraper):
                 if not self._full_catalogue or (
                     len(jobs) >= math.ceil(announced * MIN_COVERAGE)
                 ):
-                    if unread:
+                    if unread := sorted(failed - read_once):
                         raise ScraperError(
-                            f"Job Bank result pages never read: {sorted(unread)[:10]}"
+                            f"Job Bank result pages never read: {unread[:10]}"
                             f" ({len(unread)} in all)"
                         )
                     return list(jobs.values())
-                pages = range(1, _page_count(announced) + 1)
+                first_page = 1
                 counts = []
         raise ScraperError(
             f"Job Bank collected {len(jobs)} of the {announced} announced "

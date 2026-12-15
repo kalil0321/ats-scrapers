@@ -502,6 +502,55 @@ def test_a_page_no_pass_reads_fails_the_scrape(httpx_mock) -> None:
 
 
 @pytest.mark.usefixtures("_two_per_page")
+def test_a_page_read_again_can_add_pages_to_the_pass(httpx_mock) -> None:
+    """Page 50 recovers announcing one more result than coverage needs."""
+    served: Counter[int] = Counter()
+    total = {"now": 1000}
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        page = int(request.url.params["page"])
+        served[page] += 1
+        if page == 50 and served[page] <= 2:
+            raise httpx.ReadTimeout("timed out", request=request)
+        if page == 50:
+            total["now"] = 1001
+        ids = [str(page * 1000 + 1), str(page * 1000 + 2)][: max(0, total["now"] - (page - 1) * 2)]
+        return httpx.Response(200, text=_ids(*ids, total=str(total["now"])))
+
+    httpx_mock.add_callback(serve, url=_SEARCH_RE, is_reusable=True)
+
+    jobs = JobBankCAScraper("any").fetch()
+
+    assert served[501] == 1
+    assert len(jobs) == 1001
+
+
+@pytest.mark.usefixtures("_two_per_page")
+def test_a_page_read_in_an_earlier_pass_is_not_unread(httpx_mock) -> None:
+    """The first pass misses a posting on pages 30 and 31; page 7 fails in the
+    second."""
+    served: Counter[int] = Counter()
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        page = int(request.url.params["page"])
+        served[page] += 1
+        if page == 7 and served[page] > 1:
+            raise httpx.ReadTimeout("timed out", request=request)
+        ids = [str(page * 1000 + 1), str(page * 1000 + 2)]
+        if page in (30, 31) and served[page] == 1:
+            ids = ids[:1]
+        return httpx.Response(200, text=_ids(*ids, total="200"))
+
+    httpx_mock.add_callback(serve, url=_SEARCH_RE, is_reusable=True)
+
+    jobs = JobBankCAScraper("any").fetch()
+
+    assert served[1] == 2
+    assert served[7] == 1 + 2 + 2
+    assert len(jobs) == 200
+
+
+@pytest.mark.usefixtures("_two_per_page")
 def test_more_failing_pages_than_a_pass_allows_fail_the_scrape(httpx_mock) -> None:
     _hundred_pages(httpx_mock, {5: 99, 6: 99, 7: 99})
 
