@@ -80,8 +80,7 @@ def _job(ats_id: str | None = f"{CLIENT_CODE}:{JOB_ID}", **extra: object) -> Job
         company="YMCA",
         ats_type=ATSType.PAYCOM,
         ats_id=ats_id,
-        location="Estes Park, CO 80511",
-        **extra,
+        **{"location": "Estes Park, CO 80511", **extra},
     )
 
 
@@ -107,6 +106,100 @@ def test_live_posting_returns_a_filled_copy(httpx_mock) -> None:
     detail = httpx_mock.get_requests(url=DETAIL_URL)[0]
     assert detail.headers["Authorization"].startswith("header.")
     assert detail.headers["Portal-Host-Referrer"] == PORTAL_URL
+
+
+def _page(google_pay: dict[str, object] | None = None, **changes: object) -> dict[str, object]:
+    """The recorded detail shape with some posting fields and its structured pay changed."""
+    payload = _detail()
+    posting = payload["jobPosting"]
+    assert isinstance(posting, dict)
+    if google_pay is not None:
+        google_job = json.loads(posting["googleJobJson"])
+        google_job["baseSalary"] = {"@type": "MonetaryAmount", "currency": "USD", "value": google_pay}
+        posting["googleJobJson"] = json.dumps(google_job)
+    posting.update(changes)
+    return payload
+
+
+PAY = ("salary_summary", "salary_min", "salary_max", "salary_currency", "salary_period")
+STORED_PAY = {
+    "salary_summary": "$100,000 - $130,000 Annually",
+    "salary_min": 100000,
+    "salary_max": 130000,
+    "salary_currency": "USD",
+    "salary_period": "YEAR",
+}
+
+
+def _read(httpx_mock, page: dict[str, object], job: Job) -> Job:
+    httpx_mock.add_response(url=PORTAL_URL, text=_portal())
+    httpx_mock.add_response(url=DETAIL_URL, json=page)
+    return PaycomScraper(TOKEN).get_details(job)
+
+
+def test_page_pay_replaces_the_jobs_whole(httpx_mock) -> None:
+    page = _page({"minValue": 150000, "maxValue": 0, "unitText": "YEAR"}, salaryRange="$150,000 Annually")
+
+    read = _read(httpx_mock, page, _job(**STORED_PAY))
+
+    assert [getattr(read, name) for name in PAY] == ["$150,000 Annually", 150000, None, "USD", "YEAR"]
+
+
+def test_page_summary_without_figures_drops_the_jobs_figures(httpx_mock) -> None:
+    read = _read(httpx_mock, _page(), _job(**STORED_PAY))
+
+    assert [getattr(read, name) for name in PAY] == ["$15.16 - $18.50 Hourly", None, None, None, None]
+
+
+@pytest.mark.parametrize("summary", ["$100,000 - $130,000 Annually", ""])
+def test_page_repeating_or_without_pay_keeps_the_jobs(httpx_mock, summary: str) -> None:
+    read = _read(httpx_mock, _page(salaryRange=summary), _job(**STORED_PAY))
+
+    assert [getattr(read, name) for name in PAY] == list(STORED_PAY.values())
+
+
+@pytest.mark.parametrize(
+    ("remote_type", "workplace", "remote"),
+    [("Hybrid", "hybrid", None), ("On-site", "onsite", False), ("Remote", "remote", True)],
+)
+def test_page_attendance_replaces_the_jobs_whole(
+    httpx_mock, remote_type: str, workplace: str, remote: bool | None
+) -> None:
+    job = _job(
+        location="Estes Park Center - Estes Park, CO 80511",
+        is_remote=remote is not True,
+        workplace_type="onsite" if remote else "remote",
+    )
+
+    read = _read(httpx_mock, _page(remoteType=remote_type), job)
+
+    assert (read.workplace_type, read.is_remote) == (workplace, remote)
+
+
+def test_page_without_attendance_keeps_the_jobs(httpx_mock) -> None:
+    job = _job(location="Estes Park Center - Estes Park, CO 80511", is_remote=False, workplace_type="onsite")
+
+    read = _read(httpx_mock, _page(remoteType=""), job)
+
+    assert (read.workplace_type, read.is_remote) == ("onsite", False)
+
+
+def test_page_naming_another_location_drops_the_old_places(httpx_mock) -> None:
+    job = _job(
+        location="Remote - Denver, CO",
+        is_remote=True,
+        workplace_type="remote",
+        lat=39.74,
+        lon=-104.99,
+        country_iso="CA",
+        region="Somewhere",
+    )
+
+    read = _read(httpx_mock, _page(remoteType=""), job)
+
+    assert read.location == "Estes Park Center - Estes Park, CO 80511"
+    assert (read.lat, read.lon, read.workplace_type, read.is_remote) == (None, None, None, None)
+    assert (read.country_iso, read.region) == ("US", "North America")
 
 
 def test_closed_posting_raises_posting_closed(httpx_mock) -> None:

@@ -659,7 +659,11 @@ def _apply_detail(job: Job, payload: object) -> None:
         job.description = description[:25_000]
 
     location = _detail_location(detail)
+    moved = location is not None and location != job.location
     if location:
+        if moved:
+            # The page's place replaces the job's whole: none of another location stays.
+            job.country_iso = job.region = job.lat = job.lon = job.locations = None
         job.location = location
     country_iso = _google_country(google_job)
     if country_iso:
@@ -667,16 +671,24 @@ def _apply_detail(job: Job, payload: object) -> None:
         job.region = _REGION_BY_COUNTRY.get(country_iso)
 
     remote_type = _string(detail.get("remoteType"))
-    remote = _is_remote(remote_type, job.location)
-    if remote is not None:
-        job.is_remote = remote
-    if workplace := workplace_type(remote_type):
-        job.workplace_type = workplace
+    if remote_type or moved:
+        # Attendance moves as one, and the old location's goes with it.
+        job.workplace_type = workplace_type(remote_type)
+        remote = _is_remote(remote_type, job.location)
+        job.is_remote = False if remote is None and job.workplace_type == "onsite" else remote
+    elif _is_remote(None, job.location):
+        job.is_remote = True
 
     salary_summary = _string(detail.get("salaryRange"))
-    if salary_summary:
+    pay = _google_salary(google_job.get("baseSalary"), salary_summary)
+    if pay is not None or (salary_summary and salary_summary != job.salary_summary):
+        # The page's pay replaces the job's whole: no bound, currency, period or
+        # summary of another pay stays beside it.
         job.salary_summary = salary_summary
-    _apply_google_salary(job, google_job.get("baseSalary"), salary_summary)
+        job.salary_currency, job.salary_min, job.salary_max, job.salary_period = (
+            pay or (None, None, None, None)
+        )
+        job.compensation_components = None
 
     posted_at = _parse_datetime(google_job.get("datePosted"))
     if posted_at:
@@ -785,17 +797,17 @@ def _google_country(google_job: dict[str, Any]) -> str | None:
     return next(iter(countries)) if len(countries) == 1 else None
 
 
-def _apply_google_salary(
-    job: Job,
+def _google_salary(
     value: object,
     salary_summary: str | None,
-) -> None:
+) -> tuple[str, float | None, float | None, SalaryPeriod | None] | None:
+    """The currency, bounds and period of the page's structured pay."""
     if not isinstance(value, dict):
-        return
+        return None
     currency = _string(value.get("currency"))
     amount = value.get("value")
     if not currency or len(currency) != 3 or not isinstance(amount, dict):
-        return
+        return None
     minimum = _pay_bound(amount.get("minValue"))
     maximum = _pay_bound(amount.get("maxValue"))
     exact = _pay_bound(amount.get("value"))
@@ -803,12 +815,9 @@ def _apply_google_salary(
         minimum = exact if minimum is None else minimum
         maximum = exact if maximum is None else maximum
     if minimum is None and maximum is None:
-        return
-    job.salary_currency = currency.upper()
-    job.salary_min = minimum
-    job.salary_max = maximum
+        return None
     unit = _string(amount.get("unitText"))
-    job.salary_period = _salary_period(unit or salary_summary)
+    return currency.upper(), minimum, maximum, _salary_period(unit or salary_summary)
 
 
 def _pay_bound(value: object) -> float | None:
