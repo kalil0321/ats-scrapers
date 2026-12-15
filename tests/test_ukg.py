@@ -56,6 +56,7 @@ def _listing(job_id: str, title: str = "Engineer") -> dict[str, object]:
 def _detail(job_id: str, *, description: str = "<p>Build systems.</p>") -> str:
     payload = {
         "Id": job_id,
+        "Title": "Engineer",
         "Description": description,
         "Locations": _listing(job_id)["Locations"],
         "UpdatedDate": "2026-07-21T12:00:00Z",

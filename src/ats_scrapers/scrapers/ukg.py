@@ -10,12 +10,14 @@ import logging
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
+import httpx
 from pydantic import HttpUrl
 
-from ats_scrapers.exceptions import ScraperError
+from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
 from ats_scrapers.models import ATSType, Job, WorkplaceType
+from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
 from ats_scrapers.scrapers._source_timestamp import source_timestamp
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -36,6 +38,10 @@ _UUID_RE = re.compile(
 )
 _LOAD_URL_RE = re.compile(r'\bloadUrl:\s*"([^"]+)"')
 _DETAIL_MARKER = "new US.Opportunity.CandidateOpportunityDetail("
+# A page without the opportunity's data says why with one of these message
+# keys, such as OpportunityUnavailableMessage ("This opportunity is currently
+# not available."), the answer for an id the board does not show.
+_PAGE_ERROR_RE = re.compile(r'data-i18n="Opportunity\.OpportunityError\.(\w+)"')
 _COUNTRY_CODES = {
     "AUS": "AU",
     "AUT": "AT",
@@ -171,25 +177,92 @@ class UKGProScraper(BaseScraper):
             )
         return completed
 
+    def get_details(self, job: Job) -> Job:
+        """Read ``job``'s opportunity page and return a filled copy; never
+        mutates ``job``.
+
+        Raises :class:`PostingClosedError` when the page says the opportunity
+        is closed, and :class:`DetailFetchError` on any other failed request
+        or a page without the opportunity. One request, no retry.
+        """
+        return self._read_posting(job)
+
     def get_description(self, job: Job) -> str | None:
         if job.description:
             return job.description
-        copy = job.model_copy(deep=True)
+        try:
+            read = self._read_posting(job)
+        except (DetailFetchError, PostingClosedError):
+            return None
+        if job.source_updated_at is None:
+            job.source_updated_at = read.source_updated_at
+        return read.description
 
-        async def run() -> str | None:
-            async with self.make_fetcher() as fetch:
-                enriched = await self._enrich_detail(
-                    fetch,
-                    asyncio.Semaphore(1),
-                    copy,
-                )
-            if enriched is None:
-                return None
-            if job.source_updated_at is None:
-                job.source_updated_at = enriched.source_updated_at
-            return enriched.description
+    def _read_posting(self, job: Job) -> Job:
+        """GET one opportunity page, on the board its url names, without
+        following redirects, and return ``job``'s copy filled from it."""
+        opportunity_id, board_url = self._posting_address(job)
+        url = f"{board_url}/OpportunityDetail?opportunityId={opportunity_id}"
+        try:
+            response = detail_request(self, url, follow_redirects=False)
+        except httpx.HTTPError as exc:
+            raise transport_error("UKG", url, exc) from exc
+        if response.status_code != 200:
+            raise response_error("UKG", url, response)
+        try:
+            detail = _extract_detail_payload(response.text)
+        except ScraperError as exc:
+            error = _PAGE_ERROR_RE.search(response.text)
+            code = error[1] if error else None
+            raise response_error(
+                "UKG", url, response,
+                reason=f"a page without the opportunity ({code or 'no notice'})",
+                error_code=code,
+            ) from exc
+        title = detail.get("Title")
+        if (
+            str(detail.get("Id") or "").casefold() != opportunity_id.casefold()
+            or not isinstance(title, str)
+            or not title.strip()
+        ):
+            raise response_error(
+                "UKG", url, response, reason="a payload that does not name the opportunity"
+            )
+        if detail.get("OpportunityIsClosed") is True:
+            raise PostingClosedError(f"UKG opportunity {url} is closed")
+        read = job.model_copy(deep=True)
+        try:
+            read.title = title.strip()
+            _apply_detail(read, detail)
+        except (ScraperError, TypeError, ValueError) as exc:  # ValidationError included
+            raise response_error("UKG", url, response, reason="a malformed opportunity") from exc
+        read.fetched_at = datetime.now(UTC)
+        return read
 
-        return self._run_sync(run())
+    def _posting_address(self, job: Job) -> tuple[str, str]:
+        """The opportunity id, from ``ats_id`` or else the url, and the board
+        the job's url names, else this scraper's."""
+        url = str(job.url)
+        query_id = parse_qs(urlparse(url).query).get("opportunityId", [""])[0]
+        opportunity_id = next(
+            (
+                value.strip()
+                for value in (job.ats_id or "", query_id)
+                if _UUID_RE.fullmatch(value.strip())
+            ),
+            None,
+        )
+        if opportunity_id is None:
+            raise DetailFetchError(
+                f"UKG job has no opportunity id: {job.ats_id!r}",
+                status_code=None,
+                url=url,
+            )
+        try:
+            board_url = _normalize_board_url(url)
+        except ValueError:
+            board_url = self.board_url
+        return opportunity_id, board_url
 
     async def _enrich_detail(
         self,
@@ -421,19 +494,34 @@ def _apply_detail(job: Job, detail: dict[str, Any]) -> None:
     if job.source_updated_at is None:
         job.source_updated_at = source_timestamp(detail.get("UpdatedDate"))
     location, country_iso, lat, lon = _locations(detail.get("Locations"))
+    moved = location is not None and location != job.location
     if location:
+        # The page's places replace the job's whole: none of another location stays.
+        if moved:
+            job.region = None
+            job.locations = None
         job.location = location
-    if country_iso:
         job.country_iso = country_iso
-    if lat is not None and lon is not None:
         job.lat = lat
         job.lon = lon
     location_type = detail.get("JobLocationType")
-    if location_type == 2:
-        job.is_remote = True
-    if isinstance(location_type, int) and location_type in _WORKPLACES:
-        job.workplace_type = _WORKPLACES[location_type]
+    workplace = (
+        _WORKPLACES.get(location_type)
+        if isinstance(location_type, int) and not isinstance(location_type, bool)
+        else None
+    )
+    if workplace is not None or moved:
+        # Attendance moves as one, and the old location's goes with it.
+        job.workplace_type = workplace
+        job.is_remote = _is_remote(workplace, job.location)
     _apply_compensation(job, detail)
+
+
+def _is_remote(workplace: WorkplaceType | None, location: str | None) -> bool | None:
+    """Hybrid, like an unknown attendance, leaves ``is_remote`` unknown."""
+    if workplace == "remote" or (location is not None and "remote" in location.casefold()):
+        return True
+    return False if workplace == "onsite" else None
 
 
 def _locations(
@@ -506,14 +594,24 @@ def _apply_compensation(job: Job, detail: dict[str, Any]) -> None:
         detail.get("CompensationCurrencyCode")
         or detail.get("PayRangeCurrencyCode")
     )
-    if minimum is not None:
-        job.salary_min = minimum
-    if maximum is not None:
-        job.salary_max = maximum
-    if isinstance(currency, str) and len(currency.strip()) == 3:
-        job.salary_currency = currency.strip().upper()
-    if period is not None:
-        job.salary_period = period
+    code = (
+        currency.strip().upper()
+        if isinstance(currency, str) and len(currency.strip()) == 3
+        else None
+    )
+    if minimum is None and maximum is None:
+        # Pages name a currency even without pay: it never joins another pay.
+        if code and job.salary_min is None and job.salary_max is None:
+            job.salary_currency = code
+        return
+    # The page's pay replaces the job's whole: no bound, currency, period or
+    # summary of another pay stays beside it.
+    job.salary_min = minimum
+    job.salary_max = maximum
+    job.salary_currency = code
+    job.salary_period = period
+    job.salary_summary = None
+    job.compensation_components = None
 
 
 def _required_string(item: dict[str, Any], key: str) -> str:
