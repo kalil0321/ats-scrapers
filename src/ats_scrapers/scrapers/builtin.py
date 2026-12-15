@@ -568,7 +568,8 @@ class BuiltInScraper(BaseScraper):
 
     def _spare_routes(self) -> list[str]:
         """The addresses of ``retry_routes`` that are not among ``routes``."""
-        own = {route or "" for route in self.routes}
+        # An unset route is the environment's proxy: ``""`` stays beside it.
+        own = set(self.routes)
         return [route for route in dict.fromkeys(self.retry_routes or ()) if route not in own]
 
     def _take_spares(self) -> None:

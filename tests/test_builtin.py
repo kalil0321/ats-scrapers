@@ -1256,3 +1256,13 @@ def test_persistent_500_raises(httpx_mock) -> None:
     httpx_mock.add_response(url=_LISTING_RE, status_code=500, is_reusable=True)
     with pytest.raises(ScraperError):
         _listing_only().fetch()
+
+
+def test_a_direct_retry_route_stays_beside_an_unset_proxy() -> None:
+    unset = BuiltInScraper("any")
+    unset.retry_routes = ["", "http://b.test:1"]
+    direct = BuiltInScraper("any", proxies=[None])
+    direct.retry_routes = ["", "http://b.test:1"]
+
+    assert unset._spare_routes() == ["", "http://b.test:1"]
+    assert direct._spare_routes() == ["http://b.test:1"]
