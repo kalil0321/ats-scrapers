@@ -494,9 +494,10 @@ def _apply_detail(job: Job, detail: dict[str, Any]) -> None:
     if job.source_updated_at is None:
         job.source_updated_at = source_timestamp(detail.get("UpdatedDate"))
     location, country_iso, lat, lon = _locations(detail.get("Locations"))
+    moved = location is not None and location != job.location
     if location:
         # The page's places replace the job's whole: none of another location stays.
-        if location != job.location:
+        if moved:
             job.region = None
             job.locations = None
         job.location = location
@@ -504,11 +505,23 @@ def _apply_detail(job: Job, detail: dict[str, Any]) -> None:
         job.lat = lat
         job.lon = lon
     location_type = detail.get("JobLocationType")
-    if location_type == 2:
-        job.is_remote = True
-    if isinstance(location_type, int) and location_type in _WORKPLACES:
-        job.workplace_type = _WORKPLACES[location_type]
+    workplace = (
+        _WORKPLACES.get(location_type)
+        if isinstance(location_type, int) and not isinstance(location_type, bool)
+        else None
+    )
+    if workplace is not None or moved:
+        # Attendance moves as one, and the old location's goes with it.
+        job.workplace_type = workplace
+        job.is_remote = _is_remote(workplace, job.location)
     _apply_compensation(job, detail)
+
+
+def _is_remote(workplace: WorkplaceType | None, location: str | None) -> bool | None:
+    """Hybrid, like an unknown attendance, leaves ``is_remote`` unknown."""
+    if workplace == "remote" or (location is not None and "remote" in location.casefold()):
+        return True
+    return False if workplace == "onsite" else None
 
 
 def _locations(

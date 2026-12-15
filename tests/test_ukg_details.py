@@ -125,6 +125,37 @@ def test_page_naming_another_location_drops_the_old_places(httpx_mock) -> None:
     assert (read.country_iso, read.region, read.lat, read.lon) == (None, None, None, None)
 
 
+AUSTIN = [{"LocalizedName": "Austin", "Address": {"Country": {"Code": "USA", "Name": "United States"}}}]
+
+
+@pytest.mark.parametrize(("code", "workplace", "remote"), [(0, "hybrid", None), (1, "onsite", False), (2, "remote", True)])
+def test_page_attendance_replaces_the_jobs_whole(httpx_mock, code: int, workplace: str, remote: bool | None) -> None:
+    httpx_mock.add_response(url=DETAIL_URL, text=_page(JobLocationType=code, Locations=AUSTIN))
+    job = _job(location="Austin, United States", is_remote=not remote, workplace_type="remote" if code != 2 else "onsite")
+
+    read = UKGProScraper(BOARD).get_details(job)
+
+    assert (read.workplace_type, read.is_remote) == (workplace, remote)
+
+
+def test_page_naming_another_location_drops_the_old_attendance(httpx_mock) -> None:
+    httpx_mock.add_response(url=DETAIL_URL, text=_page(JobLocationType=None, Locations=AUSTIN))
+    job = _job(location="Remote, Canada", is_remote=True, workplace_type="remote")
+
+    read = UKGProScraper(BOARD).get_details(job)
+
+    assert (read.location, read.workplace_type, read.is_remote) == ("Austin, United States", None, None)
+
+
+def test_page_without_attendance_keeps_the_jobs(httpx_mock) -> None:
+    httpx_mock.add_response(url=DETAIL_URL, text=_page(JobLocationType=None, Locations=AUSTIN))
+    job = _job(location="Austin, United States", is_remote=False, workplace_type="onsite")
+
+    read = UKGProScraper(BOARD).get_details(job)
+
+    assert (read.workplace_type, read.is_remote) == ("onsite", False)
+
+
 def test_closed_opportunity_raises_posting_closed(httpx_mock) -> None:
     httpx_mock.add_response(url=DETAIL_URL, text=_closed_detail())
 
