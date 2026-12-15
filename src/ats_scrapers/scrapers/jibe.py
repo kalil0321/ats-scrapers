@@ -37,20 +37,39 @@ announced rows raises instead of returning a partial board. Coverage is
 counted on rows that parse into a posting: one requisition listed for
 several locations or languages is several rows but a single posting.
 
+A posting's own page (``/jobs/{slug}?lang=..``, which many sites send on
+to ``/{context}/jobs/{slug}``) embeds the posting as
+``window.jobDescriptionConfig``, in the shape of a search row's ``data``.
+A removed posting's page answers 404 with the site's "not found" page.
+
 ``company_slug`` is the career-site host or URL.
 """
 
 from __future__ import annotations
 
 import html
+import json
 import math
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
-from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
+import httpx
+
+from ats_scrapers.exceptions import (
+    CompanyNotFoundError,
+    DetailFetchError,
+    PostingClosedError,
+    ScraperError,
+)
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._details import (
+    detail_request,
+    response_error,
+    transport_error,
+    with_known,
+)
 from ats_scrapers.scrapers._job_places import country_from_name
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -67,6 +86,12 @@ SPLITS = ("state", "categories")
 # A finished walk must hold at least this share of the announced total.
 MIN_COVERAGE = 0.9
 MAX_DESCRIPTION_LEN = 25_000
+
+_PAGE_HEADERS = {"Accept": "text/html,application/xhtml+xml"}
+_JOB_PATH_RE = re.compile(r"^/jobs/([^/]+)/?$")
+_JOB_CONFIG_RE = re.compile(r"window\.jobDescriptionConfig\s*=\s*(?=\{)")
+# A comment of the "not found" page Jibe serves for a posting it does not have.
+_NOT_FOUND_MARKER = "<!-- This meta tag instructs search engines not to index the 404 error page -->"
 
 _HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$")
 _BLOCK_TAG_RE = re.compile(
@@ -118,6 +143,71 @@ class JibeScraper(BaseScraper):
             if isinstance(company_name, str) and company_name.strip()
             else None
         )
+
+    def get_details(self, job: Job) -> Job:
+        """Read ``job``'s own page and return a filled copy, parsed as the
+        listing parses it; never mutates ``job``.
+
+        Raises :class:`PostingClosedError` when the site answers 404 with
+        its "not found" page, and :class:`DetailFetchError` on any other
+        answer that is not the posting. One page, no retry.
+        """
+        return with_known(self._read_posting(job), job)
+
+    def get_description(self, job: Job) -> str | None:
+        """The listing carries descriptions; a job without one is read again."""
+        if job.description:
+            return job.description
+        try:
+            return self._read_posting(job).description
+        except (DetailFetchError, PostingClosedError):
+            return None
+
+    def _read_posting(self, job: Job) -> Job:
+        """GET ``job``'s page, following the site's redirects, and parse the
+        posting it embeds."""
+        url = str(job.url)
+        parts = urlparse(url)
+        match = _JOB_PATH_RE.match(parts.path)
+        slug = unquote(match.group(1)) if match else None
+        if (
+            parts.hostname != self.host
+            or slug is None
+            or job.ats_id not in (None, f"{self.host}:{slug}")
+        ):
+            raise DetailFetchError(
+                f"Jibe job URL is not a posting of {self.host}: {url}", status_code=None, url=url
+            )
+        try:
+            response = detail_request(self, url, headers=_PAGE_HEADERS)
+        except httpx.HTTPError as exc:
+            raise transport_error("Jibe", url, exc) from exc
+        landed = str(response.url)
+        moved = f" at {landed}" if landed != url else ""
+        # A site that moved to another domain sends its postings there, as it
+        # sends its search API: the "not found" page there is the posting's.
+        if (
+            response.status_code == 404
+            and _NOT_FOUND_MARKER in response.text
+            and not _JOB_CONFIG_RE.search(response.text)
+        ):
+            raise PostingClosedError(f"Jibe posting {url} is not found{moved}")
+        if response.status_code != 200:
+            raise response_error(
+                "Jibe", url, response, reason=f"{response.status_code}{moved}" if moved else None
+            )
+        data = _page_job(response.text)
+        if data is None or (_text(data.get("slug")) or _text(data.get("req_id"))) != slug:
+            raise response_error("Jibe", url, response, reason=f"a page without the posting{moved}")
+        try:
+            read = self._parse_job(data)
+        except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
+            raise response_error("Jibe", url, response, reason="a malformed posting") from exc
+        if read is None:
+            raise response_error("Jibe", url, response, reason="a posting without a title")
+        if read.description is None:
+            read.description = _description(data)
+        return read
 
     async def afetch(self) -> list[Job]:
         jobs: dict[str, Job] = {}
@@ -336,6 +426,19 @@ def _normalize_host(value: str) -> str:
     if not _HOST_RE.match(host):
         raise ValueError(f"Jibe host is not a valid domain name: {value!r}")
     return host
+
+
+def _page_job(page: str) -> dict[str, Any] | None:
+    """The posting a job page embeds in ``window.jobDescriptionConfig``."""
+    match = _JOB_CONFIG_RE.search(page)
+    if match is None:
+        return None
+    try:
+        config, _ = json.JSONDecoder().raw_decode(page, match.end())
+    except ValueError:
+        return None
+    job = config.get("job") if isinstance(config, dict) else None
+    return job if isinstance(job, dict) else None
 
 
 def _total(payload: dict[str, Any]) -> int:
