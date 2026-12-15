@@ -20,12 +20,21 @@ import html
 import json
 import logging
 import re
+import time
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple
 from urllib.parse import urlparse
 
-from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
+import httpx
+
+from ats_scrapers.exceptions import (
+    CompanyNotFoundError,
+    DetailFetchError,
+    PostingClosedError,
+    ScraperError,
+)
 from ats_scrapers.models import ATSType, EmploymentType, Job, SalaryPeriod
+from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
 from ats_scrapers.scrapers._job_places import workplace_type
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -45,6 +54,12 @@ PAGE_SIZE = 100
 LISTING_READS = 3
 DETAIL_CONCURRENCY = 6
 _DETAIL_HANDLED = frozenset({404, 410})
+# The detail answer for a posting that is no longer open, 404 with this body,
+# under a session of the posting's own portal.
+_CLOSED_MARKER = "Active job posting not found"
+# A portal session lasts two hours; one this close to its end is renewed.
+SESSION_MARGIN_SECONDS = 300
+_JOB_PATH_RE = re.compile(r"/portal/([0-9a-f]{32})/jobs/(\d+)/?$", re.I)
 _TOKEN_RE = re.compile(r"^[0-9a-f]{32}$", re.I)
 _CONFIG_RE = re.compile(
     r"var configsFromHost = (\{.*?\});\s*var Mountable",
@@ -102,6 +117,13 @@ class _ListingMovedError(ScraperError):
     """The listing did not hold still for one complete read."""
 
 
+class _Session(NamedTuple):
+    service_url: str
+    headers: dict[str, str]
+    client_code: str
+    expires_at: float | None
+
+
 @ScraperRegistry.register(ATSType.PAYCOM)
 class PaycomScraper(BaseScraper):
     """Scrape one public Paycom career portal token."""
@@ -135,6 +157,7 @@ class PaycomScraper(BaseScraper):
             else None
         )
         self.portal_url = PORTAL_URL.format(token=self.portal_token)
+        self._detail_session: _Session | None = None
 
     async def afetch(self) -> list[Job]:
         async with self.make_fetcher() as fetch:
@@ -172,33 +195,125 @@ class PaycomScraper(BaseScraper):
             )
         return completed
 
+    def get_details(self, job: Job) -> Job:
+        """Read ``job``'s posting from the detail API under a session of its
+        portal and return a filled copy; never mutates ``job``.
+
+        Raises :class:`PostingClosedError` when Paycom answers that no active
+        posting has its id, and :class:`DetailFetchError` on any other failed
+        request or an answer that does not name the posting. One request for
+        the posting, plus one for the portal's session when this scraper holds
+        none that is still valid; no retry.
+        """
+        return self._read_posting(job)
+
     def get_description(self, job: Job) -> str | None:
+        """The listed description, else the posting's, filling ``job`` with the
+        posting's other fields; ``None`` when the posting cannot be read."""
         if job.description:
             return job.description
-        copy = job.model_copy(deep=True)
+        try:
+            read = self._read_posting(job)
+        except (DetailFetchError, PostingClosedError):
+            return None
+        self._adopt_detail(job, read)
+        return read.description
 
-        async def run() -> str | None:
-            async with self.make_fetcher() as fetch:
-                service_url, api_headers, _ = await self._bootstrap(fetch)
-                enriched = await self._enrich_detail(
-                    fetch,
-                    asyncio.Semaphore(1),
-                    service_url,
-                    api_headers,
-                    copy,
-                )
-            if enriched is None:
-                return None
-            self._adopt_detail(job, enriched)
-            return enriched.description
+    def _read_posting(self, job: Job) -> Job:
+        """GET one posting's detail payload and return ``job``'s copy filled
+        from it. No retry."""
+        client_code, job_id = self._posting_ids(job)
+        session = self._session()
+        if client_code and client_code != session.client_code:
+            raise DetailFetchError(
+                f"Paycom portal {self.portal_token} belongs to client "
+                f"{session.client_code}, not to job {job.ats_id}",
+                status_code=None,
+                url=str(job.url),
+            )
+        url = f"{session.service_url}{DETAIL_PATH.format(job_id=job_id)}"
+        try:
+            response = detail_request(self, url, headers=session.headers)
+        except httpx.HTTPError as exc:
+            raise transport_error("Paycom", url, exc) from exc
+        if response.status_code == 401:
+            self._detail_session = None
+        if response.status_code == 404 and _CLOSED_MARKER in response.text:
+            raise PostingClosedError(f"Paycom has no active posting {job_id}: {url}")
+        if response.status_code != 200:
+            raise response_error("Paycom", url, response)
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            content_type = response.headers.get("Content-Type", "unknown")
+            raise response_error(
+                "Paycom", url, response, reason=f"non-JSON (content-type {content_type})"
+            ) from exc
+        posting = payload.get("jobPosting") if isinstance(payload, dict) else None
+        if not (
+            isinstance(posting, dict)
+            and str(posting.get("jobId")) == job_id
+            and _string(posting.get("jobTitle"))
+        ):
+            # A posting is live only when its own answer names it: its id and title.
+            raise response_error(
+                "Paycom", url, response, reason="a payload that does not name the posting"
+            )
+        read = job.model_copy(deep=True)
+        try:
+            _apply_detail(read, payload)
+        except (ScraperError, TypeError, ValueError) as exc:  # ValidationError included
+            raise response_error("Paycom", url, response, reason="a malformed posting") from exc
+        read.fetched_at = datetime.now(UTC)
+        return read
 
-        return self._run_sync(run())
+    def _posting_ids(self, job: Job) -> tuple[str | None, str]:
+        """The client code (``None`` when the job names none) and the job id,
+        from ``ats_id`` or else the posting url of this portal."""
+        client_code, _, job_id = (job.ats_id or "").strip().rpartition(":")
+        if job_id.isascii() and job_id.isdigit():
+            return client_code or None, job_id
+        match = _JOB_PATH_RE.search(urlparse(str(job.url)).path)
+        if match and match[1].lower() == self.portal_token:
+            return None, match[2]
+        raise DetailFetchError(
+            f"Paycom job has no job id: {job.ats_id!r}",
+            status_code=None,
+            url=str(job.url),
+        )
+
+    def _session(self) -> _Session:
+        """The portal's session, read from its page unless the one held is
+        still valid."""
+        held = self._detail_session
+        if (
+            held is not None
+            and held.expires_at is not None
+            and held.expires_at - SESSION_MARGIN_SECONDS > time.time()
+        ):
+            return held
+        url = self.portal_url
+        try:
+            response = detail_request(self, url)
+        except httpx.HTTPError as exc:
+            raise transport_error("Paycom", url, exc) from exc
+        if response.status_code != 200:
+            raise response_error("Paycom", url, response)
+        try:
+            session = self._portal_session(response.text)
+        except ScraperError as exc:
+            raise response_error("Paycom", url, response, reason=str(exc)) from exc
+        self._detail_session = session
+        return session
 
     async def _bootstrap(
         self,
         fetch: Fetcher,
     ) -> tuple[str, dict[str, str], str]:
-        html_text = await fetch.get_text(self.portal_url)
+        session = self._portal_session(await fetch.get_text(self.portal_url))
+        return session.service_url, session.headers, session.client_code
+
+    def _portal_session(self, html_text: str) -> _Session:
         config = _extract_config(html_text)
         session_jwt = _required_string(config, "sessionJWT")
         claims = _decode_jwt_claims(session_jwt)
@@ -219,7 +334,8 @@ class PaycomScraper(BaseScraper):
         )
         locale = _string(lib_config.get("locale")) or "en-US"
         highlights = str(bool(lib_config.get("translationHighlights"))).lower()
-        return (
+        expires_at = claims.get("exp")
+        return _Session(
             service_url,
             {
                 "Authorization": session_jwt,
@@ -228,6 +344,9 @@ class PaycomScraper(BaseScraper):
                 "Portal-Host-Referrer": self.portal_url,
             },
             client_code,
+            float(expires_at)
+            if isinstance(expires_at, int | float) and not isinstance(expires_at, bool)
+            else None,
         )
 
     async def _fetch_previews(
@@ -540,7 +659,11 @@ def _apply_detail(job: Job, payload: object) -> None:
         job.description = description[:25_000]
 
     location = _detail_location(detail)
+    moved = location is not None and location != job.location
     if location:
+        if moved:
+            # The page's place replaces the job's whole: none of another location stays.
+            job.country_iso = job.region = job.lat = job.lon = job.locations = None
         job.location = location
     country_iso = _google_country(google_job)
     if country_iso:
@@ -548,16 +671,24 @@ def _apply_detail(job: Job, payload: object) -> None:
         job.region = _REGION_BY_COUNTRY.get(country_iso)
 
     remote_type = _string(detail.get("remoteType"))
-    remote = _is_remote(remote_type, job.location)
-    if remote is not None:
-        job.is_remote = remote
-    if workplace := workplace_type(remote_type):
-        job.workplace_type = workplace
+    if remote_type or moved:
+        # Attendance moves as one, and the old location's goes with it.
+        job.workplace_type = workplace_type(remote_type)
+        remote = _is_remote(remote_type, job.location)
+        job.is_remote = False if remote is None and job.workplace_type == "onsite" else remote
+    elif _is_remote(None, job.location):
+        job.is_remote = True
 
     salary_summary = _string(detail.get("salaryRange"))
-    if salary_summary:
+    pay = _google_salary(google_job.get("baseSalary"), salary_summary)
+    if pay is not None or (salary_summary and salary_summary != job.salary_summary):
+        # The page's pay replaces the job's whole: no bound, currency, period or
+        # summary of another pay stays beside it.
         job.salary_summary = salary_summary
-    _apply_google_salary(job, google_job.get("baseSalary"), salary_summary)
+        job.salary_currency, job.salary_min, job.salary_max, job.salary_period = (
+            pay or (None, None, None, None)
+        )
+        job.compensation_components = None
 
     posted_at = _parse_datetime(google_job.get("datePosted"))
     if posted_at:
@@ -666,17 +797,17 @@ def _google_country(google_job: dict[str, Any]) -> str | None:
     return next(iter(countries)) if len(countries) == 1 else None
 
 
-def _apply_google_salary(
-    job: Job,
+def _google_salary(
     value: object,
     salary_summary: str | None,
-) -> None:
+) -> tuple[str, float | None, float | None, SalaryPeriod | None] | None:
+    """The currency, bounds and period of the page's structured pay."""
     if not isinstance(value, dict):
-        return
+        return None
     currency = _string(value.get("currency"))
     amount = value.get("value")
     if not currency or len(currency) != 3 or not isinstance(amount, dict):
-        return
+        return None
     minimum = _pay_bound(amount.get("minValue"))
     maximum = _pay_bound(amount.get("maxValue"))
     exact = _pay_bound(amount.get("value"))
@@ -684,12 +815,9 @@ def _apply_google_salary(
         minimum = exact if minimum is None else minimum
         maximum = exact if maximum is None else maximum
     if minimum is None and maximum is None:
-        return
-    job.salary_currency = currency.upper()
-    job.salary_min = minimum
-    job.salary_max = maximum
+        return None
     unit = _string(amount.get("unitText"))
-    job.salary_period = _salary_period(unit or salary_summary)
+    return currency.upper(), minimum, maximum, _salary_period(unit or salary_summary)
 
 
 def _pay_bound(value: object) -> float | None:
