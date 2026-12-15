@@ -1447,7 +1447,7 @@ def test_listing_requests_freed_by_a_rest_go_out_at_the_pace() -> None:
     async def run() -> list[float]:
         loop = asyncio.get_running_loop()
         pace = ef._ListingPace("acme")
-        pace.interval = 0.02
+        pace.interval = 0.05
         sent: list[float] = []
         async with ef._Routes(A, [B]) as routes:
             now = loop.time()
@@ -1462,7 +1462,8 @@ def test_listing_requests_freed_by_a_rest_go_out_at_the_pace() -> None:
 
     sent = asyncio.run(run())
 
-    assert min(later - earlier for earlier, later in itertools.pairwise(sent)) >= 0.015
+    # Half the pace: a loaded runner wakes late; requests let out at once come within a millisecond.
+    assert min(later - earlier for earlier, later in itertools.pairwise(sent)) >= 0.025
 
 
 def test_requests_in_flight_on_a_failed_route_move_it_once() -> None:
