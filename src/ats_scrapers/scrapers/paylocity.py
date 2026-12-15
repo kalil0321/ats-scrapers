@@ -13,8 +13,16 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import urlparse
 
-from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
+import httpx
+
+from ats_scrapers.exceptions import (
+    CompanyNotFoundError,
+    DetailFetchError,
+    PostingClosedError,
+    ScraperError,
+)
 from ats_scrapers.models import ATSType, EmploymentType, Job, SalaryPeriod
+from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -27,8 +35,12 @@ BASE_URL = "https://recruiting.paylocity.com"
 # read eight at a time.
 DETAIL_CONCURRENCY = 8
 _PAGE_DATA_RE = re.compile(r"\bwindow\.pageData\s*=\s*")
-# Retired and unknown boards redirect to this "Job Not Found" page.
+DETAIL_URL = f"{BASE_URL}/Recruiting/Jobs/Details/{{job_id}}"
+# Retired and unknown boards, and job pages of postings no longer active,
+# redirect to this "Job Not Found" page.
 _BOARD_NOT_FOUND_PATH = "/recruiting/jobs/jobnotfound"
+_REDIRECTS = frozenset({301, 302, 303, 307, 308})
+_DETAIL_PATH_RE = re.compile(r"/recruiting/jobs/details/(\d+)/?$", re.I)
 _EMPLOYMENT_TYPE_MAP: dict[str, EmploymentType] = {
     "FULL_TIME": "FULL_TIME",
     "FULLTIME": "FULL_TIME",
@@ -152,22 +164,49 @@ class PaylocityScraper(BaseScraper):
             )
         return completed
 
+    def get_details(self, job: Job) -> Job:
+        """Read ``job``'s page and return a filled copy; never mutates ``job``.
+
+        Raises :class:`PostingClosedError` when the page redirects to
+        Paylocity's "Job Not Found" page, and :class:`DetailFetchError` on any
+        other failed request or a page without the posting. One request, no
+        retry.
+        """
+        return self._read_posting(job)
+
     def get_description(self, job: Job) -> str | None:
         if job.description:
             return job.description
-        copy = job.model_copy(deep=True)
+        try:
+            return self._read_posting(job).description
+        except (DetailFetchError, PostingClosedError):
+            return None
 
-        async def run() -> str | None:
-            async with self.make_fetcher() as fetch:
-                semaphore = asyncio.Semaphore(1)
-                enriched = await self._enrich_detail(
-                    fetch,
-                    semaphore,
-                    copy,
-                )
-            return enriched.description if enriched is not None else None
-
-        return self._run_sync(run())
+    def _read_posting(self, job: Job) -> Job:
+        """GET one job page without following its redirect and return
+        ``job``'s copy filled from it."""
+        url = DETAIL_URL.format(job_id=_posting_id(job))
+        try:
+            response = detail_request(self, url, follow_redirects=False)
+        except httpx.HTTPError as exc:
+            raise transport_error("Paylocity", url, exc) from exc
+        if response.status_code in _REDIRECTS:
+            location = response.headers.get("Location", "")
+            if urlparse(location).path.rstrip("/").casefold() == _BOARD_NOT_FOUND_PATH:
+                raise PostingClosedError(f"Paylocity posting {url} is not active")
+            raise response_error(
+                "Paylocity", url, response,
+                reason=f"{response.status_code} redirect to {location!r}",
+            )
+        if response.status_code != 200:
+            raise response_error("Paylocity", url, response)
+        read = job.model_copy(deep=True)
+        try:
+            _apply_detail(read, response.text)
+        except ScraperError as exc:
+            raise response_error("Paylocity", url, response, reason=str(exc)) from exc
+        read.fetched_at = datetime.now(tz=UTC)
+        return read
 
     def _parse_listing(self, payload: dict[str, Any]) -> list[Job]:
         rows = payload.get("Jobs")
@@ -292,6 +331,21 @@ class PaylocityScraper(BaseScraper):
                 exc,
             )
         return job
+
+
+def _posting_id(job: Job) -> str:
+    """The job id, from ``ats_id`` (``board:job``) or else the job page url."""
+    job_id = (job.ats_id or "").strip().rpartition(":")[2]
+    if job_id.isascii() and job_id.isdigit():
+        return job_id
+    match = _DETAIL_PATH_RE.search(urlparse(str(job.url)).path)
+    if match:
+        return match[1]
+    raise DetailFetchError(
+        f"Paylocity job has no job id: {job.ats_id!r}",
+        status_code=None,
+        url=str(job.url),
+    )
 
 
 def _normalize_board_id(value: str) -> str:
