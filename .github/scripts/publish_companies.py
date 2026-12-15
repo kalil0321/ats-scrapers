@@ -151,13 +151,10 @@ def build_aggregated(ats_files: dict[str, bytes]) -> tuple[bytes, bytes, int]:
             print(f"  WARN: {ats} CSV missing name/url columns: {df.columns.tolist()}")
             continue
         extra = [c for c in df.columns if c not in ("name", "slug", "url")]
+        filled = ({c: row[c] for c in extra if row[c].strip()} for row in df.to_dict("records"))
         options = [
-            json.dumps(
-                {c: row[c] for c in extra if row[c].strip()}, sort_keys=True, ensure_ascii=False
-            )
-            if any(row[c].strip() for c in extra)
-            else ""
-            for row in df[extra].to_dict("records")
+            json.dumps(values, sort_keys=True, ensure_ascii=False) if values else ""
+            for values in filled
         ]
         if "slug" in df.columns:
             df = df[["name", "slug", "url"]].copy()

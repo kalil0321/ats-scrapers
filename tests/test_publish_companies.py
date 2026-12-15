@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pandas as pd
 import pytest
 
 _SCRIPT = Path(__file__).parents[1] / ".github" / "scripts" / "publish_companies.py"
@@ -144,3 +145,20 @@ def test_patch_manifest_is_idempotent_and_leaves_input_alone() -> None:
     assert "companies_by_ats" not in once
     assert publish.patch_manifest(once, **kwargs) == once
     assert publish.patch_manifest({**once, "version": "3.0"}, **kwargs)["version"] == "3.0"
+
+
+def test_aggregated_rows_keep_their_options_and_plain_rows_none() -> None:
+    files = {
+        "ashby": b"name,slug,url\nAcme,acme,https://jobs.ashbyhq.com/acme\n",
+        "phenom": (
+            b"name,slug,url,locale,country\n"
+            b"Arla,arla,https://jobs.arla.com,en_gb,gb\nPlain,plain,https://jobs.plain.com,,\n"
+        ),
+    }
+
+    csv, _, rows = publish.build_aggregated(files)
+
+    table = pd.read_csv(io.BytesIO(csv), dtype=str, keep_default_na=False)
+    assert rows == 3
+    assert table.columns.tolist() == ["ats", "name", "slug", "url", "options"]
+    assert table["options"].tolist() == ["", '{"country": "gb", "locale": "en_gb"}', ""]
