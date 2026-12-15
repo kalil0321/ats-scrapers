@@ -44,7 +44,7 @@ from ats_scrapers.exceptions import (
     PostingClosedError,
     ScraperError,
 )
-from ats_scrapers.fetch import RetryExhaustedError
+from ats_scrapers.fetch import MAX_RETRY_AFTER, RetryExhaustedError
 from ats_scrapers.models import (
     EmploymentType,
     Job,
@@ -402,6 +402,11 @@ class SitemapPostingScraper(BaseScraper):
             if response.status_code == 429:
                 # Held on the last try too: the other requests behind this pacer wait.
                 _refused(self.pacer, url, seconds, attempt)
+            if seconds is not None and seconds > MAX_RETRY_AFTER:
+                raise RetryExhaustedError(
+                    f"{fetch.label}: {url} returned {response.status_code} and asked "
+                    f"to retry after {seconds:,.0f}s"
+                )
             if not last and response.status_code != 429 and seconds is not None:
                 await asyncio.sleep(seconds)
         status = response.status_code if response is not None else "no answer"
@@ -410,9 +415,10 @@ class SitemapPostingScraper(BaseScraper):
 
 def _refused(pacer: HostPacer, url: str, seconds: float | None, attempt: int) -> None:
     """A 429: the site's requests are spaced further apart for the rest of the
-    run and held for the wait it asks, or ``REFUSED_SECONDS`` times the try."""
+    run and held for the wait it asks, or ``REFUSED_SECONDS`` times the try,
+    at most ``MAX_RETRY_AFTER``."""
     pacer.slow(url)
-    pacer.hold(url, seconds if seconds is not None else REFUSED_SECONDS * attempt)
+    pacer.hold(url, min(seconds if seconds is not None else REFUSED_SECONDS * attempt, MAX_RETRY_AFTER))
 
 
 def sitemap_entries(text: str) -> list[tuple[str, datetime | None]]:

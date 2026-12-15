@@ -998,16 +998,14 @@ class EuresScraper(BaseScraper):
                     f"{retries} retries for {base} page={page}"
                 )
             if r.status_code in (307, 400):
-                retry_after = r.headers.get("Retry-After")
-                delay = (
-                    float(retry_after)
-                    if retry_after and retry_after.isdigit()
-                    else min(
+                await asyncio.sleep(fetch_mod.retry_after_wait(
+                    r.headers,
+                    min(
                         fetch_mod.DEFAULT_RETRY_BASE_DELAY * (2 ** (attempt - 1)),
                         fetch_mod.DEFAULT_MAX_RETRY_DELAY,
-                    )
-                )
-                await asyncio.sleep(delay)
+                    ),
+                    f"EURES returned {r.status_code} for {_describe(base)} page={page}",
+                ))
                 continue
             try:
                 return r.json()

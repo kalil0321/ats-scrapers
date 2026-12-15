@@ -110,6 +110,45 @@ async def test_429_respects_numeric_retry_after(httpx_mock, monkeypatch) -> None
     assert sleeps == [7.0]
 
 
+async def test_a_retry_after_past_the_cap_fails_at_once(httpx_mock, monkeypatch) -> None:
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    httpx_mock.add_response(url=URL, status_code=503, headers={"Retry-After": "1800"})
+    async with _fetcher() as fetch:
+        with pytest.raises(RetryExhaustedError, match="returned 503 and asked to retry after 1,800s"):
+            await fetch.get_json(URL)
+    assert sleeps == []
+    assert len(httpx_mock.get_requests()) == 1
+
+
+async def test_a_retry_after_at_the_cap_is_waited_for(httpx_mock, monkeypatch) -> None:
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    httpx_mock.add_response(url=URL, status_code=429, headers={"Retry-After": "60"})
+    httpx_mock.add_response(url=URL, json={})
+    async with _fetcher() as fetch:
+        await fetch.get_json(URL)
+    assert sleeps == [60.0]
+
+
+def test_retry_after_wait_takes_the_wait_asked_up_to_the_cap() -> None:
+    from ats_scrapers.fetch import retry_after_wait
+
+    assert retry_after_wait({}, 2.5, "x") == 2.5
+    assert retry_after_wait({"Retry-After": "soon"}, 2.5, "x") == 2.5
+    assert retry_after_wait({"retry-after": "60"}, 2.5, "x") == 60.0
+    with pytest.raises(RetryExhaustedError, match=r"^Site returned 503 and asked to retry after 61s$"):
+        retry_after_wait({"Retry-After": "61"}, 2.5, "Site returned 503")
+
+
 def _closed(response: FetchResponse) -> str | None:
     return "is closed" if "closed" in response.text else None
 

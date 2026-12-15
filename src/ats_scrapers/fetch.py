@@ -78,13 +78,40 @@ class MalformedJSONError(ScraperError, ValueError):
 class RetryExhaustedError(ScraperError):
     """A retryable HTTP or network failure exhausted its attempt budget."""
 
+
 # Total attempts per request (first try included). Module-level so the
 # suite-wide conftest fixture can dial them down in one place; a
 # Fetcher constructed with explicit values ignores these.
 DEFAULT_RETRIES = 3
 DEFAULT_RETRY_BASE_DELAY = 1.5
 DEFAULT_MAX_RETRY_DELAY = 30.0
+# A longer wait asked by ``Retry-After`` is not waited for on the address
+# that was asked: the request moves to another, or fails at once and its
+# caller reads it again through another address, or later (iCIMS boards asked
+# for 30 minutes during an outage and held every slot of a run).
+MAX_RETRY_AFTER = 60.0
 DEFAULT_TIMEOUT = 30.0
+
+
+def retry_after_seconds(headers: Any) -> float | None:
+    """The seconds a numeric ``Retry-After`` asks to wait; None without one."""
+    value = headers.get("Retry-After") or headers.get("retry-after")
+    return float(value) if isinstance(value, str) and value.isdigit() else None
+
+
+def retry_after_wait(headers: Any, fallback: float, failure: str) -> float:
+    """The wait before trying again: what ``Retry-After`` asks, else ``fallback``.
+
+    A wait past ``MAX_RETRY_AFTER`` raises :class:`RetryExhaustedError`, its
+    message ``failure`` and the wait asked.
+    """
+    seconds = retry_after_seconds(headers)
+    if seconds is None:
+        return fallback
+    if seconds > MAX_RETRY_AFTER:
+        raise RetryExhaustedError(f"{failure} and asked to retry after {seconds:,.0f}s")
+    return seconds
+
 
 # Statuses that mean "try again": request timeouts, rate limits, and
 # transient server errors. 403/406 are *not* here — they either
@@ -366,7 +393,8 @@ class Fetcher:
         - 403/406 → escalate to httpcloak when enabled, else
           :class:`ScraperError`;
         - 429 / 5xx → retried with backoff (``Retry-After`` respected
-          when numeric), :class:`ScraperError` after the last attempt;
+          when numeric, up to ``MAX_RETRY_AFTER``), :class:`ScraperError`
+          after the last attempt or a longer ``Retry-After``;
         - anything else → :class:`ScraperError`.
 
         Network errors are retried like 5xx.
@@ -473,15 +501,11 @@ class Fetcher:
                         f"{self.label}: {url} returned {status} after "
                         f"{retries} attempts"
                     )
-                retry_after = response.headers.get("Retry-After") or response.headers.get(
-                    "retry-after"
-                )
-                delay = (
-                    float(retry_after)
-                    if isinstance(retry_after, str) and retry_after.isdigit()
-                    else min(base_delay * 2 ** (attempt - 1), max_delay)
-                )
-                await asyncio.sleep(delay)
+                await asyncio.sleep(retry_after_wait(
+                    response.headers,
+                    min(base_delay * 2 ** (attempt - 1), max_delay),
+                    f"{self.label}: {url} returned {status}",
+                ))
                 continue
             raise ScraperError(f"{self.label}: {url} returned {status}")
 

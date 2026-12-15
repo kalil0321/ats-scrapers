@@ -519,6 +519,21 @@ def test_batch_failure_raises_even_when_earlier_page_is_short(httpx_mock) -> Non
         SeekScraper("au").fetch()
 
 
+def test_a_page_asked_to_wait_long_fails_at_once(httpx_mock, monkeypatch) -> None:
+    import ats_scrapers.scrapers.seek as seek
+
+    monkeypatch.setattr(seek, "MAX_RETRIES", 3)
+    httpx_mock.add_response(
+        url=_search_url("au.seek.com", "AU-Main", 1),
+        status_code=429,
+        headers={"Retry-After": "3600"},
+    )
+
+    with pytest.raises(ScraperError, match=r"returned 429 .* asked to retry after 3,600s"):
+        SeekScraper("au").fetch()
+    assert len(httpx_mock.get_requests()) == 1
+
+
 def test_batch_failure_cancels_sibling_tasks(monkeypatch) -> None:
     scraper = SeekScraper("au")
     sibling_cancelled = False

@@ -55,6 +55,7 @@ from typing import TYPE_CHECKING
 import httpx
 
 from ats_scrapers.exceptions import ScraperError
+from ats_scrapers.fetch import retry_after_wait
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -324,12 +325,11 @@ class SeekScraper(BaseScraper):
                         f"SEEK returned {r.status_code} for {url} after "
                         f"{MAX_RETRIES} retries"
                     )
-                retry_after = r.headers.get("Retry-After")
-                delay = (
-                    float(retry_after) if retry_after and retry_after.isdigit()
-                    else RETRY_BASE_DELAY * (2 ** attempt)
-                )
-                await asyncio.sleep(delay)
+                await asyncio.sleep(retry_after_wait(
+                    r.headers,
+                    RETRY_BASE_DELAY * (2 ** attempt),
+                    f"SEEK returned {r.status_code} for {url}",
+                ))
                 continue
             # 4xx other than 429 — treat as a terminal slice failure so
             # we don't burn retries on a permanent error.

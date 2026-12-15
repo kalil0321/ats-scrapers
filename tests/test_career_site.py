@@ -332,6 +332,18 @@ def test_a_site_naming_its_wait_is_held_that_long(httpx_mock) -> None:
     assert pacer.held == [(PAGE_A, 7.0)]
 
 
+def test_a_site_asking_a_long_wait_fails_the_page_at_once(httpx_mock) -> None:
+    httpx_mock.add_response(url=SITEMAP, text=_urlset(PAGE_A))
+    httpx_mock.add_response(url=PAGE_A, status_code=429, headers={"Retry-After": "3600"})
+    pacer = _Pacer()
+
+    with pytest.raises(ScraperError, match="asked to retry after 3,600s"):
+        CareerSiteScraper(PREFIX, sitemap=SITEMAP, pacer=pacer).fetch()  # type: ignore[arg-type]
+
+    # The other pages behind the pacer wait no longer than a minute.
+    assert pacer.held == [(PAGE_A, 60.0)]
+
+
 def test_get_details_reads_the_page(httpx_mock) -> None:
     httpx_mock.add_response(url=PAGE_A, text=_page("Commis de cuisine"))
 
