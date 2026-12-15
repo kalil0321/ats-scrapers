@@ -57,7 +57,7 @@ def _magnit_pages_of_two(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.usefixtures("_magnit_pages_of_two")
-def test_magnit_reads_every_page_of_the_cities_it_mayread() -> None:
+def test_magnit_reads_every_page_of_the_cities_it_may_read() -> None:
     cities = [_magnit_city(1, "moskva", jobs=5), _magnit_city(2, "kerc"), _magnit_city(3, "xerson", "Херсонская обл"),
               _magnit_city(4, "empty", jobs=0)]
     site = _magnit_site(cities, [_magnit_row(number) for number in range(5)])
@@ -69,7 +69,7 @@ def test_magnit_reads_every_page_of_the_cities_it_mayread() -> None:
 
 
 @pytest.mark.usefixtures("_magnit_pages_of_two")
-def test_magnit_fails_on_a_partialread() -> None:
+def test_magnit_fails_on_a_partial_read() -> None:
     with pytest.raises(ScraperError, match="3 of 5 jobs"):
         read(MagnitScraper(), _magnit_site([_magnit_city(1, "moskva", jobs=5)], [_magnit_row(n) for n in range(3)], total=5))
 

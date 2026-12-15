@@ -57,8 +57,7 @@ def test_teaching_vacancies_reads_by_name_what_its_pages_left_out() -> None:
 
 def test_teaching_vacancies_fails_when_listed_postings_are_missing() -> None:
     with pytest.raises(ScraperError, match="read 1 of 3"):
-        read(TeachingVacanciesScraper(),
-              _schools([["a"]], ["a", "b", "c"], gone=frozenset({"b", "c"})))
+        read(TeachingVacanciesScraper(), _schools([["a"]], ["a", "b", "c"], gone=frozenset({"b", "c"})))
 
 
 def test_teaching_vacancies_fails_without_its_sitemap_entries() -> None:
