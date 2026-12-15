@@ -468,9 +468,13 @@ def test_join_com_job_described_on_its_own_keeps_what_its_page_gives(httpx_mock)
             "value": {"@type": "QuantitativeValue", "minValue": 50000, "maxValue": 60000, "unitText": "YEAR"},
         },
     }
+    page_data = {"pageData": {"job": {"id": 1, "title": "Designer", "status": "ONLINE"}}}
     httpx_mock.add_response(
-        url="https://join.com/companies/acme/jobs/1-designer",
-        text=f'<html><script type="application/ld+json">{json.dumps(posting)}</script></html>',
+        url="https://join.com/companies/acme/1-designer",
+        text=(
+            f'<html><script type="application/ld+json">{json.dumps(posting)}</script>'
+            f'<script type="application/json" id="island-page-data">{json.dumps(page_data)}</script></html>'
+        ),
     )
     scraper = _scraper()
     [job] = scraper.fetch()

@@ -17,6 +17,12 @@ After the listing pass we enrich each job with the schema.org JSON-LD
 JobPosting block on its detail page (description body, baseSalary,
 jobLocationType). Detail fetches run in a small thread pool so a tenant
 with 50 open positions still finishes in a few seconds.
+
+A job page also embeds the job as ``publicJobs`` gives it (``island-page-data``)
+with its ``status``: ``ONLINE``, or ``ARCHIVED`` or ``OFFLINE`` with a
+``closedAt`` once taken down, when the page answers 410 with a "no longer
+available" notice. A page under an older ``idParam`` redirects to the latest
+one.
 """
 
 from __future__ import annotations
@@ -28,9 +34,22 @@ import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
+import httpx
+
+from ats_scrapers.exceptions import (
+    CompanyNotFoundError,
+    DetailFetchError,
+    PostingClosedError,
+    ScraperError,
+)
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._company_website import with_company_website
+from ats_scrapers.scrapers._details import (
+    detail_request,
+    response_error,
+    transport_error,
+    with_known,
+)
 from ats_scrapers.scrapers._job_places import workplace_type
 from ats_scrapers.scrapers._source_timestamp import source_timestamp
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -106,6 +125,14 @@ _SEARCH_RE = re.compile(
     re.DOTALL,
 )
 _TOTAL_RE = re.compile(r'"total"\s*:\s*(\d+)')
+_PAGE_DATA_RE = re.compile(
+    r'<script[^>]*\bid=["\']island-page-data["\'][^>]*>(.*?)</script\s*>', re.DOTALL
+)
+# The job page path the listing builds, which join.com redirects (308) to
+# the same path without ``/jobs``.
+_LISTED_PATH_RE = re.compile(r"^(https://join\.com/companies/[^/?#]+)/jobs/([^/?#]+)$")
+_DETAIL_HEADERS = {"User-Agent": "Mozilla/5.0"}
+_CLOSED_STATUSES = frozenset({"ARCHIVED", "OFFLINE"})
 _SPACE_RE = re.compile(r"\s+")
 
 
@@ -130,21 +157,70 @@ class JoinComScraper(BaseScraper):
                 ))
         return all_jobs
 
+    def get_details(self, job: Job) -> Job:
+        """Read ``job``'s own page and return a filled copy: its title, and
+        the description, type, pay and remote flag the listing's detail pass
+        reads. Never mutates ``job``.
+
+        Raises :class:`PostingClosedError` when the page's job is archived or
+        offline, and :class:`DetailFetchError` on any other answer that is not
+        this posting. One request, redirects followed, no retry.
+        """
+        return with_known(self._read_page(job), job)
+
     def get_description(self, job: Job) -> str | None:
         if job.description:
             return job.description
-        copy = job.model_copy()
-
-        async def run() -> str | None:
-            async with self.make_fetcher() as fetch:
-                sem = asyncio.Semaphore(1)
-                await self._enrich_with_detail(fetch, sem, copy)
-            return copy.description
-
-        description = self._run_sync(run())
+        try:
+            read = self.get_details(job)
+        except (DetailFetchError, PostingClosedError):
+            return None
         # The page also gives the type, pay and remote flag, kept as a full read keeps them.
-        self._adopt_detail(job, copy)
-        return description
+        self._adopt_detail(job, read)
+        return read.description
+
+    def _read_page(self, job: Job) -> Job:
+        url = str(job.url)
+        job_id = (job.ats_id or "").strip()
+        if not (job_id.isascii() and job_id.isdigit()):
+            raise DetailFetchError(
+                f"join.com job has no numeric ats_id: {job.ats_id!r}", status_code=None, url=url
+            )
+        listed = _LISTED_PATH_RE.match(url)
+        if listed:
+            url = f"{listed.group(1)}/{listed.group(2)}"
+        try:
+            response = detail_request(self, url, headers=_DETAIL_HEADERS)
+        except httpx.HTTPError as exc:
+            raise transport_error("join.com", url, exc) from exc
+        if response.status_code not in (200, 410):
+            raise response_error("join.com", url, response)
+        item = _page_job(response.text)
+        if item is None or str(item.get("id")) != job_id:
+            reason = f"{response.status_code}, a page without this posting"
+            raise response_error("join.com", url, response, reason=reason)
+        status = item.get("status")
+        if status in _CLOSED_STATUSES:
+            raise PostingClosedError(
+                f"join.com job {job_id} is {status} (closed {item.get('closedAt')}): {url}"
+            )
+        if status != "ONLINE" or response.status_code != 200:
+            reason = f"{response.status_code}, a posting with status {status!r}"
+            raise response_error("join.com", url, response, reason=reason)
+        title = item.get("title")
+        if not isinstance(title, str) or not title.strip():
+            raise response_error("join.com", url, response, reason="a posting without a title")
+        # The page names places, categories and types in the posting's own
+        # language: those stay as the listing gives them, in English.
+        read = job.model_copy(
+            deep=True,
+            update={"title": title.strip(), "description": None, "fetched_at": datetime.now(UTC)},
+        )
+        try:
+            _apply_jsonld_to_job(read, response.text)
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise response_error("join.com", url, response, reason="a malformed posting") from exc
+        return read
 
     async def _enrich_with_detail(
         self,
@@ -354,6 +430,20 @@ class JoinComScraper(BaseScraper):
             fetched_at=datetime.now(UTC),
             raw=raw or None,
         )
+
+
+def _page_job(page: str) -> dict[str, Any] | None:
+    """The job a job page embeds, as ``publicJobs`` gives it."""
+    match = _PAGE_DATA_RE.search(page)
+    if match is None:
+        return None
+    try:
+        data = json.loads(match.group(1))
+    except ValueError:
+        return None
+    page_data = data.get("pageData") if isinstance(data, dict) else None
+    item = page_data.get("job") if isinstance(page_data, dict) else None
+    return item if isinstance(item, dict) else None
 
 
 def _company_url(body: str, start: int) -> str | None:
