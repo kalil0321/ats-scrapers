@@ -32,10 +32,10 @@ MODERN_PAGE_SIZE = 50
 # five minutes, filled by whichever request comes first: the page size and
 # cache-buster of a later request are ignored. The later pages are read live,
 # so while the list changes, page 1's count, page size and rows can disagree
-# with them. A recruit type whose pages disagree is read again once that
-# cache has expired.
+# with them. A recruit type whose pages disagree is read again at once through
+# the next of ``retry_routes``, never after waiting out that cache: with no
+# other address, the board fails and is read again later.
 LISTING_PASSES = 3
-LISTING_RETRY_DELAY = 330.0
 # The answer of a job page whose posting is closed while the list still
 # shows it: "该职位招聘已经关闭，请关注其他职位，谢谢!".
 _CLOSED_POSTING_STATE = "1017"
@@ -338,14 +338,20 @@ class WinTalentScraper(BaseScraper):
                     raise ScraperError(
                         f"{error} (read {LISTING_PASSES} times)"
                     ) from error
+                if not fetch.rotate(
+                    self.portal_url,
+                    f"recruit_type={recruit_type} pages disagreed",
+                ):
+                    raise ScraperError(
+                        f"{error} (no other address to read it again through)"
+                    ) from error
                 logger.warning(
-                    "WinTalent (%s) recruit_type=%s read again in %.0fs: %s",
+                    "WinTalent (%s) recruit_type=%s read again through "
+                    "another address: %s",
                     self.portal_url,
                     recruit_type,
-                    LISTING_RETRY_DELAY,
                     error,
                 )
-                await asyncio.sleep(LISTING_RETRY_DELAY)
                 continue
             # ``seen`` holds the ids of the whole portal and only removes a
             # job listed under two recruit types.

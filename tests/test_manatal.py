@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+
+import httpx
 import pytest
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
+from ats_scrapers.fetch import MAX_RETRY_AFTER, Fetcher
 from ats_scrapers.models import ATSType
 from ats_scrapers.scrapers import ManatalScraper, ScraperRegistry
 from ats_scrapers.scrapers import manatal as manatal_module
@@ -12,6 +16,7 @@ from ats_scrapers.scrapers import manatal as manatal_module
 API = "https://www.careers-page.com/api/v1.0/c/acme"
 ORG = f"{API}/"
 JOBS = f"{API}/jobs/?page_size=20"
+REFUSAL_WAIT_SECONDS = manatal_module.REFUSAL_WAIT_SECONDS
 
 
 @pytest.fixture(autouse=True)
@@ -125,6 +130,90 @@ def test_a_lasting_refusal_is_reported(httpx_mock) -> None:
 
     with pytest.raises(ScraperError, match="kept refusing requests"):
         ManatalScraper("acme", company_name="Acme").fetch()
+
+
+def _waits(monkeypatch) -> list[float]:
+    waits: list[float] = []
+
+    async def record(delay: float) -> None:
+        waits.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", record)
+    return waits
+
+
+def _routed(scraper: ManatalScraper, monkeypatch) -> list[Fetcher]:
+    """The fetchers ``scraper`` makes, so a test reads the address each of
+    its requests goes out through."""
+    fetchers: list[Fetcher] = []
+    make = scraper.make_fetcher
+
+    def recorded(**overrides):
+        fetchers.append(make(**overrides))
+        return fetchers[-1]
+
+    monkeypatch.setattr(scraper, "make_fetcher", recorded)
+    return fetchers
+
+
+def test_a_refusal_goes_out_again_at_once_through_the_next_address(
+    httpx_mock, monkeypatch,
+) -> None:
+    waits = _waits(monkeypatch)
+    scraper = ManatalScraper("acme", proxy="http://a.test:1")
+    scraper.retry_routes = ["http://b.test:1", ""]
+    fetchers = _routed(scraper, monkeypatch)
+    sent: list[str | None] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(fetchers[-1].proxy)
+        if len(sent) == 1:
+            return httpx.Response(403)
+        if str(request.url) == ORG:
+            return httpx.Response(200, json={"name": "Acme"})
+        return httpx.Response(200, json=_page([_job()]))
+
+    httpx_mock.add_callback(answer, is_reusable=True)
+
+    assert len(scraper.fetch()) == 1
+    # The request after stays on the address that answered.
+    assert sent == ["http://a.test:1", "http://b.test:1", "http://b.test:1"]
+    assert waits == []
+
+
+def test_refusals_take_the_addresses_in_turn_until_they_run_out(
+    httpx_mock, monkeypatch,
+) -> None:
+    waits = _waits(monkeypatch)
+    scraper = ManatalScraper("acme", proxy="http://a.test:1", company_name="Acme")
+    scraper.retry_routes = ["http://b.test:1"]
+    fetchers = _routed(scraper, monkeypatch)
+    sent: list[str | None] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(fetchers[-1].proxy)
+        return httpx.Response(403)
+
+    httpx_mock.add_callback(answer, url=JOBS, is_reusable=True)
+
+    with pytest.raises(ScraperError, match="kept refusing requests"):
+        scraper.fetch()
+
+    assert sent == ["http://a.test:1", "http://b.test:1"] * 2
+    assert waits == []
+
+
+def test_a_refusal_on_the_only_address_is_waited_out_within_the_cap(
+    httpx_mock, monkeypatch,
+) -> None:
+    waits = _waits(monkeypatch)
+    monkeypatch.setattr(manatal_module, "REFUSAL_WAIT_SECONDS", REFUSAL_WAIT_SECONDS)
+    httpx_mock.add_response(url=JOBS, status_code=403)
+    httpx_mock.add_response(url=JOBS, json=_page([_job()]))
+
+    assert len(ManatalScraper("acme", company_name="Acme").fetch()) == 1
+    assert waits == [REFUSAL_WAIT_SECONDS]
+    assert REFUSAL_WAIT_SECONDS <= MAX_RETRY_AFTER
 
 
 def test_descriptions_can_be_left_out(httpx_mock) -> None:

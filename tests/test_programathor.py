@@ -15,9 +15,11 @@ proxy). These tests exercise:
 
 from __future__ import annotations
 
+import asyncio
 import re
 from pathlib import Path
 
+import httpx
 import pytest
 
 from ats_scrapers.exceptions import ScraperError
@@ -343,6 +345,51 @@ def test_403_raises_with_proxy_hint(httpx_mock) -> None:
     )
     with pytest.raises(ScraperError, match="geo-blocks"):
         ProgramathorScraper("any").fetch()
+
+
+def test_a_refused_page_goes_out_again_at_once_through_the_next_route(
+    httpx_mock, monkeypatch,
+) -> None:
+    import ats_scrapers.scrapers.programathor as programathor
+
+    monkeypatch.setattr(programathor, "MAX_RETRIES", 3)
+    monkeypatch.delenv("PROXY", raising=False)
+    sent: list[tuple[str, str | None]] = []
+
+    class Recording(httpx.AsyncClient):
+        def __init__(self, **kwargs) -> None:
+            self.route = kwargs["proxy"]
+            super().__init__(**kwargs)
+
+        async def send(self, request: httpx.Request, **kwargs) -> httpx.Response:
+            sent.append((request.url.params["page"], self.route))
+            return await super().send(request, **kwargs)
+
+    monkeypatch.setattr(programathor.httpx, "AsyncClient", Recording)
+    sleeps: list[float] = []
+
+    async def record(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", record)
+    httpx_mock.add_response(url="https://programathor.com.br/jobs?page=1", status_code=429)
+    httpx_mock.add_response(
+        url="https://programathor.com.br/jobs?page=1",
+        text=_listing([_card(job_id="100", title="A")]),
+    )
+    httpx_mock.add_response(
+        url="https://programathor.com.br/jobs?page=2",
+        text=_listing([_card(job_id="200", title="B")]),
+    )
+    scraper = ProgramathorScraper(
+        "any", proxy="http://a.test:1", max_pages=2, include_descriptions=False,
+    )
+    scraper.retry_routes = ["http://b.test:1"]
+
+    assert {job.ats_id for job in scraper.fetch()} == {"100", "200"}
+    # The next page stays on the route that answered.
+    assert sent == [("1", "http://a.test:1"), ("1", "http://b.test:1"), ("2", "http://b.test:1")]
+    assert sleeps == []
 
 
 def test_persistent_500_raises(httpx_mock) -> None:

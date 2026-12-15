@@ -3,16 +3,15 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime
 
+import httpx
 import pytest
 
 from ats_scrapers.exceptions import ScraperError
+from ats_scrapers.fetch import Fetcher
 from ats_scrapers.models import ATSType
 from ats_scrapers.scrapers import WinTalentScraper
 from ats_scrapers.scrapers.base import ScraperRegistry
-from ats_scrapers.scrapers.wintalent import (
-    LISTING_PASSES,
-    LISTING_RETRY_DELAY,
-)
+from ats_scrapers.scrapers.wintalent import LISTING_PASSES
 
 HOST = "dfmc.hotjob.cn"
 SUITE = "SU61d501d92f9d24431f65f608"
@@ -27,6 +26,8 @@ LEGACY_LIST_URL = (
     f"{LEGACY_PORTAL}/web/index/"
     "webPosition210!getPostListByConditionShowPic"
 )
+# Other addresses a scraper may read through.
+ROUTES = ["http://b.test:1", "http://c.test:1"]
 
 
 @pytest.fixture(autouse=True)
@@ -41,18 +42,28 @@ def stable_cache_buster(monkeypatch) -> None:
 
 @pytest.fixture(autouse=True)
 def listing_waits(monkeypatch) -> list[float]:
-    # The waits before a listing is read again are recorded, not slept.
+    # Every wait is recorded, not slept.
     waits: list[float] = []
-    sleep = asyncio.sleep
 
-    async def record_listing_wait(delay: float, *args, **kwargs):
-        if delay == LISTING_RETRY_DELAY:
-            waits.append(delay)
-            return None
-        return await sleep(delay, *args, **kwargs)
+    async def record_wait(delay: float, *args, **kwargs):
+        waits.append(delay)
 
-    monkeypatch.setattr(asyncio, "sleep", record_listing_wait)
+    monkeypatch.setattr(asyncio, "sleep", record_wait)
     return waits
+
+
+def _routed(scraper: WinTalentScraper, monkeypatch) -> list[Fetcher]:
+    """The fetchers ``scraper`` makes, so a test reads the address each of
+    its requests goes out through."""
+    fetchers: list[Fetcher] = []
+    make = scraper.make_fetcher
+
+    def recorded(**overrides):
+        fetchers.append(make(**overrides))
+        return fetchers[-1]
+
+    monkeypatch.setattr(scraper, "make_fetcher", recorded)
+    return fetchers
 
 
 def _payload(data: dict[str, object], *, state: object = "200") -> dict:
@@ -565,8 +576,11 @@ def test_modern_repeated_rows_fail_closed(
         is_reusable=True,
     )
 
+    scraper = WinTalentScraper(PORTAL, include_descriptions=False)
+    scraper.retry_routes = ROUTES
+
     with pytest.raises(ScraperError, match=rf"{error} \(read {LISTING_PASSES} times\)"):
-        WinTalentScraper(PORTAL, include_descriptions=False).fetch()
+        scraper.fetch()
 
     assert len(httpx_mock.get_requests(url=_list_url("2", 1))) == (
         LISTING_PASSES
@@ -705,6 +719,9 @@ def test_modern_metadata_change_fails_closed(
         is_reusable=True,
     )
 
+    scraper = WinTalentScraper(PORTAL, include_descriptions=False)
+    scraper.retry_routes = ROUTES
+
     with pytest.raises(
         ScraperError,
         match=(
@@ -712,9 +729,9 @@ def test_modern_metadata_change_fails_closed(
             rf"pages, page 2 3 on 3 \(read {LISTING_PASSES} times\)"
         ),
     ):
-        WinTalentScraper(PORTAL, include_descriptions=False).fetch()
+        scraper.fetch()
 
-    assert listing_waits == [LISTING_RETRY_DELAY] * (LISTING_PASSES - 1)
+    assert listing_waits == []
 
 
 def _add_list_page(
@@ -744,7 +761,7 @@ def _add_list_page(
     )
 
 
-def test_stale_first_page_is_read_again_once_its_cache_expires(
+def test_stale_first_page_is_read_again_through_another_address(
     httpx_mock, caplog, listing_waits
 ) -> None:
     a, b, c, d, e = (
@@ -763,7 +780,7 @@ def test_stale_first_page_is_read_again_once_its_cache_expires(
         httpx_mock, "1", 1, [a, b], total=3, total_pages=2, page_size=2
     )
     _add_list_page(httpx_mock, "1", 2, [c, d], **layout)
-    # Once the cache has expired, every page agrees.
+    # Read again, every page agrees.
     _add_list_page(httpx_mock, "1", 1, [a, b], **layout)
     _add_list_page(httpx_mock, "1", 2, [c, d], **layout)
     _add_list_page(httpx_mock, "1", 3, [e], **layout)
@@ -773,15 +790,16 @@ def test_stale_first_page_is_read_again_once_its_cache_expires(
         json=_page([_item(other), _item(a)]),
     )
 
+    scraper = WinTalentScraper(PORTAL, include_descriptions=False)
+    scraper.retry_routes = ROUTES
+
     with caplog.at_level("WARNING", logger="ats_scrapers.scrapers.wintalent"):
-        jobs = WinTalentScraper(PORTAL, include_descriptions=False).fetch()
+        jobs = scraper.fetch()
 
     assert [job.ats_id for job in jobs] == [a, b, c, d, e, other]
     assert "recruit_type=1 read again" in caplog.text
     assert "page 1 reported 3 jobs on 2 pages, page 2 5 on 3" in caplog.text
-    # The portal keeps page 1 cached for about 300 seconds.
-    assert listing_waits == [LISTING_RETRY_DELAY]
-    assert LISTING_RETRY_DELAY > 300
+    assert listing_waits == []
 
 
 def test_rows_shifted_during_a_read_are_read_again(httpx_mock) -> None:
@@ -798,10 +816,69 @@ def test_rows_shifted_during_a_read_are_read_again(httpx_mock) -> None:
     _add_list_page(httpx_mock, "2", 2, [c], **layout)
     _add_list_page(httpx_mock, "2", 1, [a, b], **layout)
     _add_list_page(httpx_mock, "2", 2, [c], **layout)
+    scraper = WinTalentScraper(PORTAL, include_descriptions=False)
+    scraper.retry_routes = ROUTES
 
-    jobs = WinTalentScraper(PORTAL, include_descriptions=False).fetch()
+    jobs = scraper.fetch()
 
     assert [job.ats_id for job in jobs] == [a, b, c]
+
+
+def test_a_listing_read_again_goes_out_through_the_next_address_and_stays_there(
+    httpx_mock, monkeypatch, listing_waits
+) -> None:
+    a, b, c = (
+        "6afbc5af80d178ea73ae261d",
+        "6af4296380d178ea73a8b975",
+        "6af2c1651a94d530979396c6",
+    )
+    layout = {"total": 3, "total_pages": 2, "page_size": 2}
+    scraper = WinTalentScraper(PORTAL, include_descriptions=False)
+    scraper.retry_routes = ROUTES
+    fetchers = _routed(scraper, monkeypatch)
+    sent: list[tuple[str, str | None]] = []
+    pages = iter([
+        _page([_item(b), _item(c)], page=1, **layout),
+        _page([_item(c)], page=2, **layout),
+        _page([_item(a), _item(b)], page=1, **layout),
+        _page([_item(c)], page=2, **layout),
+        _page([_item("67b2a2c11eb80555b7a39fb9")]),
+    ])
+
+    def answer(request):
+        sent.append((request.url.params.get("recruitType"), fetchers[-1].proxy))
+        return httpx.Response(200, json=next(pages))
+
+    httpx_mock.add_response(url=CONFIG_URL, json=_config("2", "3"))
+    httpx_mock.add_callback(answer, method="POST", is_reusable=True)
+
+    jobs = scraper.fetch()
+
+    assert len(jobs) == 4
+    # The second read and the recruit type after it go through the next
+    # address, with no wait.
+    assert sent == [
+        ("2", None), ("2", None), ("2", ROUTES[0]), ("2", ROUTES[0]), ("3", ROUTES[0]),
+    ]
+    assert listing_waits == []
+
+
+def test_a_listing_whose_pages_disagree_on_the_only_address_fails_at_once(
+    httpx_mock, listing_waits
+) -> None:
+    layout = {"total": 3, "total_pages": 2, "page_size": 2}
+    httpx_mock.add_response(url=CONFIG_URL, json=_config("2"))
+    _add_list_page(
+        httpx_mock, "2", 1,
+        ["6af4296380d178ea73a8b975", "6af2c1651a94d530979396c6"], **layout,
+    )
+    _add_list_page(httpx_mock, "2", 2, ["6af2c1651a94d530979396c6"], **layout)
+
+    with pytest.raises(ScraperError, match="no other address to read it again through"):
+        WinTalentScraper(PORTAL, include_descriptions=False).fetch()
+
+    assert listing_waits == []
+    assert len(httpx_mock.get_requests(url=_list_url("2", 1))) == 1
 
 
 def test_non_success_state_fails_closed(httpx_mock) -> None:

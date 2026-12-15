@@ -30,6 +30,12 @@ category. A day is about 12k jobs over the three views, under 500 pages.
 Requests go through ``httpx`` first and switch to ``httpcloak`` (TLS+h2
 impersonation, in the ``scrapers`` extra) on the first 403.
 
+A job page refused or not answered through one route goes again at once
+through another that is not resting, and the refused route rests. A listing
+reader moves on at once to a spare route (an address of ``retry_routes``
+that is not among the routes); without one, it waits on its own route while
+the other readers carry on.
+
 Single-source scraper: ``company_slug`` is informational and ignored.
 """
 
@@ -97,8 +103,10 @@ ROUTE_REST = 15.0
 # Reads of one page, each by whichever route is free, before its view stops.
 PAGE_ATTEMPTS = 3
 # Cloudflare answers a burst of 25 to 50 pages with a 429 challenge that
-# lifts after about 15 seconds. Both request paths wait it out (5, 10, 20,
-# 40, 60 s) instead of giving up; a job page then goes through another route.
+# lifts after about 15 seconds. A refused page goes at once through another
+# route it may take (one not resting for a job page, a spare one for a
+# listing reader); with none, it waits the challenge out (5, 10, 20, 40, 60 s)
+# instead of giving up.
 MAX_RETRIES = 6
 RETRY_BASE_DELAY = 5.0
 MAX_RETRY_DELAY = 60.0
@@ -157,7 +165,10 @@ class BuiltInScraper(BaseScraper):
       last page the listing serves at 25 jobs a page).
     - ``proxies``: routes the views and job pages are spread over, one
       listing reader each; ``None`` is a direct connection, even with a
-      proxy in the environment. Defaults to ``[proxy]``.
+      proxy in the environment. Defaults to ``[proxy]``. The other
+      addresses of ``retry_routes`` are spares: a listing reader moves on
+      to them when its route refuses a page, and job pages take them while
+      every route rests.
     - ``pacers``: one per route, pacing the job pages it starts;
       ``get_description`` takes the route that would start first. Defaults
       to ``DETAIL_RATE`` pages a second on each route.
@@ -216,6 +227,9 @@ class BuiltInScraper(BaseScraper):
             list(pacers) if pacers is not None
             else [HostPacer(DETAIL_RATE, key=_one_group) for _ in self.routes]
         )
+        # The spare routes, which follow ``routes`` in the job pages' lists
+        # below from the first job page on.
+        self._spares: list[str] | None = None
         self._detail_lock = threading.Lock()
         self._resting_until = [0.0] * len(self.routes)
         self._refusals_in_a_row = [0] * len(self.routes)
@@ -275,19 +289,24 @@ class BuiltInScraper(BaseScraper):
 
     async def _list(self, absorb: Callable[[list[Job]], None], deadline: float | None) -> None:
         """Every listing view, each page's jobs handed to ``absorb``."""
+        spares = self._spare_routes()
         async with contextlib.AsyncExitStack() as stack:
-            fetchers = [
-                await stack.enter_async_context(self.make_fetcher(
-                    proxy=route,
-                    retries=MAX_RETRIES,
-                    retry_base_delay=RETRY_BASE_DELAY,
-                    max_retry_delay=MAX_RETRY_DELAY,
-                ))
+            # A reader moves on to the spare routes only: one on another
+            # reader's route would double the load there.
+            readers = [
+                (
+                    await stack.enter_async_context(self.make_fetcher(
+                        proxy=route,
+                        retries=MAX_RETRIES,
+                        retry_base_delay=RETRY_BASE_DELAY,
+                        max_retry_delay=MAX_RETRY_DELAY,
+                        routes=spares,
+                    )),
+                    [route, *spares],
+                )
                 for route in self.routes
             ]
-            first = await self._request_html(
-                fetchers[0], self.routes[0], _listing_url(LISTING_PATH, 1)
-            )
+            first = await self._request_html(*readers[0], _listing_url(LISTING_PATH, 1))
             absorb(self._parse_listing(first))
             facets = _board_facets(first)
             days = _posted_within(self.changed_since) if self.changed_since else None
@@ -295,7 +314,7 @@ class BuiltInScraper(BaseScraper):
                 levels, _ = facets
                 views = {f"{LISTING_PATH}/{alias}" for alias in levels[0]}
                 self.changes_complete = await self._walk(
-                    fetchers, [(view, 1) for view in sorted(views)], views, levels[1],
+                    readers, [(view, 1) for view in sorted(views)], views, levels[1],
                     absorb, deadline, days=days,
                 )
                 return
@@ -315,12 +334,12 @@ class BuiltInScraper(BaseScraper):
                     for combo in itertools.product(*levels)
                 }
                 seeds += [(view, 1) for view in sorted(views)]
-            walked = await self._walk(fetchers, seeds, views, sizes, absorb, deadline)
+            walked = await self._walk(readers, seeds, views, sizes, absorb, deadline)
             self.changes_complete = walked and facets is not None
 
     async def _walk(
         self,
-        fetchers: list[Fetcher],
+        readers: list[tuple[Fetcher, list[str | None]]],
         seeds: list[tuple[str, int]],
         splittable: set[str],
         sizes: list[str],
@@ -329,8 +348,9 @@ class BuiltInScraper(BaseScraper):
         *,
         days: int | None = None,
     ) -> bool:
-        """Read every view to its first empty page, one reader per route,
-        ``days`` back when given. Whether every view was read to its end.
+        """Read every view to its first empty page, one reader per route
+        (its fetcher and its routes for httpcloak), ``days`` back when given.
+        Whether every view was read to its end.
 
         The lowest page number goes first, so a run cut by the time budget
         still holds the newest jobs of every view.
@@ -343,7 +363,7 @@ class BuiltInScraper(BaseScraper):
         capped: list[str] = []
         unread: set[str] = set()
 
-        async def reader(fetcher: Fetcher, route: str | None) -> None:
+        async def reader(fetcher: Fetcher, routes: list[str | None]) -> None:
             while True:
                 page, _, path, attempt = await queue_.get()
                 try:
@@ -352,7 +372,7 @@ class BuiltInScraper(BaseScraper):
                         continue
                     try:
                         text = await self._request_html(
-                            fetcher, route, _listing_url(path, page, days)
+                            fetcher, routes, _listing_url(path, page, days)
                         )
                     except ScraperError as exc:
                         if attempt < PAGE_ATTEMPTS:
@@ -374,22 +394,19 @@ class BuiltInScraper(BaseScraper):
                 finally:
                     queue_.task_done()
 
-        readers = [
-            asyncio.create_task(reader(fetcher, route))
-            for fetcher, route in zip(fetchers, self.routes, strict=True)
-        ]
+        tasks = [asyncio.create_task(reader(*one)) for one in readers]
         drained = asyncio.create_task(queue_.join())
         try:
             done, _ = await asyncio.wait(
-                [drained, *readers], return_when=asyncio.FIRST_COMPLETED
+                [drained, *tasks], return_when=asyncio.FIRST_COMPLETED
             )
             for task in done:
                 if task is not drained:
                     task.result()  # A reader only stops by raising.
         finally:
-            for task in (drained, *readers):
+            for task in (drained, *tasks):
                 task.cancel()
-            await asyncio.gather(drained, *readers, return_exceptions=True)
+            await asyncio.gather(drained, *tasks, return_exceptions=True)
 
         if lost:
             log.warning(
@@ -462,10 +479,13 @@ class BuiltInScraper(BaseScraper):
             finalizer()
 
     def _job_page(self, url: str) -> str | None:
-        """The job's page, or ``None`` once Built In no longer serves it."""
+        """The job's page, or ``None`` once Built In no longer serves it. A
+        page that failed goes again at once through another route not
+        resting; with none, after a backoff."""
         status = 0
+        failed = -1
         for attempt in range(1, MAX_RETRIES + 1):
-            index = self._start(url)
+            index = self._start(url, avoid=failed)
             status, text = self._get_sync(url, index)
             if status in (200, 404, 410):
                 with self._detail_lock:
@@ -477,6 +497,9 @@ class BuiltInScraper(BaseScraper):
                 self._rest(index)
             if (status not in (0, 403, 429) and status < 500) or attempt == MAX_RETRIES:
                 break
+            failed = index
+            if self._another_awake(index):
+                continue
             delay = min(RETRY_BASE_DELAY * 2 ** (attempt - 1), MAX_RETRY_DELAY)
             if delay > 0:
                 time.sleep(delay)
@@ -485,19 +508,31 @@ class BuiltInScraper(BaseScraper):
             f"{MAX_RETRIES} attempts"
         )
 
-    def _start(self, url: str) -> int:
+    def _start(self, url: str, avoid: int = -1) -> int:
         """The route of ``url``'s next request, once its pacer starts it: of
         the routes not resting, the one with the fewest job pages waiting to
         start, then the one whose pacer would start first, ties taking turns.
+        The spare routes carry pages while every route rests, and ``avoid``,
+        the route the page just failed through, only when no other is awake.
         While every route rests, waits for the first one to wake."""
         while True:
             with self._detail_lock:
+                self._take_spares()
                 now = time.monotonic()
                 first = next(self._turns) % len(self.routes)
-                awake = [
+                own = [
                     index for index in (*range(first, len(self.routes)), *range(first))
                     if self._resting_until[index] <= now
                 ]
+                spare = [
+                    index for index in range(len(self.routes), len(self._resting_until))
+                    if self._resting_until[index] <= now
+                ]
+                awake = (
+                    [index for index in own if index != avoid]
+                    or [index for index in spare if index != avoid]
+                    or own or spare
+                )
 
                 def order(index: int) -> tuple[int, float]:
                     pacer = self._pacers[index]
@@ -521,6 +556,39 @@ class BuiltInScraper(BaseScraper):
             with self._detail_lock:
                 if self._resting_until[index] <= time.monotonic():
                     return index
+
+    def _another_awake(self, index: int) -> bool:
+        """Whether a route other than ``index`` is not resting."""
+        with self._detail_lock:
+            self._take_spares()
+            now = time.monotonic()
+            return any(
+                until <= now for other, until in enumerate(self._resting_until) if other != index
+            )
+
+    def _spare_routes(self) -> list[str]:
+        """The addresses of ``retry_routes`` that are not among ``routes``."""
+        # An unset route is the environment's proxy: ``""`` stays beside it.
+        own = set(self.routes)
+        return [route for route in dict.fromkeys(self.retry_routes or ()) if route not in own]
+
+    def _take_spares(self) -> None:
+        """Add the spare routes to the job pages' routes, once. Called with
+        the lock held."""
+        if self._spares is not None:
+            return
+        self._spares = self._spare_routes()
+        for _ in self._spares:
+            self._pacers.append(HostPacer(DETAIL_RATE, key=_one_group))
+            self._resting_until.append(0.0)
+            self._refusals_in_a_row.append(0)
+            self._waiting.append(0)
+
+    def _route(self, index: int) -> str | None:
+        """Route ``index`` of the job pages: one of ``routes``, then the spares."""
+        if index < len(self.routes):
+            return self.routes[index]
+        return (self._spares or [])[index - len(self.routes)]
 
     def _rest(self, index: int) -> None:
         """Rest a route that refused a job page or did not answer."""
@@ -563,7 +631,7 @@ class BuiltInScraper(BaseScraper):
             key = (cloak, index)
             client = self._clients.get(key)
             if client is None:
-                client = self._new_client(self.routes[index], cloak=cloak)
+                client = self._new_client(self._route(index), cloak=cloak)
                 self._finalizers.append(weakref.finalize(self, client.close))
                 self._clients[key] = client
             return client
@@ -657,13 +725,13 @@ class BuiltInScraper(BaseScraper):
     async def _request_html(
         self,
         fetcher: Fetcher,
-        route: str | None,
+        routes: list[str | None],
         url: str,
     ) -> str:
         # Once a 403 has flipped the instance to httpcloak mode, every
         # subsequent request skips the wasted direct attempt.
         if self._use_httpcloak:
-            return await self._request_via_httpcloak(url, route)
+            return await self._request_via_httpcloak(url, routes)
 
         # The shared Fetcher owns retries/backoff and 429/5xx handling.
         # 403 is a Cloudflare block signal, not an error: handle it
@@ -674,18 +742,20 @@ class BuiltInScraper(BaseScraper):
                 "Built In: 403 on %s, switching to httpcloak fallback", url,
             )
             self._use_httpcloak = True
-            return await self._request_via_httpcloak(url, route)
+            return await self._request_via_httpcloak(url, routes)
         return response.text
 
-    async def _request_via_httpcloak(self, url: str, route: str | None) -> str:
+    async def _request_via_httpcloak(self, url: str, routes: list[str | None]) -> str:
         """TLS+h2 impersonation fallback used when builtin.com 403's
         the direct httpx user-agent. Verified live 2026-05-09: 200 with
         full ~390 KB HTML where direct returns 403/919 B.
 
         Cloudflare also rate-limits deep pagination via httpcloak: a
-        403 or 429 here is treated as transient (retry with backoff) and
-        only escalates to a hard ``ScraperError`` if it survives every
-        retry.
+        403 or 429 here is treated as transient and only escalates to a
+        hard ``ScraperError`` if it survives every retry. ``routes`` are the
+        reader's, its current one first: a page refused or not answered goes
+        again at once through the next one, which keeps the reader's later
+        pages. With no other route, it is read again after a backoff.
         """
         if find_spec("httpcloak") is None:
             raise ScraperError(
@@ -695,32 +765,43 @@ class BuiltInScraper(BaseScraper):
 
         last_status: int | None = None
         for attempt in range(1, MAX_RETRIES + 1):
-            text = await asyncio.to_thread(self._httpcloak_get_sync, url, route)
+            text = await asyncio.to_thread(self._httpcloak_get_sync, url, routes[0])
             if isinstance(text, str):
                 return text
             # ``_httpcloak_get_sync`` returned the int status on non-200
             # so we can decide here whether to retry or escalate.
             last_status = text
-            if last_status not in (403, 429) or attempt == MAX_RETRIES:
+            if last_status not in (0, 403, 429) or attempt == MAX_RETRIES:
                 break
+            if len(routes) > 1:
+                routes.append(routes.pop(0))
+                log.info(
+                    "Built In: %s answered %s through httpcloak; sent again through "
+                    "another address", url, last_status or "nothing",
+                )
+                continue
             await asyncio.sleep(
                 min(RETRY_BASE_DELAY * (2 ** (attempt - 1)), MAX_RETRY_DELAY)
             )
         raise ScraperError(
-            f"Built In httpcloak fallback returned {last_status} for "
+            f"Built In httpcloak fallback returned {last_status or 'no response'} for "
             f"{url} after {MAX_RETRIES} retries"
         )
 
     def _httpcloak_get_sync(self, url: str, route: str | None) -> str | int:
         """Sync fetch via httpcloak. Returns the page text on 200, the
         bare status int otherwise so the async caller can decide
-        retry/escalate without raising for transient blocks."""
+        retry/escalate without raising for transient blocks, 0 when no
+        answer came."""
         import httpcloak
 
         kwargs: dict[str, str] = {}
         if route:
             kwargs["proxy"] = route
-        r = httpcloak.get(url, timeout=self.timeout, **kwargs)
+        try:
+            r = httpcloak.get(url, timeout=self.timeout, **kwargs)
+        except Exception:  # httpcloak reports every network failure this way
+            return 0
         if r.status_code != 200:
             return int(r.status_code)
         content = r.content

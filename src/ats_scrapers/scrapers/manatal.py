@@ -7,7 +7,8 @@ A Manatal customer publishes its jobs at
     GET /api/v1.0/c/{slug}/jobs/?page_size=20&page={n}  -> the jobs, with their text
 
 The API refuses with 403 for a while when asked too fast, so pages are read
-one at a time with a pause, and a refusal is waited out.
+one at a time with a pause. A refused request goes out again at once through
+the next of ``retry_routes``; with none, the refusal is waited out.
 """
 
 from __future__ import annotations
@@ -123,12 +124,13 @@ class ManatalScraper(BaseScraper):
         return name.strip() if isinstance(name, str) and name.strip() else self.company_slug
 
     async def _get(self, fetch: Fetcher, url: str) -> FetchResponse:
-        """GET that waits out the API's temporary 403 refusals."""
+        """GET that moves the API's temporary 403 refusals to another
+        address, or waits them out."""
         for attempt in range(1, MAX_REFUSALS + 1):
             response = await fetch.request("GET", url, handled={403})
             if response.status_code != 403:
                 return response
-            if attempt < MAX_REFUSALS:
+            if attempt < MAX_REFUSALS and not fetch.rotate(url, "refused (403)", response.route):
                 logger.warning(
                     "Manatal (%s) refused a request; waiting %.0fs",
                     self.company_slug,

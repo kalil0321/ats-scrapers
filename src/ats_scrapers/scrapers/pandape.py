@@ -17,9 +17,10 @@ hundred, and fails beyond that.
 
 The site refuses its pages (403) for a minute or two to an address that
 reads them fast, then serves them again: a refused page is asked for again
-after a pause, a list page after shorter ones. A vacancy described on its own
-(``get_description``) is read through a client the scraper keeps open between
-such reads.
+after a pause, a list page after shorter ones. With ``retry_routes``, it is
+asked for again at once through the next address instead. A vacancy described
+on its own (``get_description``) is read through clients the scraper keeps
+open between such reads, one per address.
 """
 
 from __future__ import annotations
@@ -49,6 +50,7 @@ from ats_scrapers.models import (
 from ats_scrapers.scrapers._htmltree import parse_html
 from ats_scrapers.scrapers._posting_detail import body_text, fill_missing, job_posting
 from ats_scrapers.scrapers._posting_fields import finite_number
+from ats_scrapers.scrapers._routes import Routes, client_options
 from ats_scrapers.scrapers._slug import require_host_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -66,8 +68,9 @@ PAGE_CONCURRENCY = 4
 DETAIL_CONCURRENCY = 4
 MAX_PAGES = 2_000
 MAX_LIST_ATTEMPTS = 2
-# Seconds a vacancy read waits after each 403 in a row before it asks again.
-REFUSAL_PAUSES = (30.0, 60.0, 120.0, 300.0)
+# Seconds a vacancy read waits after each 403 in a row before it asks again
+# through the same address.
+REFUSAL_PAUSES = (30.0, 60.0, 60.0, 60.0)
 # A refused list page fails its company sooner: the caller can read it from
 # another address.
 LIST_REFUSAL_PAUSES = (30.0, 60.0)
@@ -149,7 +152,8 @@ class PandapeScraper(BaseScraper):
             raise ScraperError("Pandapé requires a company's own career page")
         self._company = self.company_slug
         self._listed: dict[str, tuple[int, int]] = {}
-        self._client: httpx.Client | None = None
+        self._routes: Routes | None = None
+        self._clients: dict[str | None, httpx.Client] = {}
         self._client_finalizer: weakref.finalize | None = None
         self._client_lock = threading.Lock()
 
@@ -232,18 +236,23 @@ class PandapeScraper(BaseScraper):
         return job.description
 
     def _vacancy_page(self, url: str) -> httpx.Response:
-        """A vacancy page, refusals waited out as in :meth:`_detail`."""
+        """A vacancy page, refusals moved past or waited out as in :meth:`_detail`."""
+        paused, moved = 0.0, False
         for pause in (*REFUSAL_PAUSES, None):
-            response = self._get(url)
+            used, response = self._get(url)
             if response.status_code != _REFUSED:
                 break
             if pause is None:
-                raise self._still_refused(url, REFUSAL_PAUSES)
+                raise self._still_refused(url, None if moved else paused)
+            if self._vacancy_routes().move_on(used, url, "returned 403"):
+                moved = True
+                continue
             logger.warning(
                 "Pandapé (%s): %s returned 403; reading it again in %.0fs",
                 self.company_slug, url, pause,
             )
             time.sleep(pause)
+            paused += pause
         if response.status_code != 200 and response.status_code not in _MISSING:
             raise ScraperError(f"Pandapé ({self.company_slug}): {url} returned {response.status_code}")
         return response
@@ -251,29 +260,40 @@ class PandapeScraper(BaseScraper):
     def close(self) -> None:
         """Release the connections ``get_description`` keeps open."""
         with self._client_lock:
-            finalizer, self._client_finalizer, self._client = self._client_finalizer, None, None
+            finalizer, self._client_finalizer, self._clients = self._client_finalizer, None, {}
         if finalizer is not None:
             finalizer()
 
-    def _detail_client(self) -> httpx.Client:
+    def _vacancy_routes(self) -> Routes:
         with self._client_lock:
-            if self._client is None:
+            # Made on first use: ``retry_routes`` is set after construction.
+            if self._routes is None:
                 # The proxy the listing's fetcher takes: the given one, else the
                 # environment's; "" is a direct connection whatever the environment says.
-                proxy = self.proxy if self.proxy is not None else proxy_url_from_env()
-                self._client = httpx.Client(
+                own = self.proxy if self.proxy is not None else proxy_url_from_env()
+                self._routes = Routes(f"Pandapé ({self.company_slug})", own, self.retry_routes)
+            return self._routes
+
+    def _detail_client(self) -> tuple[int, httpx.Client]:
+        """The place of the address in use, for :meth:`Routes.move_on`, and its client."""
+        used, address = self._vacancy_routes().current()
+        with self._client_lock:
+            client = self._clients.get(address)
+            if client is None:
+                client = self._clients[address] = httpx.Client(
                     timeout=self.timeout,
-                    proxy=proxy or None,
-                    trust_env=proxy != "",
                     headers=type(self).default_headers,
                     follow_redirects=True,
+                    **client_options(address),
                 )
-                self._client_finalizer = weakref.finalize(self, self._client.close)
-            return self._client
+                if self._client_finalizer is None:
+                    self._client_finalizer = weakref.finalize(self, _close_clients, self._clients)
+            return used, client
 
-    def _get(self, url: str) -> httpx.Response:
-        client = self._detail_client()
+    def _get(self, url: str) -> tuple[int, httpx.Response]:
+        """The place of the address that answered, and ``url``'s page."""
         for attempt in range(1, DETAIL_ATTEMPTS + 1):
+            used, client = self._detail_client()
             delay = DETAIL_RETRY_DELAY * 2 ** (attempt - 1)
             try:
                 response = client.get(url)
@@ -282,9 +302,13 @@ class PandapeScraper(BaseScraper):
                     raise ScraperError(
                         f"Pandapé ({self.company_slug}): {url} failed after {attempt} attempts: {error}"
                     ) from error
+                if self._vacancy_routes().move_on(used, url, f"failed: {type(error).__name__}"):
+                    continue
             else:
                 if response.status_code not in _PASSING or attempt == DETAIL_ATTEMPTS:
-                    return response
+                    return used, response
+                if self._vacancy_routes().move_on(used, url, f"returned {response.status_code}"):
+                    continue
                 delay = retry_after_wait(
                     response.headers, delay,
                     f"Pandapé ({self.company_slug}): {url} returned {response.status_code}",
@@ -405,6 +429,7 @@ class PandapeScraper(BaseScraper):
             await fill_missing(jobs, lambda job: self._detail(fetch, job), DETAIL_CONCURRENCY)
 
     async def _detail(self, fetch: Fetcher, job: Job) -> None:
+        paused, moved = 0.0, False
         for pause in (*REFUSAL_PAUSES, None):
             response = await fetch.request(
                 "GET", str(job.url), handled=_MISSING | {_REFUSED},
@@ -412,20 +437,27 @@ class PandapeScraper(BaseScraper):
             if response.status_code != _REFUSED:
                 break
             if pause is None:
-                raise self._still_refused(str(job.url), REFUSAL_PAUSES)
+                raise self._still_refused(str(job.url), None if moved else paused)
+            if fetch.rotate(str(job.url), "returned 403", response.route):
+                moved = True
+                continue
             logger.warning(
                 "Pandapé (%s): %s returned 403; reading it again in %.0fs",
                 self.company_slug, job.url, pause,
             )
             await asyncio.sleep(pause)
+            paused += pause
         if response.status_code == 200:
             self._read_vacancy(job, response.text)
 
-    def _still_refused(self, url: str, pauses: tuple[float, ...]) -> ScraperError:
-        return ScraperError(
-            f"Pandapé ({self.company_slug}): {url} returned 403 "
-            f"after pausing {sum(pauses):.0f}s for the refusal to lift"
+    def _still_refused(self, url: str, paused: float | None) -> ScraperError:
+        """``paused``: the seconds waited for the refusal to lift; ``None``
+        when each try went out through the next address."""
+        how = (
+            "on every try, each through the next address" if paused is None
+            else f"after pausing {paused:.0f}s for the refusal to lift"
         )
+        return ScraperError(f"Pandapé ({self.company_slug}): {url} returned 403 {how}")
 
     async def _list_request(
         self,
@@ -436,18 +468,23 @@ class PandapeScraper(BaseScraper):
         handled: frozenset[int] = frozenset(),
     ) -> FetchResponse:
         handled = handled | {_REFUSED}
+        paused, moved = 0.0, False
         for pause in LIST_REFUSAL_PAUSES:
             response = await fetch.request(method, url, params=params, handled=handled)
             if response.status_code != _REFUSED:
                 return response
+            if fetch.rotate(url, "returned 403", response.route):
+                moved = True
+                continue
             logger.warning(
                 "Pandapé (%s): %s returned 403; reading it again in %.0fs",
                 self.company_slug, url, pause,
             )
             await asyncio.sleep(pause)
+            paused += pause
         response = await fetch.request(method, url, params=params, handled=handled)
         if response.status_code == _REFUSED:
-            raise self._still_refused(url, LIST_REFUSAL_PAUSES)
+            raise self._still_refused(url, None if moved else paused)
         return response
 
     def _read_vacancy(self, job: Job, page: str) -> None:
@@ -495,6 +532,11 @@ async def _together(reads: Iterable[Coroutine[Any, Any, _Page]]) -> list[_Page]:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def _close_clients(clients: dict[str | None, httpx.Client]) -> None:
+    for client in list(clients.values()):
+        client.close()
 
 
 def _facts(card: Node) -> dict[str, Any]:

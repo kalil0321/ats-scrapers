@@ -976,6 +976,9 @@ class EuresScraper(BaseScraper):
         #   corpus when the previous code treated 307 as terminal.
         #   (Retry budget/backoff read the fetch-module defaults at
         #   call time, same as the Fetcher itself.)
+        #
+        # Both go out again at once through the fetcher's next route when
+        # it has one, as the Fetcher sends a 429/5xx.
         retries = fetch_mod.DEFAULT_RETRIES
         for attempt in range(1, retries + 1):
             async with sem:
@@ -998,6 +1001,8 @@ class EuresScraper(BaseScraper):
                     f"{retries} retries for {base} page={page}"
                 )
             if r.status_code in (307, 400):
+                if fetcher.rotate(API_URL, f"returned {r.status_code}", r.route):
+                    continue
                 await asyncio.sleep(fetch_mod.retry_after_wait(
                     r.headers,
                     min(

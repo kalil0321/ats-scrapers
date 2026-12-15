@@ -23,7 +23,8 @@ Every site is served by the same BITE servers. ``pacer`` spaces each request,
 every try included, shared with any other scraper given the same pacer: to
 count all sites together, group every host, e.g.
 ``HostPacer(rate, key=lambda _host: "")``. A 429's ``Retry-After`` holds the
-whole pacer.
+whole pacer. With ``retry_routes``, a refused or failed try is made again at
+once through the next address instead, and the pacer is not held.
 """
 
 from __future__ import annotations
@@ -349,15 +350,21 @@ class BiteScraper(BaseScraper):
         for attempt in range(1, PACED_ATTEMPTS + 1):
             last = attempt == PACED_ATTEMPTS
             await self.pacer.wait(url)
+            route = fetch.route
             try:
                 response = await fetch.request("GET", url, handled=handled | _AGAIN)
             except RetryExhaustedError:
                 # No answer (connection failed): tried again, unless it was the last try.
                 if last:
                     raise
+                fetch.rotate(url, "got no answer", route)
                 continue
             if response.status_code not in _AGAIN:
                 return response
+            if not last and fetch.rotate(url, f"returned {response.status_code}", response.route):
+                # Not held: the pacer spaces this scraper's requests through
+                # every address, and the wait asked is for the one left.
+                continue
             seconds = _retry_after(response.headers)
             if response.status_code == 429 and seconds is not None:
                 # Held on the last try too: the other sites behind this pacer wait.

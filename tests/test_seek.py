@@ -18,6 +18,7 @@ import asyncio
 import re
 from datetime import UTC, datetime
 
+import httpx
 import pytest
 
 from ats_scrapers.exceptions import ScraperError
@@ -532,6 +533,52 @@ def test_a_page_asked_to_wait_long_fails_at_once(httpx_mock, monkeypatch) -> Non
     with pytest.raises(ScraperError, match=r"returned 429 .* asked to retry after 3,600s"):
         SeekScraper("au").fetch()
     assert len(httpx_mock.get_requests()) == 1
+
+
+def test_a_refused_page_goes_out_again_at_once_through_the_next_route(
+    httpx_mock, monkeypatch,
+) -> None:
+    import ats_scrapers.scrapers.seek as seek
+
+    monkeypatch.setattr(seek, "MAX_RETRIES", 3)
+    sent: list[tuple[str, str | None]] = []
+
+    class Recording(httpx.AsyncClient):
+        def __init__(self, **kwargs) -> None:
+            self.route = kwargs["proxy"]
+            super().__init__(**kwargs)
+
+        async def send(self, request: httpx.Request, **kwargs) -> httpx.Response:
+            sent.append((request.url.params["page"], self.route))
+            return await super().send(request, **kwargs)
+
+    monkeypatch.setattr(seek.httpx, "AsyncClient", Recording)
+    sleeps: list[float] = []
+
+    async def record(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", record)
+    httpx_mock.add_response(
+        url=_search_url("au.seek.com", "AU-Main", 1),
+        status_code=429,
+        headers={"Retry-After": "3600"},
+    )
+    httpx_mock.add_response(
+        url=_search_url("au.seek.com", "AU-Main", 1),
+        json=_page([_au_job(id=f"p1-{i}") for i in range(100)], total=150),
+    )
+    httpx_mock.add_response(
+        url=_search_url("au.seek.com", "AU-Main", 2),
+        json=_page([_au_job(id=f"p2-{i}") for i in range(50)], total=150),
+    )
+    scraper = SeekScraper("au", proxy="http://a.test:1")
+    scraper.retry_routes = ["http://b.test:1"]
+
+    assert len(scraper.fetch()) == 150
+    # The next page stays on the route that answered.
+    assert sent == [("1", "http://a.test:1"), ("1", "http://b.test:1"), ("2", "http://b.test:1")]
+    assert sleeps == []
 
 
 def test_batch_failure_cancels_sibling_tasks(monkeypatch) -> None:

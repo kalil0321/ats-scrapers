@@ -1181,3 +1181,153 @@ def test_country_is_switzerland_unless_the_posting_is_abroad(place, regions, cou
     job = JobsChScraper("any", query_seeds=())._parse(item)
     assert job is not None
     assert job.country_iso == country
+
+
+# --- moving to another route instead of waiting ---------------------------
+
+
+def _no_long_sleeps(monkeypatch) -> list[float]:
+    """Record asyncio sleeps; one past a second fails the test at once."""
+    real_sleep = asyncio.sleep
+    slept: list[float] = []
+
+    async def sleep(delay: float, *args: Any) -> Any:
+        slept.append(delay)
+        if delay > 1:
+            raise AssertionError(f"slept {delay}s")
+        return await real_sleep(delay, *args)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    return slept
+
+
+def test_a_block_on_one_address_is_never_waited_out_past_the_cap(monkeypatch) -> None:
+    from ats_scrapers.fetch import MAX_RETRY_AFTER
+    from ats_scrapers.scrapers import jobsch
+
+    # The real pauses, not the suite's zeroed ones.
+    monkeypatch.undo()
+    throttle = jobsch._Throttle()
+    pauses = []
+    while not throttle.spent:
+        pauses.append(throttle.pause())
+
+    assert pauses
+    assert max(pauses) <= MAX_RETRY_AFTER
+
+
+def test_a_page_refused_on_its_route_is_read_through_another_at_once(
+    httpx_mock, _tagged_routes, monkeypatch,
+) -> None:
+    from ats_scrapers.scrapers import jobsch
+
+    monkeypatch.setattr(jobsch, "BLOCK_PAUSES", (30.0, 60.0))
+    _no_long_sleeps(monkeypatch)
+    blocked, other = _SPREAD[:2]
+    serve = _ordered_by_route(_dated_docs(100), ascending=blocked)
+    # The route that answered the first page refuses one of its other pages.
+    respond = _by_route(serve, lambda route, count: route == blocked and count == 2)
+    httpx_mock.add_callback(respond, url=_API_RE, is_reusable=True)
+
+    jobs = JobsChScraper("any", include_descriptions=False, proxies=[blocked, other]).fetch()
+
+    assert len(jobs) == 100
+    routes = _search_routes(httpx_mock)
+    assert routes[0] == blocked
+    assert blocked not in routes[routes.index(other):]
+
+
+@pytest.mark.parametrize("refusal", [403, 503])
+def test_without_proxies_the_search_fails_over_to_the_next_retry_route_and_stays(
+    httpx_mock, _tagged_routes, monkeypatch, refusal,
+) -> None:
+    from ats_scrapers.scrapers import jobsch
+
+    monkeypatch.setattr(jobsch, "BLOCK_PAUSES", (30.0, 60.0))
+    _no_long_sleeps(monkeypatch)
+    own, first, second = _SPREAD
+    asked: list[str] = []
+    serve = _fake_search(_dated_docs(100))
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        route = request.headers["X-Route"]
+        asked.append(route)
+        if route == own and asked.count(own) > 1:
+            return httpx.Response(refusal, text="<html>blocked</html>")
+        return serve(request)
+
+    httpx_mock.add_callback(respond, url=_API_RE, is_reusable=True)
+    scraper = JobsChScraper("any", include_descriptions=False, proxy=own)
+    scraper.retry_routes = [first, own, second]
+
+    jobs = scraper.fetch()
+
+    assert len(jobs) == 100
+    assert asked[0] == own
+    assert set(asked[asked.index(first):]) == {first}
+    assert second not in asked
+
+
+@pytest.mark.parametrize("failure", [503, httpx.ConnectError("proxy down")])
+def test_a_search_request_that_fails_on_one_route_goes_out_through_another_at_once(
+    httpx_mock, _tagged_routes, monkeypatch, failure,
+) -> None:
+    slept = _no_long_sleeps(monkeypatch)
+    serve = _fake_search(_dated_docs(100))
+    failed: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.headers["X-Route"] == _SPREAD[0] and not failed:
+            failed.append(request.headers["X-Route"])
+            if isinstance(failure, Exception):
+                raise failure
+            return httpx.Response(failure)
+        return serve(request)
+
+    httpx_mock.add_callback(respond, url=_API_RE, is_reusable=True)
+
+    jobs = JobsChScraper("any", include_descriptions=False, proxies=_SPREAD[:2]).fetch()
+
+    assert len(jobs) == 100
+    assert _search_routes(httpx_mock)[:2] == list(_SPREAD[:2])
+    assert all(delay < 0.01 for delay in slept)
+
+
+def test_the_last_open_route_sends_a_failed_request_again_after_a_short_backoff(
+    httpx_mock, _tagged_routes, monkeypatch,
+) -> None:
+    slept = _no_long_sleeps(monkeypatch)
+    serve = _fake_search(_dated_docs(100))
+    refused: list[str] = []
+    failed: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        route = request.headers["X-Route"]
+        if route == _SPREAD[0]:
+            refused.append(route)
+            return httpx.Response(403)
+        if refused and not failed:
+            failed.append(route)
+            return httpx.Response(503)
+        return serve(request)
+
+    httpx_mock.add_callback(respond, url=_API_RE, is_reusable=True)
+
+    jobs = JobsChScraper("any", include_descriptions=False, proxies=_SPREAD[:2]).fetch()
+
+    assert len(jobs) == 100
+    assert failed == [_SPREAD[1]]
+    assert all(delay <= 30 for delay in slept)
+
+
+def test_without_proxies_a_detail_refused_directly_is_read_through_a_retry_route(
+    httpx_mock, _tagged_routes,
+) -> None:
+    scraper = JobsChScraper("any")
+    scraper.retry_routes = ["", _SPREAD[0]]
+    job = scraper._parse(_doc(job_id="detail-test", title="One"))
+    httpx_mock.add_response(url=_DETAIL, match_headers={"X-Route": "direct"}, status_code=403)
+    httpx_mock.add_response(url=_DETAIL, match_headers={"X-Route": _SPREAD[0]}, json=_DETAIL_BODY)
+
+    assert scraper.get_description(job) == "Read it."
+    assert _detail_routes(httpx_mock) == ["direct", _SPREAD[0]]

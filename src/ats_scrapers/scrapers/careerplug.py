@@ -15,7 +15,9 @@ the one a single-job site is read from included, and holds back the pages
 for as long as a 429 asks. The page a posting page forwards to is not paced
 on its own: the site counts the two as one read. To count the sites of one
 address together, share one pacer grouping every host, e.g.
-``HostPacer(rate, key=lambda _host: "")``.
+``HostPacer(rate, key=lambda _host: "")``. With ``retry_routes``, a refused
+or failed attempt is made again at once through the next address instead,
+and the pacer is not held.
 """
 
 from __future__ import annotations
@@ -310,15 +312,21 @@ class CareerPlugScraper(BaseScraper):
             last = attempt >= POSTING_ATTEMPTS
             attempt += 1
             await self.pacer.wait(url)
+            route = fetch.route
             try:
                 response = await fetch.request("GET", url, handled=_GONE | _AGAIN)
             except RetryExhaustedError:
                 # No answer (connection failed): tried again, unless it was the last try.
                 if last:
                     raise
+                fetch.rotate(url, "got no answer", route)
                 continue
             if response.status_code not in _AGAIN:
                 return response
+            if not last and fetch.rotate(url, f"returned {response.status_code}", response.route):
+                # Not held: the pacer spaces this scraper's requests through
+                # every address, and the wait asked is for the one left.
+                continue
             seconds = retry_after_seconds(response.headers)
             if response.status_code == 429 and seconds is not None:
                 # Held on the last try too: the other pages behind this pacer wait.

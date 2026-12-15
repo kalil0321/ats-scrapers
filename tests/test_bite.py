@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import socket
 from datetime import UTC, datetime
 
@@ -210,6 +211,51 @@ def test_a_paced_site_that_asks_a_long_wait_fails_at_once(httpx_mock) -> None:
 
     # The other sites behind the pacer wait no longer than a minute.
     assert pacer.held == [(PAGE_A, 60.0)]
+
+
+def test_a_refused_try_goes_out_again_at_once_through_the_next_route(httpx_mock, monkeypatch) -> None:
+    monkeypatch.setattr(bite, "DETAIL_CONCURRENCY", 1)
+    pacer = _CountingPacer()
+    scraper = BiteScraper(SITE, proxy="http://a.test:1", pacer=pacer)  # type: ignore[arg-type]
+    scraper.retry_routes = ["http://b.test:1"]
+    fetchers = []
+    make = scraper.make_fetcher
+
+    def keep(**overrides):
+        fetchers.append(make(**overrides))
+        return fetchers[-1]
+
+    monkeypatch.setattr(scraper, "make_fetcher", keep)
+    sent: list[tuple[str, str | None]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        sent.append((url, fetchers[-1].proxy))
+        if url == SITEMAP:
+            return httpx.Response(200, text=_sitemap(PAGE_A, PAGE_B))
+        if len(sent) == 2:
+            return httpx.Response(429, headers={"Retry-After": "30"})
+        return httpx.Response(200, text=_posting(HASH_A if url == PAGE_A else HASH_B))
+
+    httpx_mock.add_callback(answer, url=re.compile(rf"^{re.escape(SITE)}/"), is_reusable=True)
+    sleeps: list[float] = []
+
+    async def record(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", record)
+
+    assert len(scraper.fetch()) == 2
+    # The next page stays on the route that answered.
+    assert sent == [
+        (SITEMAP, "http://a.test:1"),
+        (PAGE_A, "http://a.test:1"),
+        (PAGE_A, "http://b.test:1"),
+        (PAGE_B, "http://b.test:1"),
+    ]
+    assert sleeps == []
+    # The wait was asked of the route left behind: the pacer is not held.
+    assert pacer.held == []
 
 
 def test_lists_a_posting_once_and_only_on_its_own_host(httpx_mock) -> None:

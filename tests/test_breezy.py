@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 
+import httpx
 import pytest
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
@@ -214,6 +216,40 @@ def test_5xx_exhausts_retries(monkeypatch, httpx_mock) -> None:
     httpx_mock.add_response(url=URL, status_code=502, is_reusable=True)
     with pytest.raises(ScraperError, match="502"):
         BreezyScraper("acme").fetch()
+
+
+def test_a_refused_listing_goes_out_again_at_once_through_the_next_route(
+    httpx_mock, monkeypatch,
+) -> None:
+    sleeps: list[float] = []
+
+    async def record(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", record)
+    scraper = BreezyScraper("acme", proxy="http://a.test:1", include_descriptions=False)
+    scraper.retry_routes = ["http://b.test:1"]
+    fetchers = []
+    make = scraper.make_fetcher
+
+    def keep(**overrides):
+        fetchers.append(make(**overrides))
+        return fetchers[-1]
+
+    monkeypatch.setattr(scraper, "make_fetcher", keep)
+    sent: list[str | None] = []
+
+    def listing(request: httpx.Request) -> httpx.Response:
+        sent.append(fetchers[-1].proxy)
+        if len(sent) == 1:
+            return httpx.Response(403)
+        return httpx.Response(200, json=[_position()])
+
+    httpx_mock.add_callback(listing, url=URL, is_reusable=True)
+
+    assert len(scraper.fetch()) == 1
+    assert sent == ["http://a.test:1", "http://b.test:1"]
+    assert sleeps == []
 
 
 def test_malformed_json_raises_clean_error(httpx_mock) -> None:

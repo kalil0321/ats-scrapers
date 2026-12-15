@@ -58,6 +58,7 @@ from collections.abc import (
     Sequence,
 )
 from datetime import UTC, datetime
+from types import TracebackType
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -65,7 +66,7 @@ import httpx
 from pydantic import HttpUrl
 
 from ats_scrapers.exceptions import ScraperError
-from ats_scrapers.fetch import HostPacer
+from ats_scrapers.fetch import MAX_RETRY_AFTER, HostPacer
 from ats_scrapers.models import (
     ATSType,
     EducationRequirement,
@@ -113,19 +114,19 @@ RETRY_BASE_DELAY = 2.0
 RETRY_JITTER = 0.5  # ± fraction added to each backoff so concurrent
 # retries don't synchronize and re-trigger the WAF in lockstep.
 # The gateway refuses single requests with 403 while the requests around them
-# go through, and accepts the same request again later. A refused page waits
-# with backoff capped at RETRY_MAX_DELAY, about 16 minutes over
-# MAX_BLOCKED_ATTEMPTS, without holding a request slot, so other pages go on.
-# The scrape still fails closed when one page is refused that long or the run
-# meets MAX_TRANSIENT_FAILURES, as it does when the API is down.
+# go through, and accepts the same request again later. A refused page goes out
+# again at once through another route, without holding a request slot, so other
+# pages go on. With one route it waits with backoff, and fails once the next
+# wait would pass MAX_RETRY_AFTER. The scrape still fails closed when one page
+# is refused MAX_BLOCKED_ATTEMPTS times or the run meets MAX_TRANSIENT_FAILURES,
+# as it does when the API is down.
 MAX_BLOCKED_ATTEMPTS = 14
-RETRY_MAX_DELAY = 120.0
 MAX_TRANSIENT_FAILURES = 5_000
-# With several proxies, a route that met a 403 or a 429 rests this long, and
+# With several routes, a route that met a 403 or a 429 rests this long, and
 # requests go through the next route in the meantime.
 ROUTE_COOL_OFF = 300.0
-# A route that met a network error rests this long: a slow or dropped
-# connection says less about the address than a refusal.
+# A route that met a network or server error rests this long: it says less
+# about the address than a refusal.
 NETWORK_COOL_OFF = 30.0
 # Requests for one posting's detail before ``get_description`` gives up on it.
 DETAIL_ATTEMPTS = 3
@@ -265,8 +266,9 @@ REGION_COVER_TOLERANCE = 0.002
 class _PageFetchExhaustedError(ScraperError):
     """Internal signal that ``_fetch_page`` exhausted its retry budget on
     a *transient* failure class (403 / 429 / 5xx or a network error that
-    lasted MAX_BLOCKED_ATTEMPTS, or more than MAX_TRANSIENT_FAILURES of them
-    in one run).
+    lasted MAX_BLOCKED_ATTEMPTS, or with one route until the next wait would
+    pass MAX_RETRY_AFTER, or more than MAX_TRANSIENT_FAILURES of them in one
+    run).
 
     Distinguished from ``ScraperError`` so logs preserve the retry-exhausted
     failure class. It is deliberately not swallowed: publishing a partial
@@ -314,6 +316,15 @@ def _pick_route(resting_until: list[float]) -> int:
         if until <= now:
             return index
     return min(range(len(resting_until)), key=resting_until.__getitem__)
+
+
+def _roll(resting_until: list[float], active: int) -> int:
+    """``active`` while it is not resting, else the next route after it that
+    is not, else the one whose rest ends first."""
+    now = time.monotonic()
+    turn = [(active + step) % len(resting_until) for step in range(len(resting_until))]
+    awake = (index for index in turn if resting_until[index] <= now)
+    return next(awake, min(turn, key=resting_until.__getitem__))
 
 
 def _route_awake(resting_until: list[float]) -> bool:
@@ -392,6 +403,8 @@ class _Routes(httpx.AsyncBaseTransport):
             raise
         if response.status_code in (403, 429):
             self._rest(index)
+        elif response.status_code >= 500:
+            self._rest(index, NETWORK_COOL_OFF)
         # HTTPX reads the body after this returns.
         if isinstance(response.stream, httpx.AsyncByteStream):
             response.stream = _RouteBody(
@@ -408,6 +421,59 @@ class _Routes(httpx.AsyncBaseTransport):
             await transport.aclose()
 
 
+class _Failover(httpx.AsyncClient):
+    """Sends every request through one route until it refuses one, answers
+    with a server error or fails, then through the next one not resting.
+    ``None`` reads the proxy from the environment, ``""`` is a direct
+    connection. ``resting_until`` is shared with the scraper's detail reads."""
+
+    def __init__(
+        self, routes: list[str | None], resting_until: list[float], *, timeout: float
+    ) -> None:
+        # The clients of the routes send the requests, never this one's own.
+        super().__init__(timeout=timeout, trust_env=False)
+        self._routes = routes
+        self._resting_until = resting_until
+        self._clients: dict[int, httpx.AsyncClient] = {}
+        self._active = 0
+
+    def _route_client(self, index: int) -> httpx.AsyncClient:
+        client = self._clients.get(index)
+        if client is None:
+            route = self._routes[index]
+            client = self._clients[index] = httpx.AsyncClient(
+                timeout=self.timeout, proxy=route or None, trust_env=route is None
+            )
+        return client
+
+    async def send(self, request: httpx.Request, **kwargs: Any) -> httpx.Response:
+        index = self._active = _roll(self._resting_until, self._active)
+        request.extensions["route"] = index
+        try:
+            response = await self._route_client(index).send(request, **kwargs)
+        except httpx.TransportError:
+            _rest_route(self._resting_until, index, NETWORK_COOL_OFF)
+            raise
+        if response.status_code in (403, 429):
+            _rest_route(self._resting_until, index)
+        elif response.status_code >= 500:
+            _rest_route(self._resting_until, index, NETWORK_COOL_OFF)
+        return response
+
+    async def aclose(self) -> None:
+        for client in self._clients.values():
+            await client.aclose()
+        await super().aclose()
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None = None,
+        exc_value: BaseException | None = None,
+        traceback: TracebackType | None = None,
+    ) -> None:
+        await self.aclose()
+
+
 @ScraperRegistry.register(ATSType.BUNDESAGENTUR)
 class BundesagenturScraper(BaseScraper):
     """Bundesagentur für Arbeit (DE) jobs API. Single-source scraper —
@@ -419,6 +485,10 @@ class BundesagenturScraper(BaseScraper):
     reads each detail through the route whose pacer would start it first;
     without, through the first route not resting. ``pacers`` needs
     ``include_descriptions=False``: the listing reads no detail itself then.
+
+    With one route, ``retry_routes`` are the routes to fail over to: the
+    listing and the details keep to one route until it refuses a request or
+    fails, then move to the next one.
     """
 
     ats = ATSType.BUNDESAGENTUR
@@ -468,6 +538,8 @@ class BundesagenturScraper(BaseScraper):
         self._resting_until = [0.0] * len(self.proxies)
         self._pacers = list(pacers) if pacers is not None else None
         self._turns = itertools.count()
+        # The route details go through while failing over.
+        self._detail_active = 0
         # Retried 403 / 429 / 5xx responses by status, and network errors by
         # exception name, for the last run.
         self.transient_failures: Counter[str] = Counter()
@@ -506,6 +578,7 @@ class BundesagenturScraper(BaseScraper):
     def _read_detail(self, reference: str) -> dict[str, Any] | None:
         encoded = base64.b64encode(reference.encode()).decode()
         url = DETAIL_URL_TEMPLATE.format(encoded_ref=encoded)
+        routes = self._routes()
         failure = ""
         retry_after: str | None = None
         attempts = 0
@@ -514,13 +587,14 @@ class BundesagenturScraper(BaseScraper):
         handed_over = 0
         while True:
             index = self._detail_route(url)
-            pacer = self._pacers[index] if self._pacers else None
+            # Failing over, the one route's pacer paces whichever route carries details.
+            pacer = self._pacers[min(index, len(self._pacers) - 1)] if self._pacers else None
             if pacer is not None:
                 pacer.wait_sync(url)
                 # The route may have started resting while this waited.
                 if (
                     self._resting_until[index] > time.monotonic()
-                    and handed_over < len(self.proxies) - 1
+                    and handed_over < len(routes) - 1
                     and _route_awake(self._resting_until)
                 ):
                     handed_over += 1
@@ -534,7 +608,7 @@ class BundesagenturScraper(BaseScraper):
                 failure, retry_after = type(exc).__name__, None
                 with self._detail_lock:
                     self.detail_failures[failure] += 1
-                if handed_over < len(self.proxies) - 1 and _route_awake(
+                if handed_over < len(routes) - 1 and _route_awake(
                     self._resting_until
                 ):
                     handed_over += 1
@@ -553,8 +627,11 @@ class BundesagenturScraper(BaseScraper):
                     except ValueError:
                         return None
                     return detail if isinstance(detail, dict) else None
-                if response.status_code in (403, 429):
-                    _rest_route(self._resting_until, index)
+                _rest_route(
+                    self._resting_until,
+                    index,
+                    ROUTE_COOL_OFF if response.status_code in (403, 429) else NETWORK_COOL_OFF,
+                )
                 failure = str(response.status_code)
                 retry_after = response.headers.get("Retry-After")
                 with self._detail_lock:
@@ -565,13 +642,39 @@ class BundesagenturScraper(BaseScraper):
                     f"Bundesagentur refused the detail of {reference} "
                     f"{DETAIL_ATTEMPTS} times (last: {failure})"
                 )
-            time.sleep(_retry_delay(attempts, retry_after))
+            if len(routes) > 1 and _route_awake(self._resting_until):
+                # The route rests: the next attempt goes through another one at once.
+                continue
+            delay = _retry_delay(attempts, retry_after)
+            if delay is None:
+                raise ScraperError(
+                    f"Bundesagentur refused the detail of {reference} {attempts} "
+                    f"times (last: {failure}); the next wait passes "
+                    f"{MAX_RETRY_AFTER:.0f}s"
+                )
+            time.sleep(delay)
+
+    def _routes(self) -> list[str | None]:
+        """``proxies`` when there are several, else the one route and then the
+        ``retry_routes`` to fail over to (``""`` is a direct connection)."""
+        if len(self.proxies) > 1:
+            return self.proxies
+        own = self.proxies[0]
+        others = dict.fromkeys(self.retry_routes or ())
+        routes = [own, *(route for route in others if route != own)]
+        if len(self._resting_until) != len(routes):
+            self._resting_until[:] = [0.0] * len(routes)
+        return routes
 
     def _detail_route(self, url: str) -> int:
         """The route not resting whose pacer would start ``url`` first, ties
         taking turns; the one whose rest ends first when all rest. Without
-        pacers, the first route not resting."""
-        if self._pacers is None or len(self.proxies) == 1:
+        pacers, the first route not resting. Failing over, the route that
+        carried the last detail while it is not resting."""
+        if len(self.proxies) == 1:
+            self._detail_active = _roll(self._resting_until, self._detail_active)
+            return self._detail_active
+        if self._pacers is None:
             return _pick_route(self._resting_until)
         pacers = self._pacers
         start = next(self._turns) % len(self.proxies)
@@ -595,7 +698,7 @@ class BundesagenturScraper(BaseScraper):
             client = self._detail_clients.get(index)
             if client is None:
                 limits = httpx.Limits(keepalive_expiry=DETAIL_KEEPALIVE_SECONDS)
-                if self.proxies == [None]:
+                if self.proxies == [None] and index == 0:
                     client = httpx.Client(timeout=self.timeout, limits=limits)
                 else:
                     # An explicit transport: a direct route stays direct
@@ -603,7 +706,7 @@ class BundesagenturScraper(BaseScraper):
                     client = httpx.Client(
                         timeout=self.timeout,
                         transport=httpx.HTTPTransport(
-                            proxy=self.proxies[index], limits=limits
+                            proxy=self._routes()[index] or None, limits=limits
                         ),
                     )
                 self._detail_finalizers.append(weakref.finalize(self, client.close))
@@ -611,6 +714,9 @@ class BundesagenturScraper(BaseScraper):
             return client
 
     def _client(self) -> httpx.AsyncClient:
+        routes = self._routes()
+        if len(self.proxies) < len(routes):
+            return _Failover(routes, self._resting_until, timeout=self.timeout)
         if self.proxies == [None]:
             return httpx.AsyncClient(timeout=self.timeout)
         return httpx.AsyncClient(
@@ -1122,12 +1228,13 @@ class BundesagenturScraper(BaseScraper):
                     return _checked_payload(r, params)
                 except (ScraperError, ValueError) as exc:
                     invalid_payloads += 1
-                    if invalid_payloads >= MAX_RETRIES:
+                    delay = _retry_delay(invalid_payloads)
+                    if invalid_payloads >= MAX_RETRIES or delay is None:
                         raise ScraperError(
                             "Bundesagentur returned an invalid 200 payload for "
-                            f"{params} after {MAX_RETRIES} retries: {exc}"
+                            f"{params} after {invalid_payloads} retries: {exc}"
                         ) from exc
-                await asyncio.sleep(_retry_delay(invalid_payloads))
+                await asyncio.sleep(delay)
                 continue
             if r is not None and r.status_code == 400:
                 raise ScraperError(
@@ -1154,8 +1261,18 @@ class BundesagenturScraper(BaseScraper):
                     f"Bundesagentur returned {r.status_code} for {params} "
                     f"after {transient_attempts} attempts"
                 )
+            if len(self._routes()) > 1 and _route_awake(self._resting_until):
+                # The route rests: another one carries the request at once.
+                continue
             retry_after = r.headers.get("Retry-After") if r is not None else None
-            await asyncio.sleep(_retry_delay(transient_attempts, retry_after))
+            delay = _retry_delay(transient_attempts, retry_after)
+            if delay is None:
+                failure = f"returned {r.status_code}" if r is not None else repr(network_error)
+                raise _PageFetchExhaustedError(
+                    f"Bundesagentur {failure} for {params} after {transient_attempts} "
+                    f"attempts; the next wait passes {MAX_RETRY_AFTER:.0f}s"
+                ) from network_error
+            await asyncio.sleep(delay)
 
     def _count_transient_failure(
         self,
@@ -1424,16 +1541,19 @@ def _is_transient(status: int) -> bool:
     return status in (403, 429) or 500 <= status < 600
 
 
-def _retry_delay(attempt: int, retry_after: str | None = None) -> float:
+def _retry_delay(attempt: int, retry_after: str | None = None) -> float | None:
     """Backoff before retry ``attempt + 1``, jittered so concurrent retries
-    don't fall back into step, and at most RETRY_MAX_DELAY, a Retry-After
-    included."""
+    don't fall back into step, and at most MAX_RETRY_AFTER. ``None`` when the
+    backoff or a Retry-After passes it: the request is not held that long on
+    one address."""
     if retry_after and retry_after.isdigit():
         base = float(retry_after)
     else:
-        base = min(RETRY_BASE_DELAY * (2 ** attempt), RETRY_MAX_DELAY)
+        base = RETRY_BASE_DELAY * (2 ** attempt)
+    if base > MAX_RETRY_AFTER:
+        return None
     jittered = base * (1 + random.uniform(-RETRY_JITTER, RETRY_JITTER))
-    return min(jittered, RETRY_MAX_DELAY)
+    return min(jittered, MAX_RETRY_AFTER)
 
 
 def _result_items(payload: dict[str, Any]) -> list[dict[str, Any]]:

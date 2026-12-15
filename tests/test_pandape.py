@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, date, datetime
 
+import httpx
 import pytest
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
@@ -587,7 +588,7 @@ def test_a_vacancy_page_still_refused_after_every_pause_fails_the_read(
     detail = "https://acme.pandape.infojobs.com.br/Detail/7"
     httpx_mock.add_response(url=detail, status_code=403, is_reusable=True)
 
-    with pytest.raises(ScraperError, match="returned 403 after pausing 510s"):
+    with pytest.raises(ScraperError, match="returned 403 after pausing 210s"):
         PandapeScraper("acme").fetch()
 
     assert pauses == list(pandape.REFUSAL_PAUSES)
@@ -636,6 +637,39 @@ def test_a_company_page_still_refused_after_every_pause_fails_the_read(
     assert not isinstance(caught.value, CompanyNotFoundError)
     assert pauses == list(pandape.LIST_REFUSAL_PAUSES)
     assert len(httpx_mock.get_requests(url=LIST_URL)) == len(pandape.LIST_REFUSAL_PAUSES) + 1
+
+
+def test_a_refused_page_goes_out_again_at_once_through_the_next_route(
+    httpx_mock, monkeypatch,
+) -> None:
+    pauses = _paused(monkeypatch)
+    scraper = PandapeScraper("acme", proxy="http://a.test:1", include_descriptions=False)
+    scraper.retry_routes = ["http://b.test:1"]
+    fetchers = []
+    make = scraper.make_fetcher
+
+    def keep(**overrides):
+        fetchers.append(make(**overrides))
+        return fetchers[-1]
+
+    monkeypatch.setattr(scraper, "make_fetcher", keep)
+    sent: list[tuple[str, str | None]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append((request.method, fetchers[-1].proxy))
+        if len(sent) == 1:
+            return httpx.Response(403)
+        if request.method == "GET":
+            return httpx.Response(200, text=_list([_card(1, "A")], last=False))
+        return httpx.Response(200, json=_more([_card(2, "B")], last=True, total=2))
+
+    httpx_mock.add_callback(answer, url=LIST_URL, is_reusable=True)
+    httpx_mock.add_callback(answer, method="POST", url=_page(2), is_reusable=True)
+
+    assert sorted(job.ats_id for job in scraper.fetch()) == ["1", "2"]
+    # The next page stays on the route that answered.
+    assert sent == [("GET", "http://a.test:1"), ("GET", "http://b.test:1"), ("POST", "http://b.test:1")]
+    assert pauses == []
 
 
 def test_a_refused_vacancy_page_is_read_again_when_its_description_is_asked_for(
@@ -788,6 +822,38 @@ def test_a_vacancy_page_that_keeps_failing_fails_its_description(httpx_mock, mon
     assert len(httpx_mock.get_requests(url=detail)) == pandape.DETAIL_ATTEMPTS
 
 
+def test_a_vacancy_refused_on_its_own_goes_out_again_at_once_through_the_next_route(
+    httpx_mock, monkeypatch,
+) -> None:
+    pauses = _paused(monkeypatch)
+    sent: list[tuple[str | None, bool]] = []
+    client = pandape.httpx.Client
+
+    class Recording(client):  # type: ignore[misc, valid-type]
+        def __init__(self, **kwargs) -> None:
+            self.route = (kwargs["proxy"], kwargs["trust_env"])
+            super().__init__(**kwargs)
+
+        def send(self, request, **kwargs):
+            sent.append(self.route)
+            return super().send(request, **kwargs)
+
+    monkeypatch.setattr(pandape.httpx, "Client", Recording)
+    first, second = (f"https://acme.pandape.infojobs.com.br/Detail/{job_id}" for job_id in (7, 8))
+    httpx_mock.add_response(url=first, status_code=403)
+    httpx_mock.add_response(url=first, status_code=503)
+    httpx_mock.add_response(url=first, text=_posting())
+    httpx_mock.add_response(url=second, text=_posting())
+    scraper = PandapeScraper("acme", proxy="http://a.test:1")
+    scraper.retry_routes = ["http://b.test:1", ""]
+
+    text = "Atender clientes.\xa0\nOrganizar a loja."
+    assert [scraper.get_description(_vacancy(job_id)) for job_id in (7, 8)] == [text, text]
+    # The next vacancy stays on the route that answered, here a direct one.
+    assert sent == [("http://a.test:1", True), ("http://b.test:1", True), (None, False), (None, False)]
+    assert pauses == []
+
+
 def test_a_vacancy_page_that_is_gone_gives_no_description(httpx_mock) -> None:
     httpx_mock.add_response(url="https://acme.pandape.infojobs.com.br/Detail/7", status_code=404)
 
@@ -842,9 +908,9 @@ def test_close_releases_the_open_client(httpx_mock) -> None:
     httpx_mock.add_response(url="https://acme.pandape.infojobs.com.br/Detail/7", text=_posting())
     scraper = PandapeScraper("acme")
     scraper.get_description(_vacancy())
-    client = scraper._client
-    assert client is not None and not client.is_closed
+    (client,) = scraper._clients.values()
+    assert not client.is_closed
 
     scraper.close()
 
-    assert client.is_closed and scraper._client is None
+    assert client.is_closed and not scraper._clients

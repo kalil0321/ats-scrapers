@@ -67,7 +67,8 @@ DETAIL_CONCURRENCY = 4
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 # 403 on the listing is edge-rate-limit (CF/Akamai-style) rather than a
 # real auth failure — the Fetcher would treat it as a hard block, so the
-# scraper takes it back unmapped and retries with backoff itself.
+# scraper takes it back unmapped and retries it itself: at once through the
+# next of ``retry_routes``, else after a backoff.
 _LISTING_HANDLED = _REDIRECT_STATUSES | {403}
 # Detail-page fetches are best-effort: any error status just keeps the
 # listing-derived row.
@@ -201,12 +202,14 @@ class BreezyScraper(BaseScraper):
             if response.status_code == 403:
                 # Edge-rate-limit (CF/Akamai-style) rather than a real
                 # auth failure — Breezy's public JSON endpoint is
-                # unauthenticated. Treat it as transient and back off.
+                # unauthenticated. Treat it as transient.
                 if attempt == retries:
                     raise ScraperError(
                         f"BreezyHR returned 403 for {self.company_slug} "
                         f"after {retries} retries"
                     )
+                if fetch.rotate(url, "returned 403", response.route):
+                    continue
                 await asyncio.sleep(fetch_layer.retry_after_wait(
                     response.headers,
                     min(

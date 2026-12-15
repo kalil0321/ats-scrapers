@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import re
 import time
 from datetime import UTC, datetime
 from itertools import pairwise
@@ -138,6 +140,58 @@ def test_a_page_refused_for_a_while_is_read_once_the_feed_answers(
     _feed(httpx_mock, [[_posting(1)], []])
 
     assert len(MyCareersFutureScraper("all").fetch()) == 1
+
+
+def _recorded_sleeps(monkeypatch) -> list[float]:
+    sleeps: list[float] = []
+
+    async def sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    return sleeps
+
+
+def test_a_refused_page_moves_to_the_next_address_at_once(httpx_mock, monkeypatch) -> None:
+    sleeps = _recorded_sleeps(monkeypatch)
+    scraper = MyCareersFutureScraper("all", proxy="http://a.test:1")
+    scraper.retry_routes = ["http://b.test:1"]
+    fetchers = []
+    make_fetcher = scraper.make_fetcher
+
+    def recorded(**overrides: object):
+        fetchers.append(make_fetcher(**overrides))
+        return fetchers[-1]
+
+    monkeypatch.setattr(scraper, "make_fetcher", recorded)
+    pages = [[_posting(number) for number in range(1, 101)], [_posting(101)], []]
+    sent: list[tuple[str, int]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        number = int(request.url.params["page"])
+        sent.append((fetchers[0].proxy, number))
+        if len(sent) == 1:
+            return httpx.Response(429)
+        return httpx.Response(200, json={"results": pages[number], "total": 101})
+
+    httpx_mock.add_callback(respond, url=re.compile(f"^{API}"), is_reusable=True)
+
+    assert len(scraper.fetch()) == 101
+    assert sent == [
+        ("http://a.test:1", 0), ("http://b.test:1", 0),
+        ("http://b.test:1", 1), ("http://b.test:1", 2),
+    ]
+    assert sleeps == []
+
+
+def test_with_one_address_a_wait_past_the_cap_fails_the_read(httpx_mock, monkeypatch) -> None:
+    sleeps = _recorded_sleeps(monkeypatch)
+    httpx_mock.add_response(url=f"{API}?limit=100&page=0", status_code=429, is_reusable=True)
+
+    with pytest.raises(ScraperError, match="returned 429"):
+        MyCareersFutureScraper("all").fetch()
+
+    assert sleeps == [15.0, 30.0, 60.0]
 
 
 def test_pages_are_requested_apart(httpx_mock, monkeypatch) -> None:
