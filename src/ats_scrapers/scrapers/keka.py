@@ -7,6 +7,11 @@ endpoints:
     GET /careers/api/organization/{portal}/careerportalinfo
     GET /careers/api/embedjobs/{portal}/active/{identifier}
 
+A portal page without the identifier (no logo, no embed script) lists the
+same jobs through the endpoint its own script reads:
+
+    GET /careers/api/jobs/{portal}/active
+
 The active-jobs response includes full descriptions, structured locations,
 publication dates, employment type, salary metadata, experience, skills, and
 employer requisition numbers.
@@ -40,6 +45,8 @@ _SCRIPT_IDENTIFIER_RE = re.compile(
     r"[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})",
     re.IGNORECASE,
 )
+# The section a portal page's own script fills with its active jobs.
+_JOBS_SECTION_RE = re.compile(r"""id=["']kh-jobs-section["']""")
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 # Keka sends an unknown tenant to TenantNotFound.html and a tenant whose
 # careers portal is switched off to 403.html.
@@ -184,6 +191,8 @@ class KekaScraper(BaseScraper):
             api_root = f"https://{self.host}/careers/api"
             jobs_request = fetch.get_json(
                 f"{api_root}/embedjobs/{self.portal}/active/{identifier}"
+                if identifier
+                else f"{api_root}/jobs/{self.portal}/active"
             )
             if self.company_name:
                 jobs_payload = await jobs_request
@@ -208,7 +217,7 @@ class KekaScraper(BaseScraper):
         self,
         payload: object,
         company: str,
-        identifier: str,
+        identifier: str | None,
     ) -> list[Job]:
         if not isinstance(payload, list):
             raise ScraperError(
@@ -237,7 +246,7 @@ class KekaScraper(BaseScraper):
         self,
         item: dict[str, Any],
         company: str,
-        identifier: str,
+        identifier: str | None,
     ) -> Job:
         job_id = _job_id(item.get("id"))
         title = _required_string(item, "title", host=self.host)
@@ -354,9 +363,13 @@ def _normalize_portal_url(value: str) -> tuple[str, str, str]:
     return portal_url, host, portal
 
 
-def _extract_identifier(html: str, host: str) -> str:
+def _extract_identifier(html: str, host: str) -> str | None:
+    """The portal identifier, or None for a portal page that fills its jobs
+    section itself."""
     match = _IDENTIFIER_RE.search(html) or _SCRIPT_IDENTIFIER_RE.search(html)
     if match is None:
+        if _JOBS_SECTION_RE.search(html):
+            return None
         raise ScraperError(
             f"Keka ({host}) careers page omitted its portal identifier"
         )

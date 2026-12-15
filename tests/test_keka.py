@@ -273,6 +273,26 @@ def test_missing_portal_identifier_fails_closed(httpx_mock) -> None:
         KekaScraper(PORTAL_URL).fetch()
 
 
+def test_portal_page_without_identifier_reads_its_own_jobs_endpoint(
+    httpx_mock,
+) -> None:
+    httpx_mock.add_response(
+        url=PORTAL_URL,
+        text='<html><body><div id="kh-jobs-section"></div></body></html>',
+    )
+    httpx_mock.add_response(
+        url="https://100.keka.com/careers/api/jobs/default/active",
+        json=[_job()],
+    )
+    httpx_mock.add_response(url=COMPANY_URL, json={"shortName": "Bright Future"})
+
+    job = KekaScraper(PORTAL_URL).fetch()[0]
+
+    assert job.ats_id == "100.keka.com:default:153027"
+    assert job.company == "Bright Future"
+    assert job.raw is not None and "portal_identifier" not in job.raw
+
+
 def test_404_maps_to_company_not_found(httpx_mock) -> None:
     httpx_mock.add_response(url=PORTAL_URL, status_code=404)
 
