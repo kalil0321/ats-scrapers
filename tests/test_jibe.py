@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from datetime import UTC, datetime
+from itertools import pairwise
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -24,6 +25,14 @@ from ats_scrapers.scrapers.jibe import (
 
 HOST = "careers.example.com"
 API = re.compile(r"^https://careers\.example\.com/api/jobs\?")
+ROBOTS = f"https://{HOST}/robots.txt"
+
+
+@pytest.fixture(autouse=True)
+def _robots(request, httpx_mock) -> None:
+    # Tests about robots.txt serve their own.
+    if "robots" not in request.node.name:
+        httpx_mock.add_response(url=ROBOTS, text="User-agent: *\nAllow: /\n", is_optional=True, is_reusable=True)
 
 
 def _posting(slug: str, **overrides) -> dict:
@@ -195,7 +204,7 @@ def test_walks_every_page(httpx_mock) -> None:
     assert len({job.ats_id for job in jobs}) == total
     pages = sorted(
         int(parse_qs(urlparse(str(r.url)).query)["page"][0])
-        for r in httpx_mock.get_requests()
+        for r in httpx_mock.get_requests(url=API)
     )
     assert pages == [1, 2, 3]
 
@@ -214,7 +223,7 @@ def test_walks_past_page_100_when_the_site_serves_it(httpx_mock) -> None:
     jobs = JibeScraper(HOST, include_descriptions=False).fetch()
 
     assert len(jobs) == total
-    assert len(httpx_mock.get_requests()) == 101
+    assert len(httpx_mock.get_requests(url=API)) == 101
 
 
 def _site(httpx_mock, postings: list[dict], *, served: int) -> list[dict[str, str]]:
@@ -504,3 +513,77 @@ def test_states_from_locations_sums_cities() -> None:
 
     assert _states_from_locations(payload) == [("Georgia", 8), ("Texas", 13)]
     assert _states_from_locations({}) == []
+
+
+def _fake_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    from ats_scrapers import fetch as fetch_module
+
+    now = [100.0]
+
+    async def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    monkeypatch.setattr(fetch_module.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(fetch_module.asyncio, "sleep", sleep)
+    return now
+
+
+def test_robots_crawl_delay_spaces_every_request_retries_included(httpx_mock, monkeypatch) -> None:
+    now = _fake_clock(monkeypatch)
+    starts: list[float] = []
+    total = PAGE_SIZE + 5
+
+    def robots(request: httpx.Request) -> httpx.Response:
+        starts.append(now[0])
+        return httpx.Response(200, text="User-agent: *\nAllow: /\ncrawl-delay: 5\n")
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        starts.append(now[0])
+        if len(starts) == 3:
+            return httpx.Response(503)
+        page = int(parse_qs(urlparse(str(request.url)).query)["page"][0])
+        rows = [_posting(str(i)) for i in range((page - 1) * PAGE_SIZE, min(page * PAGE_SIZE, total))]
+        return httpx.Response(200, json=_payload(rows, total))
+
+    httpx_mock.add_callback(robots, url=ROBOTS)
+    httpx_mock.add_callback(reply, url=API, is_reusable=True)
+    scraper = JibeScraper(HOST, include_descriptions=False)
+
+    assert len(scraper.fetch()) == total
+    assert [later - earlier for earlier, later in pairwise(starts)] == [5.0, 5.0, 5.0]
+    # robots.txt and two pages: the try the site refused is not counted.
+    assert scraper.requests == 3
+
+
+def test_robots_without_a_crawl_delay_leaves_the_read_unpaced(httpx_mock, monkeypatch) -> None:
+    now = _fake_clock(monkeypatch)
+    httpx_mock.add_response(url=ROBOTS, status_code=404)
+    httpx_mock.add_response(url=API, json=_payload([_posting("1")], 1))
+
+    assert len(JibeScraper(HOST).fetch()) == 1
+    assert now[0] == 100.0
+
+
+@pytest.mark.parametrize(
+    "robots",
+    [
+        "User-agent: *\nDisallow: /api/\n",
+        "User-agent: ats-scrapers\nDisallow: /\n\nUser-agent: *\nAllow: /\n",
+        "User-agent: *\nDisallow: /*internal=false\n",
+    ],
+)
+def test_robots_txt_keeping_the_search_api_closed_fails_the_read(httpx_mock, robots: str) -> None:
+    httpx_mock.add_response(url=ROBOTS, text=robots)
+
+    with pytest.raises(ScraperError, match=r"robots\.txt keeps"):
+        JibeScraper(HOST).fetch()
+    assert httpx_mock.get_requests(url=API) == []
+
+
+def test_robots_txt_answering_a_server_error_fails_the_read(httpx_mock, monkeypatch) -> None:
+    _fake_clock(monkeypatch)
+    httpx_mock.add_response(url=ROBOTS, status_code=500, is_reusable=True)
+
+    with pytest.raises(ScraperError, match=r"robots\.txt keeps"):
+        JibeScraper(HOST).fetch()
+    assert httpx_mock.get_requests(url=API) == []
