@@ -116,6 +116,11 @@ _NOT_FOUND_RE = re.compile(
     r"<meta[^>]+name=[\"']career-site-page-type[\"'][^>]+content=[\"']JobNotFound[\"']",
     re.IGNORECASE,
 )
+_TAG_OPEN_RE = re.compile(r"<(meta|section)\b([^>]*)>", re.IGNORECASE)
+_JOB_ID_META_RE = re.compile(
+    r"name=[\"'](?:search-analytics-currentJobId|gtm_jobid)[\"']", re.IGNORECASE
+)
+_JOB_SECTION_RE = re.compile(r"class=[\"'][^\"']*\bjob-description\b", re.IGNORECASE)
 _LD_JSON_RE = re.compile(
     r"<script[^>]+type=[\"']application/ld\+json[\"'][^>]*>(.*?)</script>",
     re.IGNORECASE | re.DOTALL,
@@ -245,8 +250,7 @@ class TalentBrewScraper(BaseScraper):
         job_id = self._posting_id(job)
         url = str(job.url)
         response = self._read_page(url)
-        # The page names its posting: its analytics meta or its job section.
-        if not re.search(rf"(?:content|data-job-id)=[\"']{job_id}[\"']", response.text):
+        if not _names_posting(response.text, job_id):
             moved = f" at {response.url}" if str(response.url) != url else ""
             raise response_error(
                 "TalentBrew", url, response, reason=f"a page without the posting{moved}"
@@ -438,6 +442,21 @@ class TalentBrewScraper(BaseScraper):
             job.employment_type = _EMPLOYMENT_TYPES.get(commitment.lower())
         if requisition := _identifier(posting.get("identifier")):
             job.requisition_id = requisition
+
+
+def _names_posting(page: str, job_id: str) -> bool:
+    """Whether ``page`` is posting ``job_id``'s own page: its analytics meta or
+    its job section names it. A search page names a posting only on its result
+    links, which do not count."""
+    for tag in _TAG_OPEN_RE.finditer(page):
+        kind, attrs = tag.group(1).lower(), tag.group(2)
+        if kind == "meta":
+            names, key = _JOB_ID_META_RE.search(attrs), "content"
+        else:
+            names, key = _JOB_SECTION_RE.search(attrs), "data-job-id"
+        if names and re.search(rf"\b{key}=[\"']{re.escape(job_id)}[\"']", attrs):
+            return True
+    return False
 
 
 def _normalize_host(value: str) -> str:

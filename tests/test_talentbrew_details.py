@@ -126,6 +126,24 @@ def test_page_that_does_not_name_the_posting_is_a_failure(httpx_mock) -> None:
     assert caught.value.status_code == 200
 
 
+def test_search_page_listing_the_posting_is_a_failure(httpx_mock) -> None:
+    search = f"https://{HOST}/search-jobs"
+    results = (
+        '<html><head><meta name="career-site-page-type" content="KeywordSearchPage">'
+        f'<meta name="search-analytics-jobIds" content="{JOB_ID}"></head><body>'
+        f'<section id="search-results" data-job-id="{JOB_ID}"><ul><li>'
+        f'<a href="/job/sugar-land/rn/49382/{JOB_ID}" data-job-id="{JOB_ID}">RN</a>'
+        f'<button data-job-id="{JOB_ID}">Save</button></li></ul></section></body></html>'
+    )
+    httpx_mock.add_response(url=PAGE, status_code=302, headers={"Location": search})
+    httpx_mock.add_response(url=search, text=results)
+
+    with pytest.raises(DetailFetchError, match="without the posting") as caught:
+        TalentBrewScraper(HOST).get_details(_job())
+
+    assert caught.value.status_code == 200
+
+
 @pytest.mark.parametrize("status", [403, 429, 500])
 def test_refused_read_is_sent_once(httpx_mock, status: int) -> None:
     httpx_mock.add_response(url=PAGE, status_code=status, text="Refused")
