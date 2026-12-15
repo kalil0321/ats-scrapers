@@ -37,6 +37,10 @@ structured ``jobLocation``. We pull from JSON-LD when the listing
 truncates the summary or omits employment type / posted date. Its
 ``hiringOrganization.sameAs`` names the employer's site
 (``company_website``).
+
+A removed posting's page answers 410: the board's search page, or its "no
+jobs" page, under an error message in the portal's language ("The job that
+you were looking for either does not exist or is no longer open").
 """
 
 from __future__ import annotations
@@ -48,10 +52,19 @@ import json
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, ClassVar
+from urllib.parse import urlsplit
 
-from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
+import httpx
+
+from ats_scrapers.exceptions import (
+    CompanyNotFoundError,
+    DetailFetchError,
+    PostingClosedError,
+    ScraperError,
+)
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._company_website import company_website, organization_link
+from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
 from ats_scrapers.scrapers._slug import require_host_label, require_http_url
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -64,6 +77,14 @@ DETAIL_CONCURRENCY = 8  # per-tenant cap on detail-page fetches
 # An employer that closes its portal to the public leaves a password form,
 # served with 403 or 503.
 _PASSWORD_FIELD = 'name="loginToAccessPortalPassword"'
+# The page a removed posting answers 410 with: not a job page, and an error message.
+_GONE_PAGE_RE = re.compile(
+    r'class="iCIMS_MainWrapper (?:iCIMS_ListingsPage|iCIMS_JobsNotFoundPage)\b'
+)
+_GONE_MESSAGE_RE = re.compile(
+    r'<div[^>]+class="iCIMS_Message iCIMS_ErrorMessage iCIMS_GenericMessage"'
+)
+_POSTING_PATH_RE = re.compile(r"^/jobs/(\d+)/(?:[^/]+/)?job/?$")
 
 _EMPLOYMENT_TYPE_MAP = {
     "FULL_TIME": "FULL_TIME",
@@ -165,18 +186,80 @@ class iCIMSScraper(BaseScraper):  # noqa: N801  matches public iCIMS branding
         self.base_url = self._resolve_base_url(self.company_slug)
 
     def get_description(self, job: Job) -> str | None:
+        """Fill ``job`` from its posting page and return the description;
+        ``None`` when the page cannot be read or the posting is closed."""
         if job.description:
             return job.description
+        try:
+            page = self._read_page(self._posting_url(job)).text
+        except (DetailFetchError, PostingClosedError):
+            return None
         copy = job.model_copy()
+        _apply_jsonld_to_job(copy, page, replace_company=self._name_is_host_label())
+        self._adopt_detail(job, copy)
+        return copy.description
 
-        async def run() -> str | None:
-            async with self.make_fetcher() as fetch:
-                sem = asyncio.Semaphore(1)
-                await self._enrich_detail(fetch, sem, copy)
-            self._adopt_detail(job, copy)
-            return copy.description
+    def get_details(self, job: Job) -> Job:
+        """Read ``job``'s posting page and return a filled copy, as a full
+        read fills it; never mutates ``job``.
 
-        return self._run_sync(run())
+        Raises :class:`PostingClosedError` when the page answers 410 with
+        iCIMS' "job could not be found" page, and :class:`DetailFetchError`
+        on any other answer that is not the posting. One request, no retry.
+        """
+        url = self._posting_url(job)
+        response = self._read_page(url)
+        posting = _find_job_posting(response.text)
+        title = posting.get("title") if posting else None
+        if not (isinstance(title, str) and title.strip()):
+            # A page is the posting only when its JobPosting names it.
+            raise response_error("iCIMS", url, response, reason="a page without the posting")
+        read = job.model_copy(deep=True)
+        try:
+            _apply_jsonld_to_job(read, response.text, replace_company=self._name_is_host_label())
+        except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
+            raise response_error("iCIMS", url, response, reason="a malformed posting") from exc
+        return read
+
+    def _read_page(self, url: str) -> httpx.Response:
+        """GET one posting page (the iframe one): a 200 answer."""
+        try:
+            response = detail_request(self, url)
+        except httpx.HTTPError as exc:
+            raise transport_error("iCIMS", url, exc) from exc
+        text = response.text
+        if (
+            response.status_code == 410
+            and _GONE_PAGE_RE.search(text)
+            and _GONE_MESSAGE_RE.search(text)
+        ):
+            raise PostingClosedError(f"iCIMS posting {url} could not be found: it is closed")
+        if response.status_code != 200:
+            reason = None
+            if _PASSWORD_FIELD in text:
+                reason = f"{response.status_code} (a portal closed by a password)"
+            raise response_error("iCIMS", url, response, reason=reason)
+        return response
+
+    def _posting_url(self, job: Job) -> str:
+        """``job``'s own link, on this board's host, as its iframe page."""
+        url = str(job.url)
+        parts = urlsplit(url)
+        match = _POSTING_PATH_RE.match(parts.path)
+        if (
+            parts.hostname != urlsplit(self.base_url).hostname
+            or match is None
+            or (job.ats_id and job.ats_id != match[1])
+        ):
+            raise DetailFetchError(
+                f"iCIMS job URL is not a posting of {self.base_url}: {url}",
+                status_code=None,
+                url=url,
+            )
+        if "in_iframe=1" in parts.query.split("&"):
+            return url
+        query = f"{parts.query}&in_iframe=1" if parts.query else "in_iframe=1"
+        return parts._replace(query=query, fragment="").geturl()
 
     async def afetch(self) -> list[Job]:
         seen: set[str] = set()
