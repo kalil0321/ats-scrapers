@@ -490,12 +490,13 @@ class BuiltInScraper(BaseScraper):
         Raises :class:`PostingClosedError` when the page carries Built In's
         removal notice, and :class:`DetailFetchError` when it does not answer
         200 with the posting. A 404 is no proof of removal: a live job asked
-        for under another slug of its link answers 404 too.
+        for under another slug of its link answers 404 too. A 403 through
+        httpx fails the read; the scraper's next reads go through httpcloak.
         """
         url = str(job.url)
         index = self._start(url)
         try:
-            status, text = self._answer(url, index)
+            status, text = self._answer(url, index, fallback=False)
         except _NoAnswerError as exc:
             self._rest(index)
             cause = exc.__cause__ or exc
@@ -660,9 +661,11 @@ class BuiltInScraper(BaseScraper):
         except _NoAnswerError:
             return 0, ""
 
-    def _answer(self, url: str, index: int) -> tuple[int, str]:
-        """Status and text of one GET through route ``index``. Raises
-        :class:`_NoAnswerError` from the transport's error when no answer came."""
+    def _answer(self, url: str, index: int, *, fallback: bool = True) -> tuple[int, str]:
+        """Status and text of a GET through route ``index``. A 403 through
+        httpx switches the scraper to httpcloak and, with ``fallback``, sends
+        the page again through it at once. Raises :class:`_NoAnswerError` from
+        the transport's error when no answer came."""
         if self.transport is not None:
             return self._get_through_transport(url)
         if not self._use_httpcloak:
@@ -674,6 +677,8 @@ class BuiltInScraper(BaseScraper):
                 return response.status_code, response.text
             log.info("Built In: 403 on %s, switching to httpcloak fallback", url)
             self._use_httpcloak = True
+            if not fallback:
+                return response.status_code, response.text
         try:
             response = self._detail_client(index, cloak=True).get(url)
         except Exception as exc:  # httpcloak reports every network failure this way

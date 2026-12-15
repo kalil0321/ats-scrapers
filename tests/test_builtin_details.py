@@ -152,7 +152,9 @@ def test_an_async_only_transport_is_a_failure_without_status() -> None:
     assert caught.value.status_code is None
 
 
-def test_an_answer_through_httpcloak_keeps_its_body(monkeypatch) -> None:
+def _httpcloak(monkeypatch: pytest.MonkeyPatch, status: int, page: str) -> list[str]:
+    """Stand in for httpcloak: every page answers ``status`` and ``page``. The
+    pages asked for are recorded."""
     sent: list[str] = []
 
     class Session:
@@ -161,7 +163,7 @@ def test_an_answer_through_httpcloak_keeps_its_body(monkeypatch) -> None:
 
         def get(self, url: str) -> object:
             sent.append(url)
-            return types.SimpleNamespace(status_code=404, content=b"<title>404. Page Not Found.</title>")
+            return types.SimpleNamespace(status_code=status, content=page.encode())
 
         def close(self) -> None:
             pass
@@ -170,6 +172,11 @@ def test_an_answer_through_httpcloak_keeps_its_body(monkeypatch) -> None:
     stub.__spec__ = ModuleSpec("httpcloak", loader=None)
     stub.Session = Session  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "httpcloak", stub)
+    return sent
+
+
+def test_an_answer_through_httpcloak_keeps_its_body(monkeypatch) -> None:
+    sent = _httpcloak(monkeypatch, 404, "<title>404. Page Not Found.</title>")
     scraper = BuiltInScraper("any")
     scraper._use_httpcloak = True
 
@@ -178,4 +185,35 @@ def test_an_answer_through_httpcloak_keeps_its_body(monkeypatch) -> None:
 
     assert caught.value.status_code == 404
     assert "Page Not Found" in (caught.value.body or "")
+    assert sent == [URL]
+
+
+def test_a_403_through_httpx_is_not_sent_again_through_httpcloak(httpx_mock, monkeypatch) -> None:
+    import ats_scrapers.scrapers.builtin as bi
+
+    monkeypatch.setattr(bi, "ROUTE_REST", 15.0)
+    sent = _httpcloak(monkeypatch, 200, _page())
+    httpx_mock.add_response(url=URL, status_code=403, text="Just a moment...")
+    scraper = BuiltInScraper("any")
+
+    with pytest.raises(DetailFetchError) as caught:
+        scraper.get_details(_job())
+
+    assert (caught.value.status_code, caught.value.body) == (403, "Just a moment...")
+    assert sent == []
+    assert len(httpx_mock.get_requests()) == 1
+    assert scraper._resting_until[0] > 0
+    scraper._resting_until[0] = 0.0
+    assert scraper.get_details(_job()).company == "Flex"  # the next read goes through httpcloak
+    assert sent == [URL]
+
+
+def test_a_description_read_refused_through_httpx_goes_through_httpcloak_at_once(
+    httpx_mock, monkeypatch,
+) -> None:
+    sent = _httpcloak(monkeypatch, 200, _page())
+    httpx_mock.add_response(url=URL, status_code=403, text="Just a moment...")
+    job = _job().model_copy(update={"description": None})
+
+    assert BuiltInScraper("any").get_description(job) == "<p>The planner <b>builds</b> schedules.</p>"
     assert sent == [URL]
