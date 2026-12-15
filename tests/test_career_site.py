@@ -90,6 +90,70 @@ def test_without_a_name_the_posting_names_the_employer(httpx_mock) -> None:
     assert job.company == "25hours Hotel Bikini Berlin"
 
 
+def _epam_page(fields: dict[str, object]) -> str:
+    # The schema.org data of a careers.epam.com vacancy, read 2026-12-15.
+    posting = {
+        "@context": "http://schema.org/",
+        "@type": "JobPosting",
+        "datePosted": "2026-11-26",
+        "hiringOrganization": {"@type": "Organization", "name": "EPAM Systems", "sameAs": "https://careers.epam.com/"},
+        "validThrough": (datetime.now(UTC) + timedelta(days=300)).strftime("%Y-%m-%dT%H:%M"),
+        "jobLocationType": "TELECOMMUTE",
+        **fields,
+    }
+    return f'<html><head><script type="application/ld+json">{json.dumps(posting)}</script></head><body></body></html>'
+
+
+def test_a_remote_posting_without_a_place_is_placed_where_its_applicants_must_live(httpx_mock) -> None:
+    countries = ["Georgia", "Armenia", "Kazakhstan", "Kyrgyzstan", "Uzbekistan"]
+    httpx_mock.add_response(url=SITEMAP, text=_urlset(PAGE_A, PAGE_B))
+    httpx_mock.add_response(url=PAGE_A, text=_epam_page({
+        "title": "Senior Data Engineer, AI",
+        "applicantLocationRequirements": [{"@type": "Country", "name": name} for name in countries],
+    }))
+    httpx_mock.add_response(url=PAGE_B, text=_epam_page({
+        "title": "Dynamics 365 CE Lead Functional Consultant with Copilot",
+        "applicantLocationRequirements": [{"@type": "Country", "name": "Hungary"}],
+        "jobLocation": [{"@type": "Place", "address": {"@type": "PostalAddress", "addressCountry": "Hungary"}}],
+    }))
+
+    first, second = CareerSiteScraper(PREFIX, sitemap=SITEMAP).fetch()
+
+    assert (first.location, first.country_iso, first.is_remote) == ("; ".join(countries), "GE", True)
+    assert [place.country_iso for place in first.locations or []] == ["GE", "AM", "KZ", "KG", "UZ"]
+    assert (second.location, second.country_iso, second.is_remote) == ("Hungary", "HU", True)
+
+
+def test_a_country_written_uk_is_great_britain(httpx_mock) -> None:
+    httpx_mock.add_response(url=SITEMAP, text=_urlset(PAGE_A, PAGE_B))
+    uk = [{"@type": "Country", "name": "UK"}]
+    httpx_mock.add_response(url=PAGE_A, text=_epam_page({
+        "title": "Delivery Director for Retail & CPG Industry",
+        "applicantLocationRequirements": uk,
+        "jobLocation": [{"@type": "Place", "address": {"@type": "PostalAddress", "addressCountry": "UK"}}],
+    }))
+    httpx_mock.add_response(url=PAGE_B, text=_epam_page({"title": "Lead Business Analyst", "applicantLocationRequirements": uk}))
+
+    placed, remote = CareerSiteScraper(PREFIX, sitemap=SITEMAP).fetch()
+
+    assert (placed.location, placed.country_iso) == ("GB", "GB")
+    assert (remote.location, remote.country_iso) == ("GB", "GB")
+
+
+def test_applicant_countries_place_only_a_remote_posting(httpx_mock) -> None:
+    httpx_mock.add_response(url=SITEMAP, text=_urlset(PAGE_A, PAGE_B))
+    httpx_mock.add_response(url=PAGE_A, text=_page(jobLocation=None, applicantLocationRequirements={"@type": "Country", "name": "Turkiye"}))
+    httpx_mock.add_response(url=PAGE_B, text=_page(
+        "Haustechniker (m/w/d)", jobLocation=None, jobLocationType="TELECOMMUTE",
+        applicantLocationRequirements={"@type": "Country", "name": "Turkiye"},
+    ))
+
+    on_site, remote = CareerSiteScraper(PREFIX, sitemap=SITEMAP).fetch()
+
+    assert (on_site.location, on_site.country_iso, on_site.locations) == (None, None, None)
+    assert (remote.location, remote.country_iso) == ("Turkiye", "TR")
+
+
 def test_follows_a_sitemap_index_one_level_on_its_own_hosts(httpx_mock) -> None:
     jobs_map = f"{HOST}/sitemap-jobs.xml"
     httpx_mock.add_response(url=f"{HOST}/sitemap.xml", text=_index(jobs_map, "https://cdn.elsewhere.example/sitemap.xml"))

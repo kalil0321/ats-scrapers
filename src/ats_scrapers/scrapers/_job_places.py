@@ -81,7 +81,7 @@ COUNTRY_ALIASES = {
     "cape verde": "CV", "democratic republic of the congo": "CD", "east timor": "TL",
     "great britain": "GB", "holland": "NL", "ivory coast": "CI", "macau": "MO", "macedonia": "MK",
     "micronesia": "FM", "palestine": "PS", "republic of the congo": "CG", "russia": "RU",
-    "swaziland": "SZ", "u.s. virgin islands": "VI", "uae": "AE", "uk": "GB",
+    "swaziland": "SZ", "turkiye": "TR", "u.s. virgin islands": "VI", "uae": "AE", "uk": "GB",
     "united states of america": "US", "us": "US", "usa": "US", "vatican city": "VA",
     "virgin islands (u.s.)": "VI",
 }
