@@ -46,7 +46,7 @@ import logging
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, ClassVar
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType, Job
@@ -78,6 +78,11 @@ _REDESIGN_COOKIE = f"beta_bucket={_BUCKET_ROUND}%3AA"
 _BOARD_HOSTS = frozenset({"jobs.cz", "www.jobs.cz", "beta.jobs.cz"})
 # Hosts that serve the classic listing.
 _LISTING_HOSTS = frozenset({"jobs.cz", "www.jobs.cz"})
+# A listing redirect is never followed by the client: the session cookies it
+# sets replace the bucket cookie on the next request, and the visitor is drawn
+# again, possibly into the redesign.
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_MAX_LISTING_HOPS = 3
 
 
 class ListingMovedError(ScraperError):
@@ -192,7 +197,7 @@ class JobsCzScraper(BaseScraper):
         all_jobs: list[Job] = []
         seeds = self.location_seeds
 
-        async with self.make_fetcher() as fetcher:
+        async with self.make_fetcher(follow_redirects=False) as fetcher:
             sem = asyncio.Semaphore(MAX_CONCURRENCY)
             for seed in seeds:
                 try:
@@ -280,18 +285,38 @@ class JobsCzScraper(BaseScraper):
         url: str,
         params: dict[str, int] | None,
     ) -> str:
+        """A listing page's HTML, ``""`` past the seed's last page or for a
+        seed that no longer exists."""
         # The shared Fetcher owns retries/backoff for 429/5xx and
         # network errors. 404 is a provider quirk — a seed slug that no
         # longer exists — and means "empty seed", not "company gone".
-        async with sem:
-            response = await fetcher.request(
-                "GET", url, params=params, handled={404}
+        page = (params or {}).get("page", 1)
+        for _ in range(_MAX_LISTING_HOPS):
+            async with sem:
+                response = await fetcher.request(
+                    "GET", url, params=params, handled={404, *_REDIRECT_STATUSES}
+                )
+            if response.status_code not in _REDIRECT_STATUSES:
+                break
+            location = next(
+                (value for name, value in response.headers.items() if name.lower() == "location"),
+                "",
             )
-        host = (urlparse(response.url).hostname or "").lower() if response.url else ""
-        if host and host not in _LISTING_HOSTS:
-            # A cut seed would pass for a complete one.
+            target = urlparse(urljoin(response.url or url, location))
+            if (target.hostname or "").lower() not in _LISTING_HOSTS:
+                # A cut seed would pass for a complete one.
+                raise ListingMovedError(
+                    f"jobs.cz sent the listing {url} to {target.geturl()}: "
+                    "the beta_bucket cookie is out of date"
+                )
+            target_page = parse_qs(target.query).get("page", ["1"])[0]
+            if target_page.isdigit() and int(target_page) < page:
+                # The pager sends a page past the last one back to the last.
+                return ""
+            url, params = target.geturl(), None
+        else:
             raise ListingMovedError(
-                f"jobs.cz sent the listing {url} to {response.url}: the beta_bucket cookie is out of date"
+                f"jobs.cz: the listing {url} redirects more than {_MAX_LISTING_HOPS} times"
             )
         if response.status_code == 404:
             # A seed that no longer exists — treat as empty.

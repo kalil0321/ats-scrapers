@@ -317,27 +317,70 @@ def test_a_listing_sent_to_the_redesign_fails_the_read(httpx_mock) -> None:
         status_code=302,
         headers={"Location": "https://beta.jobs.cz/prace/praha/?page=2"},
     )
-    httpx_mock.add_response(
-        url=re.compile(r"^https://beta\.jobs\.cz/prace/praha/\?page=2$"),
-        text="<html><body><div id='app'></div></body></html>",
-    )
 
     with pytest.raises(ScraperError, match="beta_bucket cookie is out of date"):
         JobsCzScraper("any", location_seeds=("praha", "brno")).fetch()
+    assert all(request.url.host == "www.jobs.cz" for request in httpx_mock.get_requests())
 
 
-def test_a_listing_sent_to_the_redesign_fails_the_read_even_when_missing(httpx_mock) -> None:
+def test_a_listing_sent_to_the_redesign_fails_the_read_on_its_first_page(httpx_mock) -> None:
     httpx_mock.add_response(
         url=re.compile(r"^https://www\.jobs\.cz/prace/praha/$"),
         status_code=302,
         headers={"Location": "https://beta.jobs.cz/prace/praha/"},
     )
-    httpx_mock.add_response(
-        url=re.compile(r"^https://beta\.jobs\.cz/prace/praha/$"), status_code=404,
-    )
 
     with pytest.raises(ScraperError, match="beta_bucket cookie is out of date"):
         JobsCzScraper("any", location_seeds=("praha",)).fetch()
+
+
+def test_a_page_past_the_last_ends_the_seed_without_following_its_redirect(httpx_mock) -> None:
+    """The pager sends a page past the last one back to the last, setting
+    session cookies: followed, they would replace the bucket cookie and
+    draw the visitor into the redesign."""
+    httpx_mock.add_response(
+        url=re.compile(r"^https://www\.jobs\.cz/prace/praha/$"),
+        text=_page([_card(job_id=f"p1-{i}", title=f"Job {i}") for i in range(3)]),
+    )
+    httpx_mock.add_response(
+        url=re.compile(r"^https://www\.jobs\.cz/prace/praha/\?page=2$"),
+        status_code=302,
+        headers={
+            "Location": "/prace/praha/?page=1&locality%5Bcode%5D=R200000",
+            "Set-Cookie": "JOBSSID=abc; path=/; domain=www.jobs.cz",
+        },
+    )
+
+    jobs = JobsCzScraper("any", location_seeds=("praha",)).fetch()
+
+    assert len(jobs) == 3
+    listing = [r for r in httpx_mock.get_requests() if r.url.path.startswith("/prace/")]
+    assert [r.url.params.get("page") for r in listing] == [None, "2"]
+
+
+def test_a_redirect_within_the_board_is_followed_with_the_bucket_cookie(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url=re.compile(r"^https://www\.jobs\.cz/prace/praha/$"),
+        status_code=301,
+        headers={
+            "Location": "https://www.jobs.cz/prace/praha-mesto/",
+            "Set-Cookie": "JOBSSID=abc; path=/; domain=www.jobs.cz",
+        },
+    )
+    httpx_mock.add_response(
+        url=re.compile(r"^https://www\.jobs\.cz/prace/praha-mesto/$"),
+        text=_page([_card(job_id="p1", title="Job")]),
+    )
+    httpx_mock.add_response(
+        url=re.compile(r"^https://www\.jobs\.cz/prace/praha/\?page=2$"),
+        text=_page([]),
+    )
+
+    jobs = JobsCzScraper("any", location_seeds=("praha",)).fetch()
+
+    assert [job.ats_id for job in jobs] == ["p1"]
+    moved = next(r for r in httpx_mock.get_requests() if r.url.path == "/prace/praha-mesto/")
+    assert "beta_bucket=6%3AB" in moved.headers["Cookie"]
 
 
 def test_stops_when_page_is_all_duplicates(httpx_mock) -> None:
