@@ -125,6 +125,270 @@ async def test_a_retry_after_past_the_cap_fails_at_once(httpx_mock, monkeypatch)
     assert len(httpx_mock.get_requests()) == 1
 
 
+# --- routes -------------------------------------------------------------------
+
+
+def _recorded_sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    return sleeps
+
+
+async def test_a_refused_request_moves_to_the_next_route_at_once(httpx_mock, monkeypatch) -> None:
+    sleeps = _recorded_sleeps(monkeypatch)
+    fetch = _fetcher(proxy="http://a.test:1", routes=["http://b.test:1", ""])
+    sent: list[str | None] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(fetch.proxy)
+        if len(sent) == 1:
+            return httpx.Response(429, headers={"Retry-After": "1800"})
+        return httpx.Response(200, json={"ok": True})
+
+    httpx_mock.add_callback(answer, url=URL, is_reusable=True)
+    async with fetch:
+        assert await fetch.get_json(URL) == {"ok": True}
+        assert await fetch.get_json(URL) == {"ok": True}
+
+    # The next request stays on the route that answered.
+    assert sent == ["http://a.test:1", "http://b.test:1", "http://b.test:1"]
+    assert sleeps == []
+
+
+async def test_a_request_cut_at_the_network_moves_to_the_next_route(httpx_mock, monkeypatch) -> None:
+    sleeps = _recorded_sleeps(monkeypatch)
+    fetch = _fetcher(proxy="http://a.test:1", routes=["http://b.test:1"])
+    sent: list[str | None] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(fetch.proxy)
+        if len(sent) == 1:
+            raise httpx.ReadTimeout("", request=request)
+        return httpx.Response(200, text="ok")
+
+    httpx_mock.add_callback(answer, url=URL, is_reusable=True)
+    async with fetch:
+        assert await fetch.get_text(URL) == "ok"
+
+    assert sent == ["http://a.test:1", "http://b.test:1"]
+    assert sleeps == []
+
+
+async def test_routes_are_taken_in_turn_until_the_attempts_run_out(httpx_mock, monkeypatch) -> None:
+    sleeps = _recorded_sleeps(monkeypatch)
+    fetch = _fetcher(proxy="", routes=["http://b.test:1"], retries=3)
+    sent: list[str | None] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(fetch.proxy)
+        return httpx.Response(503)
+
+    httpx_mock.add_callback(answer, url=URL, is_reusable=True)
+    async with fetch:
+        with pytest.raises(RetryExhaustedError, match="returned 503 after 3 attempts"):
+            await fetch.get_json(URL)
+
+    assert sent == ["", "http://b.test:1", ""]
+    assert sleeps == []
+
+
+async def test_the_session_cookies_go_along_to_the_next_route(httpx_mock) -> None:
+    session = "https://api.example.com/session"
+    httpx_mock.add_response(url=session, headers={"Set-Cookie": "sid=1; Path=/"})
+    httpx_mock.add_response(url=URL, status_code=503)
+    httpx_mock.add_response(url=URL, text="ok")
+
+    async with _fetcher(proxy="http://a.test:1", routes=["http://b.test:1"]) as fetch:
+        await fetch.get_text(session)
+        assert await fetch.get_text(URL) == "ok"
+        assert fetch.proxy == "http://b.test:1"
+
+    assert httpx_mock.get_requests()[-1].headers["cookie"] == "sid=1"
+
+
+def test_routes_leave_out_the_own_address_and_a_transport() -> None:
+    routes = ["", "http://b.test:1", "http://b.test:1"]
+    assert _fetcher(proxy="", routes=routes)._routes.addresses == ["", "http://b.test:1"]
+    transport = httpx.MockTransport(lambda request: httpx.Response(200))
+    assert _fetcher(proxy="", routes=routes, transport=transport)._routes.addresses == [""]
+
+
+async def test_requests_refused_together_move_on_once(httpx_mock, monkeypatch) -> None:
+    sleeps = _recorded_sleeps(monkeypatch)
+    fetch = _fetcher(proxy="http://a.test:1", routes=["http://b.test:1", "http://c.test:1"])
+    sent: list[str | None] = []
+    both_sent = asyncio.Event()
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(fetch.proxy)
+        if fetch.proxy == "http://a.test:1":
+            if sent.count("http://a.test:1") == 2:
+                both_sent.set()
+            await both_sent.wait()
+            return httpx.Response(429)
+        return httpx.Response(200, text="ok")
+
+    httpx_mock.add_callback(answer, url=URL, is_reusable=True)
+    async with fetch:
+        assert await asyncio.gather(fetch.get_text(URL), fetch.get_text(URL)) == ["ok", "ok"]
+
+    assert sent == ["http://a.test:1", "http://a.test:1", "http://b.test:1", "http://b.test:1"]
+    assert sleeps == []
+
+
+async def test_a_scraper_s_fetchers_follow_one_another_s_move(httpx_mock, monkeypatch) -> None:
+    from ats_scrapers.scrapers.darwinbox import DarwinboxScraper
+
+    _recorded_sleeps(monkeypatch)
+    scraper = DarwinboxScraper("acme", proxy="http://a.test:1")
+    scraper.retry_routes = ["http://b.test:1"]
+    httpx_mock.add_response(url=URL, status_code=503)
+    httpx_mock.add_response(url=URL, text="ok", is_reusable=True)
+
+    async with (
+        scraper.make_fetcher(engine="httpx") as listing,
+        scraper.make_fetcher(engine="httpx") as details,
+    ):
+        await listing.get_text(URL)
+        assert details.proxy == "http://b.test:1"
+        assert await details.get_text(URL) == "ok"
+
+    assert len(httpx_mock.get_requests()) == 3
+
+
+def test_a_direct_route_stays_beside_the_environment_s_proxy() -> None:
+    from ats_scrapers.fetch import Routes
+
+    assert Routes("x", None, ["", "http://b.test:1"]).addresses == [None, "", "http://b.test:1"]
+    assert Routes("x", "", ["", "http://b.test:1"]).addresses == ["", "http://b.test:1"]
+
+
+async def test_a_cookie_deleted_on_one_route_stays_deleted_on_the_next(httpx_mock) -> None:
+    session = "https://api.example.com/session"
+    httpx_mock.add_response(url=session, headers={"Set-Cookie": "sid=1; Path=/"})
+    httpx_mock.add_response(url=URL, status_code=503)
+    httpx_mock.add_response(url=URL, text="ok")
+    httpx_mock.add_response(url=URL, status_code=503)
+    httpx_mock.add_response(url=URL, text="ok")
+
+    async with _fetcher(proxy="http://a.test:1", routes=["http://b.test:1"]) as fetch:
+        await fetch.get_text(session)
+        await fetch.get_text(URL)
+        fetch.cookies.clear()
+        await fetch.get_text(URL)
+        assert fetch.proxy == "http://a.test:1"
+
+    assert "cookie" not in httpx_mock.get_requests()[-1].headers
+
+
+async def test_every_route_keeps_the_fetcher_s_cookie_policy(httpx_mock) -> None:
+    from http.cookiejar import DefaultCookiePolicy
+
+    httpx_mock.add_response(url=URL, status_code=503)
+    httpx_mock.add_response(url=URL, text="ok", headers={"Set-Cookie": "sid=1; Path=/"})
+    httpx_mock.add_response(url=URL, text="ok")
+
+    async with _fetcher(proxy="http://a.test:1", routes=["http://b.test:1"]) as fetch:
+        fetch.cookies.jar.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+        await fetch.get_text(URL)
+        await fetch.get_text(URL)
+        assert fetch.proxy == "http://b.test:1"
+
+    assert "cookie" not in httpx_mock.get_requests()[-1].headers
+
+
+async def test_a_cookie_set_on_the_route_left_reaches_the_next(httpx_mock) -> None:
+    session = "https://api.example.com/session"
+    httpx_mock.add_response(url=URL, status_code=503)
+    httpx_mock.add_response(url=session, headers={"Set-Cookie": "sid=1; Path=/"})
+    httpx_mock.add_response(url=URL, text="ok", is_reusable=True)
+
+    async with _fetcher(proxy="http://a.test:1", routes=["http://b.test:1"]) as fetch:
+        # A response that came back through the first route after the move.
+        left = fetch._httpx_client("http://a.test:1")
+        await fetch.get_text(URL)
+        await left.get(session)
+        await fetch.get_text(URL)
+
+    assert httpx_mock.get_requests()[-1].headers["cookie"] == "sid=1"
+
+
+async def test_a_failed_lookup_is_judged_by_the_address_it_went_through(monkeypatch) -> None:
+    fetch = _fetcher(missing_host_not_found=True, proxy="http://proxy.invalid:8080", routes=[""])
+    tried: list[str | None] = []
+
+    async def perform(method, url, *, params, headers, json, into=None, proxy=None):
+        tried.append(proxy)
+        if len(tried) == 1:
+            # Another request moved on to the direct route meanwhile.
+            fetch.rotate(url, "failed")
+            raise _connect_error(socket.gaierror(socket.EAI_NONAME, "unknown"))
+        return FetchResponse(200, "ok", {})
+
+    monkeypatch.setattr(fetch, "_perform", perform)
+
+    assert await fetch.get_text(URL) == "ok"
+    assert tried == ["http://proxy.invalid:8080", ""]
+
+
+async def test_a_cloak_request_goes_through_the_address_it_is_blamed_on(monkeypatch) -> None:
+    _recorded_sleeps(monkeypatch)
+    fetch = _fetcher(
+        engine="cloak", proxy="http://a.test:1", routes=["http://b.test:1", "http://c.test:1"],
+    )
+    sent: list[str | None] = []
+
+    def send(method, url, params, headers, json, keep_body=False, proxy=None):
+        sent.append(proxy)
+        if len(sent) == 1:
+            # Another request moves the routes on while this one is sent.
+            fetch.rotate(url, "returned 429")
+            return FetchResponse(429, "", {}), None
+        return FetchResponse(200, "ok", {}), None
+
+    monkeypatch.setattr(fetch, "_cloak_request_sync", send)
+
+    assert await fetch.get_text(URL) == "ok"
+    assert sent == ["http://a.test:1", "http://b.test:1"]
+
+
+def test_setting_the_proxy_pins_the_fetcher_to_it(monkeypatch) -> None:
+    monkeypatch.setenv("ATS_SCRAPERS_PROXY", "http://env.test:1")
+    fetch = _fetcher(routes=["http://b.test:1"])
+    assert fetch.proxy == "http://env.test:1"
+
+    fetch.proxy = None
+
+    assert fetch.proxy is None
+    assert fetch._routes.addresses == [None]
+
+
+async def test_closing_the_fetcher_closes_the_client_of_every_route(httpx_mock) -> None:
+    httpx_mock.add_response(url=URL, status_code=503)
+    httpx_mock.add_response(url=URL, text="ok")
+    fetch = _fetcher(proxy="http://a.test:1", routes=["http://b.test:1"])
+    await fetch.get_text(URL)
+    clients = list(fetch._clients.values())
+
+    await fetch.aclose()
+
+    assert len(clients) == 2
+    assert all(client.is_closed for client in clients)
+
+
+def test_a_scraper_s_fetchers_take_its_retry_routes() -> None:
+    from ats_scrapers.scrapers.darwinbox import DarwinboxScraper
+
+    scraper = DarwinboxScraper("acme", proxy="http://a.test:1")
+    scraper.retry_routes = ["http://b.test:1"]
+
+    assert scraper.make_fetcher()._routes.addresses == ["http://a.test:1", "http://b.test:1"]
+
+
 async def test_a_retry_after_at_the_cap_is_waited_for(httpx_mock, monkeypatch) -> None:
     sleeps: list[float] = []
 

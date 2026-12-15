@@ -32,11 +32,11 @@ from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
 
 from ats_scrapers.exceptions import ScraperError
-from ats_scrapers.fetch import Engine, Fetcher
+from ats_scrapers.fetch import Engine, Fetcher, Routes
 from ats_scrapers.models import ATSType
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine
+    from collections.abc import Callable, Coroutine, Sequence
 
     import httpx
 
@@ -71,6 +71,12 @@ class BaseScraper(ABC):
     #: connection or ``proxy`` (see :class:`ats_scrapers.fetch.Fetcher`).
     #: Scrapers whose constructor does not take it accept it as an attribute.
     transport: httpx.AsyncBaseTransport | None = None
+
+    #: Other addresses that :meth:`make_fetcher` fetchers move a refused or
+    #: failed request to at once (see ``routes`` of
+    #: :class:`ats_scrapers.fetch.Fetcher`). Set as an attribute.
+    retry_routes: Sequence[str] | None = None
+    _routes_cache: tuple[tuple[str | None, tuple[str, ...]], Routes] | None = None
 
     #: The listing read honours ``validators``: given those of the last read
     #: (``etag``, ``last_modified``), it raises
@@ -122,9 +128,22 @@ class BaseScraper(ABC):
             "headers": type(self).default_headers,
             "proxy": self.proxy,
             "transport": self.transport,
+            # A fetcher sent through another proxy does not share the others' turn.
+            "routes": self.retry_routes if "proxy" in overrides else self.shared_routes(),
         }
         config.update(overrides)
         return Fetcher(**config)
+
+    def shared_routes(self) -> Routes:
+        """The addresses this scraper sends through: its ``proxy``, then its
+        ``retry_routes``. Its fetchers share them, so a move made after a
+        refusal holds for every one of them."""
+        key = (self.proxy, tuple(self.retry_routes or ()))
+        if self._routes_cache is None or self._routes_cache[0] != key:
+            self._routes_cache = (
+                key, Routes(f"{type(self).__name__}({self.company_slug!r})", *key),
+            )
+        return self._routes_cache[1]
 
     @staticmethod
     def _run_sync(coro: Coroutine[Any, Any, T]) -> T:

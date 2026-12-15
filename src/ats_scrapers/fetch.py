@@ -50,7 +50,8 @@ import socket
 import ssl
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
+from http.cookiejar import CookieJar
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Literal, Self
@@ -178,6 +179,56 @@ def proxy_url_from_env() -> str | None:
     return f"http://{user}:{password}@{host}:{port}"
 
 
+class _Unset:
+    """No argument given."""
+
+
+_UNSET = _Unset()
+
+
+class Routes:
+    """The addresses a scraper sends through, one at a time: ``own`` first,
+    then ``others`` (proxy URLs, ``""`` for a direct connection). ``own`` is
+    ``None`` for the address the environment names.
+
+    A refused or failed request moves every later request to the next address
+    at once: a scraper's fetchers share one ``Routes``, so a move made by one
+    holds for all of them. Thread-safe.
+    """
+
+    def __init__(self, label: str, own: str | None, others: Sequence[str] | None = None) -> None:
+        self.label = label
+        # ``""`` stays beside a ``None`` own: the environment may name a proxy.
+        self.addresses: list[str | None] = [
+            own, *(route for route in dict.fromkeys(others or ()) if route != own),
+        ]
+        self._in_use = 0
+        self._lock = threading.Lock()
+
+    def current(self) -> tuple[int, str | None]:
+        """The place of the address in use, for :meth:`move_on`, and the address."""
+        with self._lock:
+            return self._in_use, self.addresses[self._in_use]
+
+    def move_on(self, used: int, url: str, failure: str) -> bool:
+        """Send later requests through the address after the one at ``used``;
+        whether there is another. Requests refused together move them on once.
+        ``failure`` is for the log."""
+        if len(self.addresses) < 2:
+            return False
+        with self._lock:
+            if self._in_use != used:
+                return True
+            self._in_use = (used + 1) % len(self.addresses)
+        log.info("%s: %s %s, sent again through another address", self.label, url, failure)
+        return True
+
+
+def client_options(address: str | None) -> dict[str, Any]:
+    """httpx client options that send through ``address`` of :class:`Routes`."""
+    return {"proxy": address or None, "trust_env": address != ""}
+
+
 class FetchResponse:
     """Engine-independent response: status, text, headers, ``.json()``.
 
@@ -190,7 +241,7 @@ class FetchResponse:
     engine reports it.
     """
 
-    __slots__ = ("_context", "headers", "status_code", "text", "url")
+    __slots__ = ("_context", "headers", "route", "status_code", "text", "url")
 
     def __init__(
         self,
@@ -205,6 +256,8 @@ class FetchResponse:
         self.url = url
         self.headers = headers
         self._context = context
+        # The place of the address it came through, for :meth:`Fetcher.rotate`.
+        self.route = 0
 
     def json(self) -> Any:
         try:
@@ -239,6 +292,13 @@ class Fetcher:
         Proxy URL for both engines. ``None`` reads
         ``ATS_SCRAPERS_PROXY`` / legacy ``PROXY`` from the environment;
         ``""`` connects directly whatever those say.
+    routes:
+        Other addresses, proxy URLs or ``""`` for a direct connection, or a
+        :class:`Routes` shared with other fetchers (its own address then
+        stands for ``proxy``). A request refused for the rate limit (429),
+        answered with a server error or cut at the network moves at once to
+        the next one, with no wait, and later requests stay there. Ignored
+        with a ``transport``.
     transport:
         An ``httpx.AsyncBaseTransport`` that sends every request instead
         of a direct connection or a proxy, e.g. one that forwards requests
@@ -275,6 +335,7 @@ class Fetcher:
         missing_host_not_found: bool = False,
         transport: httpx.AsyncBaseTransport | None = None,
         connect_timeout: float | None = None,
+        routes: Sequence[str] | Routes | None = None,
     ) -> None:
         if transport is not None and engine == "cloak":
             raise ValueError(f"{label}: the cloak engine cannot send through a transport")
@@ -284,19 +345,60 @@ class Fetcher:
         self.engine: Engine = engine
         self.escalate = escalate
         self.headers = headers or {}
-        self.proxy = proxy if proxy is not None else proxy_url_from_env()
         self.follow_redirects = follow_redirects
         self._retries = retries
         self._retry_base_delay = retry_base_delay
         self._max_retry_delay = max_retry_delay
         self.missing_host_not_found = missing_host_not_found
         self.transport = transport
-        self._client: httpx.AsyncClient | None = None
+        # The proxy that stands for a ``None`` address of the routes.
+        self._env_proxy = proxy_url_from_env()
+        if transport is not None:
+            self._routes = Routes(label, proxy)
+        elif isinstance(routes, Routes):
+            self._routes = routes
+        else:
+            own = proxy if proxy is not None else self._env_proxy
+            self._routes = Routes(label, own, routes)
+        # One client per address, opened on first use. They share one cookie
+        # jar, its policy included: the session is the fetcher's, whatever
+        # address a response came through.
+        self._clients: dict[str | None, httpx.AsyncClient] = {}
+        self._jar: CookieJar | None = None
 
-    def _uses_proxy(self) -> bool:
-        """Whether requests go through a proxy, ours or one httpx reads from
-        the standard environment variables, or through a given transport."""
-        return self.transport is not None or bool(self.proxy) or any(
+    @property
+    def proxy(self) -> str | None:
+        """The proxy URL in use, ``""`` for a direct connection."""
+        address = self._routes.current()[1]
+        return self._env_proxy if address is None else address
+
+    @proxy.setter
+    def proxy(self, value: str | None) -> None:
+        """Send every request through ``value`` alone; ``None`` here is no
+        proxy of ours, while httpx still reads the standard variables."""
+        self._env_proxy = None
+        self._routes = Routes(self.label, value)
+
+    @property
+    def route(self) -> int:
+        """The place of the address in use, for :meth:`rotate` after a request
+        that raised."""
+        return self._routes.current()[0]
+
+    def rotate(self, url: str, failure: str, route: int | None = None) -> bool:
+        """Send later requests through the next address; whether there is
+        another. ``route`` is the :attr:`FetchResponse.route` of the refused
+        response: once another request has moved them on, this one does not
+        move them again. ``failure`` is for the log."""
+        return self._routes.move_on(self.route if route is None else route, url, failure)
+
+    def _uses_proxy(self, proxy: str | _Unset | None = _UNSET) -> bool:
+        """Whether requests through ``proxy``, by default the address in use,
+        go through a proxy, ours or one httpx reads from the standard
+        environment variables, or through a given transport."""
+        if isinstance(proxy, _Unset):
+            proxy = self.proxy
+        return self.transport is not None or bool(proxy) or any(
             os.environ.get(name)
             for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
         )
@@ -315,9 +417,9 @@ class Fetcher:
         await self.aclose()
 
     async def aclose(self) -> None:
-        if self._client is not None:
-            await self._client.aclose()
-            self._client = None
+        clients, self._clients = list(self._clients.values()), {}
+        for client in clients:
+            await client.aclose()
 
     @property
     def cookies(self) -> httpx.Cookies:
@@ -331,10 +433,14 @@ class Fetcher:
         """
         return self._httpx_client().cookies
 
-    def _httpx_client(self) -> httpx.AsyncClient:
-        if self._client is None:
-            trust_env = self.proxy != ""
-            self._client = httpx.AsyncClient(
+    def _httpx_client(self, proxy: str | _Unset | None = _UNSET) -> httpx.AsyncClient:
+        """The client of ``proxy``, by default the address in use."""
+        if isinstance(proxy, _Unset):
+            proxy = self.proxy
+        client = self._clients.get(proxy)
+        if client is None:
+            trust_env = proxy != ""
+            client = self._clients[proxy] = httpx.AsyncClient(
                 timeout=(
                     httpx.Timeout(self.timeout, connect=self.connect_timeout)
                     if self.connect_timeout is not None
@@ -346,12 +452,16 @@ class Fetcher:
                 verify=_ssl_context(trust_env) if self.transport is None else True,
                 headers=self.headers or None,
                 # httpx sends through a proxy before a given transport.
-                proxy=None if self.transport else self.proxy or None,
+                proxy=None if self.transport else proxy or None,
                 # An explicit "" is a direct route: HTTPS_PROXY and friends must not apply.
                 trust_env=trust_env,
                 transport=borrowed_transport(self.transport) if self.transport else None,
             )
-        return self._client
+            if self._jar is None:
+                self._jar = client.cookies.jar
+            else:
+                client.cookies.jar = self._jar
+        return client
 
     # --- public API -------------------------------------------------------
 
@@ -392,9 +502,10 @@ class Fetcher:
         - 404 → :class:`CompanyNotFoundError`;
         - 403/406 → escalate to httpcloak when enabled, else
           :class:`ScraperError`;
-        - 429 / 5xx → retried with backoff (``Retry-After`` respected
-          when numeric, up to ``MAX_RETRY_AFTER``), :class:`ScraperError`
-          after the last attempt or a longer ``Retry-After``;
+        - 429 / 5xx → retried at once through the next of ``routes``; with
+          none, after a backoff (``Retry-After`` respected when numeric, up
+          to ``MAX_RETRY_AFTER``); :class:`ScraperError` after the last
+          attempt, or with no other route a longer ``Retry-After``;
         - anything else → :class:`ScraperError`.
 
         Network errors are retried like 5xx.
@@ -413,16 +524,20 @@ class Fetcher:
 
         last_error: str = "exhausted retries"
         for attempt in range(1, retries + 1):
+            used, address = self._routes.current()
+            proxy = self._env_proxy if address is None else address
             try:
                 response = await self._perform(
-                    method, url, params=params, headers=headers, json=json, into=into
+                    method, url, params=params, headers=headers, json=json, into=into,
+                    proxy=proxy,
                 )
+                response.route = used
             except ScraperError:
                 raise
             except Exception as exc:  # network layer (httpx transport, cloak)
                 last_error = str(exc)
                 reason = (
-                    _missing_host_reason(exc, via_proxy=self._uses_proxy())
+                    _missing_host_reason(exc, via_proxy=self._uses_proxy(proxy))
                     if self.missing_host_not_found
                     else None
                 )
@@ -438,7 +553,8 @@ class Fetcher:
                         f"{retries} attempts: {type(exc).__name__}"
                         + (f": {exc}" if str(exc) else "")
                     ) from exc
-                await asyncio.sleep(min(base_delay * 2 ** (attempt - 1), max_delay))
+                if not self.rotate(url, f"failed: {type(exc).__name__}", used):
+                    await asyncio.sleep(min(base_delay * 2 ** (attempt - 1), max_delay))
                 continue
 
             status = response.status_code
@@ -501,6 +617,8 @@ class Fetcher:
                         f"{self.label}: {url} returned {status} after "
                         f"{retries} attempts"
                     )
+                if self.rotate(url, f"returned {status}", used):
+                    continue
                 await asyncio.sleep(retry_after_wait(
                     response.headers,
                     min(base_delay * 2 ** (attempt - 1), max_delay),
@@ -522,10 +640,15 @@ class Fetcher:
         headers: dict[str, str] | None,
         json: Any,
         into: Path | None = None,
+        proxy: str | _Unset | None = _UNSET,
     ) -> FetchResponse:
+        """Send through ``proxy``, by default the address in use."""
+        if isinstance(proxy, _Unset):
+            proxy = self.proxy
         if self.engine == "cloak":
             cloaked, body = await asyncio.to_thread(
-                self._cloak_request_sync, method, url, params, headers, json, into is not None
+                self._cloak_request_sync, method, url, params, headers, json, into is not None,
+                proxy,
             )
             # Written here, not in the thread: a cancelled request writes nothing.
             if into is not None and body is not None:
@@ -533,9 +656,9 @@ class Fetcher:
             return cloaked
         if into is not None:
             return await self._perform_into(
-                method, url, params=params, headers=headers, json=json, into=into
+                method, url, params=params, headers=headers, json=json, into=into, proxy=proxy,
             )
-        response = await self._httpx_client().request(
+        response = await self._httpx_client(proxy).request(
             method, url, params=params, headers=headers, json=json
         )
         return FetchResponse(
@@ -555,8 +678,9 @@ class Fetcher:
         headers: dict[str, str] | None,
         json: Any,
         into: Path,
+        proxy: str | None,
     ) -> FetchResponse:
-        async with self._httpx_client().stream(
+        async with self._httpx_client(proxy).stream(
             method, url, params=params, headers=headers, json=json
         ) as response:
             text = ""
@@ -583,9 +707,13 @@ class Fetcher:
         headers: dict[str, str] | None,
         json: Any,
         keep_body: bool = False,
+        proxy: str | _Unset | None = _UNSET,
     ) -> tuple[FetchResponse, bytes | None]:
-        """The response, and with ``keep_body`` the bytes of a successful
-        one, whose ``text`` is then empty."""
+        """The response through ``proxy``, by default the address in use, and
+        with ``keep_body`` the bytes of a successful one, whose ``text`` is
+        then empty."""
+        if isinstance(proxy, _Unset):
+            proxy = self.proxy
         import httpcloak  # type: ignore[import-untyped]
 
         merged_headers = {**self.headers, **(headers or {})}
@@ -594,8 +722,8 @@ class Fetcher:
             "headers": merged_headers or None,
             "timeout": self.timeout,
         }
-        if self.proxy:
-            kwargs["proxy"] = self.proxy
+        if proxy:
+            kwargs["proxy"] = proxy
         if not self.follow_redirects:
             kwargs["allow_redirects"] = False
         if method.upper() == "GET":
