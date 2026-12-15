@@ -976,6 +976,54 @@ def test_result_pages_move_off_a_failing_route(monkeypatch) -> None:
     assert used[None] == 2 and used["http://down"] >= 1
 
 
+@pytest.mark.usefixtures("_two_per_page")
+def test_a_long_retry_after_moves_the_page_to_another_route(monkeypatch) -> None:
+    import time
+
+    import ats_scrapers.scrapers.jobbankca as jb
+
+    pages = {1: _ids("1001", "1002", total="4"), 2: _ids("2001", "2002", total="4")}
+    used: Counter[str | None] = Counter()
+
+    class AsyncClient:
+        def __init__(self, *, proxy=None, **_kw) -> None:
+            self.proxy = proxy
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc) -> None:
+            return None
+
+        async def get(self, url, *, params, **_kw):
+            used[self.proxy] += 1
+            if self.proxy == "http://busy":
+                return httpx.Response(429, headers={"Retry-After": "600"})
+            return httpx.Response(200, text=pages[params["page"]])
+
+    monkeypatch.setattr(jb.httpx, "AsyncClient", AsyncClient)
+    started = time.monotonic()
+    jobs = JobBankCAScraper("any", proxies=[None, "http://busy"]).fetch()
+
+    assert sorted(job.ats_id for job in jobs) == ["1001", "1002", "2001", "2002"]
+    assert used["http://busy"] >= 1
+    assert time.monotonic() - started < 5
+
+
+@pytest.mark.usefixtures("_two_per_page")
+def test_a_long_retry_after_on_the_only_route_fails_the_page(httpx_mock) -> None:
+    def serve(request: httpx.Request) -> httpx.Response:
+        page = int(request.url.params["page"])
+        if page == 2:
+            return httpx.Response(429, headers={"Retry-After": "600"})
+        return httpx.Response(200, text=_ids(f"{page}1", f"{page}2", total="8"))
+
+    httpx_mock.add_callback(serve, url=_SEARCH_RE, is_reusable=True)
+
+    with pytest.raises(ScraperError, match="page=2 and asked to retry after 600s"):
+        JobBankCAScraper("any", max_pages=3).fetch()
+
+
 def test_a_failed_posting_read_is_tried_on_another_route(monkeypatch) -> None:
     import ats_scrapers.scrapers.jobbankca as jb
 

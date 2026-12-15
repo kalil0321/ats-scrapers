@@ -56,6 +56,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from ats_scrapers.exceptions import ScraperError
+from ats_scrapers.fetch import MAX_RETRY_AFTER, retry_after_seconds
 from ats_scrapers.models import ATSType, EducationRequirement, Job, RequirementLevel, SalaryPeriod
 from ats_scrapers.scrapers._htmltree import parse_html
 from ats_scrapers.scrapers._job_classification import classification_label
@@ -487,12 +488,17 @@ class JobBankCAScraper(BaseScraper):
                         f"Job Bank Canada returned {r.status_code} on page={page} "
                         f"after {MAX_RETRIES} retries"
                     )
-                retry_after = r.headers.get("Retry-After")
-                delay = (
-                    float(retry_after) if retry_after and retry_after.isdigit()
-                    else RETRY_BASE_DELAY * (2 ** attempt)
-                )
-                await asyncio.sleep(delay)
+                asked = retry_after_seconds(r.headers)
+                if asked is not None and asked > MAX_RETRY_AFTER:
+                    # Not waited for: the next attempt goes through another
+                    # route, and with no other the page is unavailable.
+                    if len(lanes) < 2:
+                        raise _PageUnavailableError(
+                            f"Job Bank Canada returned {r.status_code} on page={page} "
+                            f"and asked to retry after {asked:,.0f}s"
+                        )
+                    continue
+                await asyncio.sleep(asked if asked is not None else RETRY_BASE_DELAY * (2 ** attempt))
                 continue
             if r.status_code == 200:
                 return r.text
@@ -679,6 +685,9 @@ class _Lanes:
         self._slots = [asyncio.Semaphore(MAX_CONCURRENCY) for _ in clients]
         self._busy = [0] * len(clients)
         self._turn = itertools.count()
+
+    def __len__(self) -> int:
+        return len(self._clients)
 
     @contextlib.asynccontextmanager
     async def lease(
