@@ -2985,7 +2985,12 @@ def test_job_body_loaded_from_the_detail_widget_is_read(httpx_mock) -> None:
 
 @pytest.mark.parametrize(
     "base",
-    ["https://careers.example.org/careersmarketplace/AllJobs", "https://careers.example.org/careers/OpenRoles"],
+    [
+        "https://careers.example.org/careersmarketplace/AllJobs",
+        "https://careers.example.org/careers/OpenRoles",
+        "https://careers.example.org/en_US/careers/JobOpenings",
+        "https://careers.example.org/en_US/jobs/Jobs",
+    ],
 )
 def test_board_listed_on_an_all_jobs_page_is_read(httpx_mock, base: str) -> None:
     httpx_mock.add_response(

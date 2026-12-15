@@ -244,8 +244,10 @@ _RESULT_COUNT_RES = (
 _ARIA_COUNT_RE = re.compile(r'\baria-label="\s*(\d[\d.,]*)')
 
 # Listing pages a board URL may end with. A portal can list every job on a
-# page of its own, such as ``AllJobs``.
-_LISTING_PAGES = ("/searchjobs", "/searchjobsmaps", "/alljobs", "/openroles")
+# page of its own, such as ``AllJobs``, ``JobOpenings`` (Enel) or ``Jobs`` in
+# a portal named ``jobs`` (Omterra); a URL ending in the portal alone gets
+# ``/SearchJobs/``.
+_LISTING_PAGES = ("/searchjobs", "/searchjobsmaps", "/alljobs", "/openroles", "/jobopenings", "/jobs/jobs")
 
 # Names of the job page in detail links. Portals can rename it: Maximus calls
 # it ``Job-Description``.
