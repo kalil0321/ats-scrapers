@@ -162,6 +162,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Fixed
 
+- jobs.cz: a listing page past a city's last one ends that city's walk. Its
+  redirect is no longer followed: the session cookies it sets replaced the
+  cookie that asks for the classic listing, and the read failed when the
+  site then sent it to the beta site.
 - AppliTrack: the script the listing writes once between two of its
   document.write calls no longer ends up in the posting it lands in (225
   descriptions in December 2026 carried `function setUpPageBreaks()`).
