@@ -29,12 +29,19 @@ stays flat whatever its size.
 Single-source scraper: ``company_slug`` is ignored. Not in the scraper
 registry, where ``workable`` is :class:`WorkableScraper` (one employer's
 board).
+
+``get_details`` reads one posting from its public address: ``/j/{shortcode}``
+redirects to the employer's account (``/{account}/j/{shortcode}``), whose
+job API gives the posting. A closed posting's account page redirects to
+``/{account}/?not_found=true``; a shortcode Workable no longer publishes at
+all redirects to ``/oops``.
 """
 
 from __future__ import annotations
 
 import asyncio
 import os
+import re
 import tempfile
 import xml.etree.ElementTree as ET
 from collections.abc import AsyncGenerator, Iterator
@@ -43,23 +50,44 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, ClassVar
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 import httpx
 
-from ats_scrapers.exceptions import ScraperError
+from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
 from ats_scrapers.fetch import MAX_RETRY_AFTER, proxy_url_from_env
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._details import (
+    detail_request,
+    response_error,
+    transport_error,
+    with_known,
+)
 from ats_scrapers.scrapers._job_classification import classification_label, education_level
-from ats_scrapers.scrapers._job_places import distinct_places, job_location
+from ats_scrapers.scrapers._job_places import distinct_places, job_location, workplace_type
 from ats_scrapers.scrapers._routes import Routes, client_options
 from ats_scrapers.scrapers.base import BaseScraper
-from ats_scrapers.scrapers.workable import _EMPLOYMENT_TYPE_PATTERNS
+from ats_scrapers.scrapers.workable import (
+    _EMPLOYMENT_TYPE_PATTERNS,
+    _parse_iso,
+    _posting_body,
+    _widget_places,
+)
 
 FEED_URL_ENV = "ATS_SCRAPERS_WORKABLE_FEED_URL"
 MAX_DESCRIPTION_LEN = 25_000
 DOWNLOAD_ATTEMPTS = 3
 RETRY_DELAY = 10.0
 _CHUNK = 1 << 20
+
+SITE = "https://apply.workable.com"
+POSTING_TEMPLATE = SITE + "/j/{shortcode}"
+JOB_API_TEMPLATE = SITE + "/api/v2/accounts/{account}/jobs/{shortcode}"
+# A posting's page redirects to its account, at most once more to the
+# account's own careers domain.
+MAX_HOPS = 3
+_REDIRECTS = frozenset({301, 302, 303, 307, 308})
+_SHORTCODE = re.compile(r"[0-9A-Z]{6,16}")
 
 
 @dataclass
@@ -104,6 +132,88 @@ class WorkableFeedScraper(BaseScraper):
 
     async def afetch(self) -> list[Job]:
         return [job async for job in self.fetch_stream()]
+
+    def get_details(self, job: Job) -> Job:
+        """Read ``job``'s posting and return a filled copy: title,
+        description, places, attendance and publication date. Never mutates
+        ``job``.
+
+        Raises :class:`PostingClosedError` when Workable sends the posting to
+        its account's "not found" page or to ``/oops``, and
+        :class:`DetailFetchError` on any other answer that is not this
+        posting. One request per redirect of the posting's page, then one to
+        the job API; no retry.
+        """
+        shortcode = (job.ats_id or "").strip()
+        if not _SHORTCODE.fullmatch(shortcode):
+            raise DetailFetchError(
+                f"Workable job has no shortcode: {job.ats_id!r}",
+                status_code=None,
+                url=str(job.url),
+            )
+        account = self._account(shortcode)
+        url = JOB_API_TEMPLATE.format(account=account, shortcode=shortcode)
+        response = self._get(url, follow_redirects=False)
+        if response.status_code != 200:
+            raise response_error("Workable", url, response)
+        try:
+            item = response.json()
+        except ValueError as exc:
+            content_type = response.headers.get("Content-Type", "unknown")
+            raise response_error(
+                "Workable", url, response, reason=f"non-JSON (content-type {content_type})"
+            ) from exc
+        if not (isinstance(item, dict) and item.get("shortcode") == shortcode):
+            reason = "a payload that does not name the posting"
+            raise response_error("Workable", url, response, reason=reason)
+        try:
+            read = _detail_job(job, item)
+        except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
+            raise response_error("Workable", url, response, reason="a malformed posting") from exc
+        return with_known(read, job)
+
+    def get_description(self, job: Job) -> str | None:
+        """The feed carries descriptions; a job without one is read again."""
+        if job.description:
+            return job.description
+        try:
+            return self.get_details(job).description
+        except (DetailFetchError, PostingClosedError):
+            return None
+
+    def _account(self, shortcode: str) -> str:
+        """The account a live posting belongs to, from the redirects of its page."""
+        url = POSTING_TEMPLATE.format(shortcode=shortcode)
+        account = None
+        for _ in range(MAX_HOPS):
+            response = self._get(url, follow_redirects=False)
+            if response.status_code == 200 and account is not None:
+                return account
+            if response.status_code not in _REDIRECTS:
+                raise response_error("Workable", url, response)
+            target = urljoin(url, response.headers.get("Location", ""))
+            parts = urlsplit(target)
+            if parts.hostname == "apply.workable.com" and parts.path.rstrip("/") == "/oops":
+                raise PostingClosedError(f"Workable no longer publishes posting {shortcode}")
+            if parse_qs(parts.query).get("not_found") == ["true"]:
+                raise PostingClosedError(f"Workable posting {shortcode} is closed: {target}")
+            hop = re.fullmatch(rf"/([^/]+)/j/{shortcode}/?", parts.path)
+            if hop is None:
+                raise response_error("Workable", url, response, reason=f"a redirect to {target}")
+            if parts.hostname == "apply.workable.com":
+                account = hop.group(1)
+            url = target
+        raise DetailFetchError(
+            f"Workable posting {shortcode} redirects more than {MAX_HOPS} times",
+            status_code=None,
+            url=url,
+        )
+
+    def _get(self, url: str, *, follow_redirects: bool) -> httpx.Response:
+        try:
+            return detail_request(self, url, follow_redirects=follow_redirects)
+        except httpx.HTTPError as exc:
+            raise transport_error("Workable", url, exc) from exc
 
     async def fetch_stream(self) -> AsyncGenerator[Job, None]:
         """Yield one job per shortcode while the feed is read."""
@@ -291,6 +401,31 @@ def _job(entry: dict[str, str], found: _Locations, *, include_description: bool)
         posted_at=found.posted_at,
         fetched_at=datetime.now(UTC),
         raw=raw or None,
+    )
+
+
+def _detail_job(job: Job, item: dict[str, Any]) -> Job:
+    """The job its job API answer describes; ``job`` gives its address and employer."""
+    title = item.get("title")
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError("a posting without a title")
+    places = _widget_places(item, allow_flat=False) or None
+    countries = {place.country_iso for place in places or [] if place.country_iso}
+    remote = item.get("remote")
+    return Job(
+        url=job.url,
+        title=title.strip(),
+        company=job.company,
+        ats_type=ATSType.WORKABLE,
+        ats_id=item["shortcode"],
+        location=" | ".join(place.label for place in places) if places else None,
+        locations=places,
+        country_iso=next(iter(countries)) if len(countries) == 1 else None,
+        is_remote=remote if isinstance(remote, bool) else None,
+        workplace_type=workplace_type(item.get("workplace")),
+        description=_posting_body(item),
+        posted_at=_parse_iso(item.get("published")),
+        fetched_at=datetime.now(UTC),
     )
 
 
