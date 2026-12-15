@@ -10,7 +10,8 @@ the job's own page, read by :meth:`BuiltInScraper.get_description` (and
 for every job when ``include_descriptions`` is set), along with its
 posting date, structured places and pay. :meth:`BuiltInScraper.fetch_stream`
 hands on each job as soon as a listing page names it, so a caller can read
-job pages while the listing goes on.
+job pages while the listing goes on. :meth:`BuiltInScraper.get_details` reads
+one job's page once and tells a removed job from a live one.
 
 The listing serves 10 jobs a page unless asked for up to 25, and stops at
 its 10,000th job, newest first, so the unfiltered ``/jobs`` walk only
@@ -59,9 +60,10 @@ from typing import TYPE_CHECKING, ClassVar
 
 import httpx
 
-from ats_scrapers.exceptions import ScraperError
+from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
 from ats_scrapers.fetch import HostPacer, borrowed_transport, proxy_url_from_env
 from ats_scrapers.models import ATSType, Job, normalize_compensation_period, primary_country
+from ats_scrapers.scrapers._details import transport_error
 from ats_scrapers.scrapers._job_places import (
     country_from_name,
     distinct_places,
@@ -152,6 +154,16 @@ _EMPLOYMENT: dict[str, EmploymentType] = {
     "TEMPORARY": "TEMPORARY",
 }
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+# A removed job's page still answers 200 with its posting, under this notice:
+# "Sorry, this job was removed at 02:00 a.m. (UTC) on Tuesday, Dec 08, 2026".
+# Its styling sets it apart from the same words in a description.
+_REMOVED_RE = re.compile(
+    r'<span class="[^"]*\btext-lava\b[^"]*">\s*(Sorry, this job was removed\b[^<]*)'
+)
+
+
+class _NoAnswerError(Exception):
+    """A job page request that got no answer; the transport's error is its cause."""
 
 
 @ScraperRegistry.register(ATSType.BUILTIN)
@@ -470,6 +482,49 @@ class BuiltInScraper(BaseScraper):
         _apply_posting(job, posting)
         return job.description
 
+    def get_details(self, job: Job) -> Job:
+        """Read the job's page once and return a copy of ``job`` with its
+        posting: description, dates, employment type, pay and places. Never
+        mutates ``job`` and never retries.
+
+        Raises :class:`PostingClosedError` when the page carries Built In's
+        removal notice, and :class:`DetailFetchError` when it does not answer
+        200 with the posting. A 404 is no proof of removal: a live job asked
+        for under another slug of its link answers 404 too. A 403 through
+        httpx fails the read; the scraper's next reads go through httpcloak.
+        """
+        url = str(job.url)
+        index = self._start(url)
+        try:
+            status, text = self._answer(url, index, fallback=False)
+        except _NoAnswerError as exc:
+            self._rest(index)
+            cause = exc.__cause__ or exc
+            raise transport_error("Built In", url, cause) from cause
+        except ScraperError as exc:  # a transport that cannot carry a synchronous request
+            raise DetailFetchError(str(exc), status_code=None, url=url) from exc
+        if status in (403, 429):
+            self._rest(index)
+        else:
+            with self._detail_lock:
+                self._refusals_in_a_row[index] = 0
+        if status != 200:
+            raise DetailFetchError(
+                f"Built In detail returned {status} for {url}",
+                status_code=status, url=url, body=text,
+            )
+        if removed := _REMOVED_RE.search(text):
+            raise PostingClosedError(f"Built In job {url}: {removed.group(1).strip()}")
+        posting = job_posting(text.replace("ld&#x2B;json", "ld+json"))
+        if not posting:
+            raise DetailFetchError(
+                f"Built In detail returned a page without the posting for {url}",
+                status_code=status, url=url, body=text,
+            )
+        read = job.model_copy(deep=True)
+        _apply_posting(read, posting)
+        return read
+
     def close(self) -> None:
         """Release the connections the job pages keep open."""
         with self._detail_lock:
@@ -601,27 +656,37 @@ class BuiltInScraper(BaseScraper):
     def _get_sync(self, url: str, index: int) -> tuple[int, str]:
         """Status and text of one GET through route ``index``; status 0 when
         no answer came."""
+        try:
+            return self._answer(url, index)
+        except _NoAnswerError:
+            return 0, ""
+
+    def _answer(self, url: str, index: int, *, fallback: bool = True) -> tuple[int, str]:
+        """Status and text of a GET through route ``index``. A 403 through
+        httpx switches the scraper to httpcloak and, with ``fallback``, sends
+        the page again through it at once. Raises :class:`_NoAnswerError` from
+        the transport's error when no answer came."""
         if self.transport is not None:
             return self._get_through_transport(url)
         if not self._use_httpcloak:
             try:
                 response = self._detail_client(index, cloak=False).get(url)
-            except httpx.HTTPError:
-                return 0, ""
+            except httpx.HTTPError as exc:
+                raise _NoAnswerError(url) from exc
             if response.status_code != 403 or find_spec("httpcloak") is None:
                 return response.status_code, response.text
             log.info("Built In: 403 on %s, switching to httpcloak fallback", url)
             self._use_httpcloak = True
+            if not fallback:
+                return response.status_code, response.text
         try:
             response = self._detail_client(index, cloak=True).get(url)
-        except Exception:  # httpcloak reports every network failure this way
-            return 0, ""
-        if response.status_code != 200:
-            return int(response.status_code), ""
+        except Exception as exc:  # httpcloak reports every network failure this way
+            raise _NoAnswerError(url) from exc
         content = response.content
         if isinstance(content, bytes):
-            return 200, content.decode("utf-8", errors="replace")
-        return 200, content
+            content = content.decode("utf-8", errors="replace")
+        return int(response.status_code), content or ""
 
     def _detail_client(self, index: int, *, cloak: bool) -> Any:
         """The job pages' client for route ``index``, kept open so its pages
@@ -669,8 +734,8 @@ class BuiltInScraper(BaseScraper):
                 transport=borrowed_transport(self.transport),
             ) as client:
                 response = client.get(url)
-        except httpx.HTTPError:
-            return 0, ""
+        except httpx.HTTPError as exc:
+            raise _NoAnswerError(url) from exc
         return response.status_code, response.text
 
     # --- listing pages ------------------------------------------------------
