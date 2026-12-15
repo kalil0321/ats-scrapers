@@ -103,6 +103,11 @@ All notable changes to **ats-scrapers** are documented here. The project follows
     a board whose own page is gone raises `PostingClosedError`.
   - SmartRecruiters: an answer naming the posting with `"active": false`
     raises `PostingClosedError`.
+- Bundesagentur: native `get_details` reads one posting's detail in one
+  request, from its reference number or job search URL. A posting taken down
+  answers 404 with the code `STELLENANGEBOT_NICHT_GEFUNDEN`, as a
+  `DetailFetchError` with that `error_code`; an answer that does not name the
+  posting is a failure.
 - `Job.company_website`: the employer's own website as its board links it.
   JOIN (`company.url`), JazzHR (the listing's JSON-LD), Eightfold (the domain
   the board answers for) and Ashby (`organization.publicWebsite`) set it on

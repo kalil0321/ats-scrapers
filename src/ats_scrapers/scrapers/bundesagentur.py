@@ -46,6 +46,7 @@ import functools
 import itertools
 import logging
 import random
+import re
 import threading
 import time
 import weakref
@@ -60,12 +61,13 @@ from collections.abc import (
 from datetime import UTC, datetime
 from types import TracebackType
 from typing import Any
+from urllib.parse import unquote, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 from pydantic import HttpUrl
 
-from ats_scrapers.exceptions import ScraperError
+from ats_scrapers.exceptions import DetailFetchError, ScraperError
 from ats_scrapers.fetch import MAX_RETRY_AFTER, HostPacer
 from ats_scrapers.models import (
     ATSType,
@@ -76,6 +78,7 @@ from ats_scrapers.models import (
     JobLocation,
     SalaryPeriod,
 )
+from ats_scrapers.scrapers._details import response_error, transport_error, with_known
 from ats_scrapers.scrapers._job_places import country_from_name, job_location
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -567,6 +570,38 @@ class BundesagenturScraper(BaseScraper):
             _apply_detail(job, detail)
         return job.description
 
+    def get_details(self, job: Job) -> Job:
+        """Read the posting's detail and return a copy of ``job`` filled from
+        it, parsed as the listing parses a posting; never mutates ``job``.
+
+        Works from ``job.ats_id`` or the job search URL. One request, no
+        retry, through the route ``get_description`` would take. Raises
+        :class:`DetailFetchError` on any failure: a posting taken down
+        answers 404 with the code ``STELLENANGEBOT_NICHT_GEFUNDEN``.
+        """
+        reference = _job_reference(job)
+        if not reference:
+            raise DetailFetchError(
+                "Bundesagentur job has no reference number", status_code=None, url=str(job.url)
+            )
+        url = _detail_url(reference)
+        # Gives the routes to fail over to their place among the rests.
+        self._routes()
+        index = self._detail_route(url)
+        pacer = self._pacers[min(index, len(self._pacers) - 1)] if self._pacers else None
+        if pacer is not None:
+            pacer.wait_sync(url)
+        try:
+            response = self._send_detail(url, index)
+        except httpx.HTTPError as exc:
+            raise transport_error("Bundesagentur", url, exc) from exc
+        detail = _detail_answer(response, url, reference)
+        read = self._parse(detail)
+        if read is None:
+            raise response_error("Bundesagentur", url, response, reason="a posting without a title")
+        _apply_detail(read, detail)
+        return with_known(read, job)
+
     def close(self) -> None:
         """Release the connections ``get_description`` keeps open."""
         with self._detail_lock:
@@ -575,9 +610,30 @@ class BundesagenturScraper(BaseScraper):
         for finalizer in finalizers:
             finalizer()
 
+    def _send_detail(self, url: str, index: int) -> httpx.Response:
+        """One detail request through route ``index``. A route that refuses
+        it, answers with a server error or cannot carry it rests."""
+        try:
+            response = self._detail_client(index).get(
+                url, headers=_HEADERS, extensions={"route": index}
+            )
+        except httpx.TransportError as exc:
+            _rest_route(self._resting_until, index, NETWORK_COOL_OFF)
+            with self._detail_lock:
+                self.detail_failures[type(exc).__name__] += 1
+            raise
+        if _is_transient(response.status_code):
+            _rest_route(
+                self._resting_until,
+                index,
+                ROUTE_COOL_OFF if response.status_code in (403, 429) else NETWORK_COOL_OFF,
+            )
+            with self._detail_lock:
+                self.detail_failures[str(response.status_code)] += 1
+        return response
+
     def _read_detail(self, reference: str) -> dict[str, Any] | None:
-        encoded = base64.b64encode(reference.encode()).decode()
-        url = DETAIL_URL_TEMPLATE.format(encoded_ref=encoded)
+        url = _detail_url(reference)
         routes = self._routes()
         failure = ""
         retry_after: str | None = None
@@ -600,14 +656,9 @@ class BundesagenturScraper(BaseScraper):
                     handed_over += 1
                     continue
             try:
-                response = self._detail_client(index).get(
-                    url, headers=_HEADERS, extensions={"route": index}
-                )
+                response = self._send_detail(url, index)
             except httpx.TransportError as exc:
-                _rest_route(self._resting_until, index, NETWORK_COOL_OFF)
                 failure, retry_after = type(exc).__name__, None
-                with self._detail_lock:
-                    self.detail_failures[failure] += 1
                 if handed_over < len(routes) - 1 and _route_awake(
                     self._resting_until
                 ):
@@ -627,15 +678,8 @@ class BundesagenturScraper(BaseScraper):
                     except ValueError:
                         return None
                     return detail if isinstance(detail, dict) else None
-                _rest_route(
-                    self._resting_until,
-                    index,
-                    ROUTE_COOL_OFF if response.status_code in (403, 429) else NETWORK_COOL_OFF,
-                )
                 failure = str(response.status_code)
                 retry_after = response.headers.get("Retry-After")
-                with self._detail_lock:
-                    self.detail_failures[failure] += 1
             attempts += 1
             if attempts >= DETAIL_ATTEMPTS:
                 raise ScraperError(
@@ -854,8 +898,7 @@ class BundesagenturScraper(BaseScraper):
     ) -> None:
         if not job.ats_id:
             return
-        encoded = base64.b64encode(job.ats_id.encode()).decode()
-        url = DETAIL_URL_TEMPLATE.format(encoded_ref=encoded)
+        url = _detail_url(job.ats_id)
         async with sem:
             try:
                 response = await client.get(url, headers=_HEADERS)
@@ -1582,6 +1625,53 @@ def _result_total(payload: dict[str, Any]) -> int:
 
 def _item_reference(item: dict[str, Any]) -> str:
     return str(item.get("referenznummer") or item.get("refnr") or "").strip()
+
+
+def _detail_url(reference: str) -> str:
+    encoded = base64.b64encode(reference.encode()).decode()
+    return DETAIL_URL_TEMPLATE.format(encoded_ref=encoded)
+
+
+_JOB_PAGE = re.compile(r"/jobdetail/([^/?#]+)")
+
+
+def _job_reference(job: Job) -> str:
+    """The posting's reference number: its ``ats_id``, else the end of its
+    job search URL."""
+    if reference := (job.ats_id or "").strip():
+        return reference
+    match = _JOB_PAGE.search(urlsplit(str(job.url)).path)
+    return unquote(match[1]).strip() if match else ""
+
+
+def _detail_answer(response: httpx.Response, url: str, reference: str) -> dict[str, Any]:
+    """The detail of posting ``reference`` from its answer, else
+    :class:`DetailFetchError` with the code the error body names. A posting
+    taken down answers 404 ``STELLENANGEBOT_NICHT_GEFUNDEN``, as a reference
+    that never existed or is sent unencoded does."""
+    if response.status_code != 200:
+        code = _message_code(response)
+        reason = f"{response.status_code} {code}" if code else None
+        raise response_error("Bundesagentur", url, response, reason=reason, error_code=code)
+    try:
+        detail = response.json()
+    except ValueError as exc:
+        raise response_error("Bundesagentur", url, response, reason="non-JSON") from exc
+    if not isinstance(detail, dict) or _item_reference(detail) != reference:
+        # A posting is live only when its own answer names it.
+        raise response_error("Bundesagentur", url, response, reason="an answer that does not name it")
+    return detail
+
+
+def _message_code(response: httpx.Response) -> str | None:
+    """The code of the first entry of an error body's ``messages``."""
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    messages = body.get("messages") if isinstance(body, dict) else None
+    first = messages[0] if isinstance(messages, list) and messages else None
+    return _text(first.get("code")) if isinstance(first, dict) else None
 
 
 _CONTRACT_FIELDS = (
