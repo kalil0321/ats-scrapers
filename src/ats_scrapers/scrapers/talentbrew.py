@@ -37,6 +37,9 @@ comes from the detail page, so the pipeline reads the detail page of
 every posting on every run rather than deferring descriptions to the
 cache, which would keep the description and lose the other fields.
 
+A removed posting's page answers 404 with the site's "job not found" page,
+whose ``career-site-page-type`` meta says ``JobNotFound``.
+
 ``company_slug`` is the career-site host or URL.
 """
 
@@ -52,8 +55,11 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import urlparse
 
-from ats_scrapers.exceptions import ScraperError
+import httpx
+
+from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
 from ats_scrapers.scrapers._htmltree import Node, parse_html
 from ats_scrapers.scrapers._slug import require_http_url
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -105,6 +111,10 @@ _HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-
 # (/emploi/..., /fr/emploi/...); the link's data-job-id says it is a posting.
 _JOB_PATH_RE = re.compile(
     r"^(?:/[a-z]{2}(?:-[a-z]{2})?)?/[^/?#]+/[^?#]+/\d+/(\d+)/?$", re.IGNORECASE
+)
+_NOT_FOUND_RE = re.compile(
+    r"<meta[^>]+name=[\"']career-site-page-type[\"'][^>]+content=[\"']JobNotFound[\"']",
+    re.IGNORECASE,
 )
 _LD_JSON_RE = re.compile(
     r"<script[^>]+type=[\"']application/ld\+json[\"'][^>]*>(.*?)</script>",
@@ -216,13 +226,74 @@ class TalentBrewScraper(BaseScraper):
         """
         if job.description:
             return job.description
+        try:
+            self._posting_id(job)
+            response = self._read_page(str(job.url))
+        except (DetailFetchError, PostingClosedError):
+            return None
+        self._apply_page(job, response.text)
+        return job.description
 
-        async def run() -> str | None:
-            async with self.make_fetcher() as fetch:
-                await self._enrich(fetch, asyncio.Semaphore(1), job)
-            return job.description
+    def get_details(self, job: Job) -> Job:
+        """Read ``job``'s page and return a filled copy, as a full read
+        fills it; never mutates ``job``.
 
-        return self._run_sync(run())
+        Raises :class:`PostingClosedError` when the site answers 404 with
+        its "job not found" page, and :class:`DetailFetchError` on any other
+        answer that is not the posting. One page, no retry.
+        """
+        job_id = self._posting_id(job)
+        url = str(job.url)
+        response = self._read_page(url)
+        # The page names its posting: its analytics meta or its job section.
+        if not re.search(rf"(?:content|data-job-id)=[\"']{job_id}[\"']", response.text):
+            moved = f" at {response.url}" if str(response.url) != url else ""
+            raise response_error(
+                "TalentBrew", url, response, reason=f"a page without the posting{moved}"
+            )
+        read = job.model_copy(deep=True)
+        try:
+            self._apply_page(read, response.text)
+        except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
+            raise response_error("TalentBrew", url, response, reason="a malformed posting") from exc
+        return read
+
+    def _posting_id(self, job: Job) -> str:
+        """The posting id in ``job``'s link, a page of this site."""
+        url = str(job.url)
+        parsed = urlparse(url)
+        match = _JOB_PATH_RE.match(parsed.path)
+        if (
+            parsed.hostname != self.host
+            or match is None
+            or job.ats_id not in (None, f"{self.host}:{match[1]}")
+        ):
+            raise DetailFetchError(
+                f"TalentBrew job URL is not a posting of {self.host}: {url}",
+                status_code=None,
+                url=url,
+            )
+        return match[1]
+
+    def _read_page(self, url: str) -> httpx.Response:
+        """GET one posting page of this site: a 200 answer."""
+        try:
+            response = detail_request(self, url)
+        except httpx.HTTPError as exc:
+            raise transport_error("TalentBrew", url, exc) from exc
+        landed = str(response.url)
+        if (
+            response.status_code == 404
+            and urlparse(landed).hostname == self.host
+            and _NOT_FOUND_RE.search(response.text)
+        ):
+            raise PostingClosedError(f"TalentBrew posting {url} is not found")
+        if response.status_code != 200:
+            moved = f" at {landed}" if landed != url else ""
+            raise response_error(
+                "TalentBrew", url, response, reason=f"{response.status_code}{moved}" if moved else None
+            )
+        return response
 
     async def _page(
         self, fetch: Fetcher, page: int, sort: dict[str, str] | None = None,
@@ -340,6 +411,10 @@ class TalentBrewScraper(BaseScraper):
                 page = await fetch.get_text(str(job.url))
             except ScraperError:
                 return
+        self._apply_page(job, page)
+
+    def _apply_page(self, job: Job, page: str) -> None:
+        """Fill ``job`` from its page's JobPosting block and description."""
         posting = _job_posting(page)
         description = _html_to_text(posting.get("description")) if posting else None
         if description := description or _page_description(page):
