@@ -17,6 +17,12 @@ jobs is still a single-request scrape.
 
 A career site served on the employer's own domain has the same feed: pass
 its address (``https://careers.example.com``) instead of the subdomain.
+
+A posting's own page (``/jobs/{id}-{slug}``) names its job id in its main
+element, and most sites add a schema.org JobPosting whose ``identifier`` is
+the job id. Once the posting is closed the page answers 410 with the same
+markup and a "no longer active" notice. A deleted posting answers the site's
+generic 404 page, which names no job.
 """
 
 from __future__ import annotations
@@ -29,13 +35,22 @@ from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import urlparse
 from xml.etree import ElementTree as ET
 
-from ats_scrapers.exceptions import ScraperError
+import httpx
+
+from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._details import (
+    detail_request,
+    response_error,
+    transport_error,
+    with_known,
+)
+from ats_scrapers.scrapers._posting_detail import job_posting
 from ats_scrapers.scrapers._slug import require_host_label, require_http_url
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
-    pass
+    from typing import Any
 
 RSS_TEMPLATE = "https://{slug}.teamtailor.com/jobs.rss"
 PAGE_SIZE = 100  # items the feed returns per request
@@ -44,6 +59,8 @@ TT_NS = {"tt": "https://teamtailor.com/locations"}
 
 # URL form: `https://{slug}.teamtailor.com/jobs/{numeric_id}-{slug-title}`
 _URL_ID_RE = re.compile(r"/jobs/(\d+)")
+# The job id a posting page's main element carries, JobPosting or not.
+_PAGE_JOB_ID_RE = re.compile(r'data-careersite--jobs--form-overlay-job-id-value="(\d+)"')
 _TAG_RE = re.compile(r"<[^>]+>")
 
 
@@ -112,6 +129,65 @@ class TeamtailorScraper(BaseScraper):
                     f"{MAX_PAGES}); refusing to return a partial list"
                 )
         return jobs
+
+    def get_details(self, job: Job) -> Job:
+        """Read ``job``'s own page and return a copy filled from its
+        JobPosting, when the site gives one: title, description and
+        publication date. Never mutates ``job``.
+
+        Raises :class:`PostingClosedError` when the page answers 410 for this
+        posting, and :class:`DetailFetchError` on any other answer that is not
+        this posting. One request, redirects followed, no retry.
+        """
+        url = str(job.url)
+        match = _URL_ID_RE.search(url)
+        job_id = match.group(1) if match else ""
+        if not job_id or (job.ats_id and job.ats_id != job_id):
+            raise DetailFetchError(
+                f"Teamtailor job url names no posting {job.ats_id!r}: {url}",
+                status_code=None,
+                url=url,
+            )
+        try:
+            response = detail_request(self, url, headers={"Accept": "text/html"})
+        except httpx.HTTPError as exc:
+            raise transport_error("Teamtailor", url, exc) from exc
+        if response.status_code not in (200, 410):
+            raise response_error("Teamtailor", url, response)
+        posting = job_posting(response.text)
+        if not _names_posting(response.text, posting, job_id):
+            reason = f"{response.status_code}, a page without this posting"
+            raise response_error("Teamtailor", url, response, reason=reason)
+        if response.status_code == 410:
+            raise PostingClosedError(f"Teamtailor posting {job_id} is no longer active: {url}")
+        read = job.model_copy(deep=True)
+        read.fetched_at = datetime.now(UTC)
+        if posting:
+            try:
+                self._apply_posting(read, posting)
+            except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
+                raise response_error("Teamtailor", url, response, reason="a malformed posting") from exc
+        return with_known(read, job)
+
+    def get_description(self, job: Job) -> str | None:
+        """The feed carries descriptions; a job without one is read again."""
+        if job.description:
+            return job.description
+        try:
+            return self.get_details(job).description
+        except (DetailFetchError, PostingClosedError):
+            return None
+
+    def _apply_posting(self, job: Job, posting: dict[str, Any]) -> None:
+        title = posting.get("title")
+        if not isinstance(title, str) or not title.strip():
+            raise ValueError("a posting without a title")
+        job.title = html.unescape(title).strip()
+        description = posting.get("description")
+        job.description = self._strip_description(
+            description if isinstance(description, str) else None
+        )
+        job.posted_at = _parse_iso(posting.get("datePosted"))
 
     def _absorb(
         self, xml_text: str, jobs: list[Job], seen: set[str],
@@ -222,6 +298,25 @@ def _extract_remote(item: ET.Element) -> bool | None:
     if status == "none":
         return False
     return None
+
+
+def _names_posting(page: str, posting: dict[str, Any], job_id: str) -> bool:
+    """Whether a posting page is the posting ``job_id``: its JobPosting says
+    so, or, on a site without one, its main element."""
+    if posting:
+        identifier = posting.get("identifier")
+        value = identifier.get("value") if isinstance(identifier, dict) else None
+        return isinstance(value, (str, int)) and str(value).strip() == job_id
+    return set(_PAGE_JOB_ID_RE.findall(page)) == {job_id}
+
+
+def _parse_iso(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
 
 
 def _parse_pubdate(value: str | None) -> datetime | None:
