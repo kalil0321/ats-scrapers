@@ -623,8 +623,10 @@ page (``https://{zone}.taleo.net/careersection/{section}/jobsearch.ftl``) as
 Validation:
 
 1. Fetch the search page. Require HTTP 200 and a portal number
-   (``portal=NNN``). Pages titled ``Career Section Unavailable``,
-   ``Privacy Agreement`` or ``Zone Maintenance`` have none: reject them.
+   (``portal=NNN``), or on an older section the page's own job list (a
+   ``listRequisition`` that names its row values in ``_hlid``). Pages
+   titled ``Career Section Unavailable``, ``Privacy Agreement`` or ``Zone
+   Maintenance`` have neither: reject them.
 2. Run the scraper's full walk and require at least one posting. Do not
    validate on the announced ``totalCount``: it is often larger than the
    number of postings the pages hold, and a section can announce postings

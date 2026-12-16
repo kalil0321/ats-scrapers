@@ -50,6 +50,23 @@ The description is on the detail page (``jobdetail.ftl?job={contestNo}``),
 inside the hidden ``initialHistory`` field: values separated by ``!|!``,
 URL-encoded, with rich-text values marked by a ``!*!`` prefix.
 
+Older sections have no portal number. Their search page lists the postings
+through its own pager, and names the values of a listed row in the
+``_hlid`` array of ``listRequisition``. The pager is a call the page makes
+with the session its load opened:
+
+    POST https://{zone}.taleo.net/careersection/{section}/jobsearch.ajax
+         ?ftlpageid={page id}&ftlinterfaceid=requisitionListInterface
+         &ftlcompid=rlPager&rlPager.currentPage={n}&dropListSize=100&...
+
+It answers four parts separated by ``!$!``: the call, a header naming the
+list, the values of the rows one after the other (as many per row as the
+page names), and the list's state as name and value pairs, the number of
+postings (``listRequisition.nbElements``) among them. Values are
+URL-encoded. Only named values are read: the requisition number, the title,
+the locations as listed and the posting date. A page holds up to 100 rows,
+the largest size the page offers, newest first.
+
 ``company_slug`` is ``{zone}.taleo.net/{section}`` or any URL of the section.
 The same requisition is often listed in several sections of a zone, so
 ``ats_id`` is ``{zone}:{contestNo}``: unique across zones, equal across the
@@ -63,6 +80,7 @@ import html
 import json
 import math
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import quote, unquote, urlparse
@@ -100,7 +118,18 @@ _BLOCK_END_RE = re.compile(r"</(?:p|div|li|ul|ol|h[1-6]|tr)>|<br\s*/?>", re.IGNO
 _ESCAPE_RE = re.compile(r"\\(.)")
 
 _FIELD_SEPARATOR = "!|!"
+_PART_SEPARATOR = "!$!"
 _RICH_TEXT_PREFIX = "!*!"
+
+# Legacy sections: the search page's pager.
+LEGACY_PAGE_SIZE = 100
+_LEGACY_SORT = "10"  # posting date, newest first
+_LEGACY_LIST = "listRequisition"
+_LEGACY_INTERFACE = "requisitionListInterface"
+_LEGACY_FIELDS_RE = re.compile(r"\blistRequisition:\s*\{[^{}]*?\b_hlid:\s*\[([^\]]*)\]")
+_QUOTED_RE = re.compile(r"'([^'\\]*)'")
+_INPUT_RE = re.compile(r"<input\b[^>]*>", re.IGNORECASE)
+_NAME_RE = re.compile(r'\bname="([^"]*)"', re.IGNORECASE)
 
 _DATE_FORMATS = (
     "%b %d, %Y",
@@ -123,6 +152,17 @@ _ADVANCED_FILTERS = (
     "WILL_TRAVEL",
     "JOB_SHIFT",
 )
+
+
+@dataclass(frozen=True)
+class _LegacyList:
+    """What a legacy search page gives its pager."""
+
+    page_id: str
+    token: str | None
+    # The names of a row's values, in order. Names repeat (a row carries
+    # its number several times); the first of each is read.
+    fields: tuple[str, ...]
 
 
 @ScraperRegistry.register(ATSType.TALEO_ENTERPRISE)
@@ -159,6 +199,7 @@ class TaleoEnterpriseScraper(BaseScraper):
             raise ScraperError(str(exc)) from exc
         self.zone = self.host.split(".", 1)[0]
         self.section_url = f"https://{self.host}/careersection/{self.section}"
+        self.search_url = f"{self.section_url}/jobsearch.ftl?lang=en"
         self.company_name = (
             company_name.strip()
             if isinstance(company_name, str) and company_name.strip()
@@ -167,8 +208,12 @@ class TaleoEnterpriseScraper(BaseScraper):
 
     async def afetch(self) -> list[Job]:
         async with self.make_fetcher() as fetch:
-            portal = await self._portal(fetch)
-            jobs = await self._walk(fetch, portal)
+            page = await fetch.get_text(self.search_url)
+            portal = _PORTAL_RE.search(page)
+            if portal:
+                jobs = await self._walk(fetch, portal.group(1))
+            else:
+                jobs = await self._walk_legacy(fetch, self._legacy_list(page))
             if self.include_descriptions and jobs:
                 sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
                 await asyncio.gather(
@@ -187,12 +232,15 @@ class TaleoEnterpriseScraper(BaseScraper):
 
         return self._run_sync(run())
 
-    async def _portal(self, fetch: Fetcher) -> str:
-        """The section's portal number, read from its search page."""
-        page = await fetch.get_text(f"{self.section_url}/jobsearch.ftl?lang=en")
-        match = _PORTAL_RE.search(page)
-        if match:
-            return match.group(1)
+    def _legacy_list(self, page: str) -> _LegacyList:
+        """The pager of a search page without a portal number."""
+        fields = _LEGACY_FIELDS_RE.search(page)
+        inputs = _inputs(page)
+        page_id = inputs.get("ftlpageid")
+        if fields and page_id:
+            names = tuple(_QUOTED_RE.findall(fields.group(1)))
+            if names:
+                return _LegacyList(page_id, inputs.get("csrftoken"), names)
         title = _TITLE_RE.search(page)
         label = _collapse(html.unescape(title.group(1))) if title else ""
         if "unavailable" in label.casefold() or "not found" in label.casefold():
@@ -202,7 +250,110 @@ class TaleoEnterpriseScraper(BaseScraper):
             )
         raise ScraperError(
             f"Taleo Enterprise ({self.company_slug}): the search page has no "
-            f"portal number (page title {label!r})"
+            f"portal number and no job list (page title {label!r})"
+        )
+
+    async def _walk_legacy(self, fetch: Fetcher, legacy: _LegacyList) -> list[Job]:
+        url = f"{self.section_url}/jobsearch.ajax"
+        headers = {"Origin": f"https://{self.host}", "Referer": self.search_url}
+        jobs: dict[str, Job] = {}
+        rows_seen = 0
+        rows_read = 0
+        page = 1
+        page_count = 1
+        while page <= page_count:
+            params = {
+                "ftlpageid": legacy.page_id,
+                "ftlinterfaceid": _LEGACY_INTERFACE,
+                "ftlcompid": "rlPager",
+                "jsfCmdId": "rlPager",
+                "ftlcompclass": "PagerComponent",
+                "ftlcallback": "ftlPager_processResponse",
+                "ftlajaxid": f"ftlx{page}",
+                "rlPager.currentPage": str(page),
+                "dropListSize": str(LEGACY_PAGE_SIZE),
+                "dropSortBy": _LEGACY_SORT,
+                "lang": "en",
+            }
+            if legacy.token:
+                params["csrftoken"] = legacy.token
+            answer = (await fetch.request("POST", url, params=params, headers=headers)).text
+            rows, total, page_size = self._check_legacy_answer(answer, page, len(legacy.fields))
+            page_count = -(-total // page_size)
+            if page_count > MAX_PAGES:
+                raise ScraperError(
+                    f"Taleo Enterprise ({self.company_slug}) announces "
+                    f"{total} postings on {page_count} pages (page guard "
+                    f"{MAX_PAGES}); refusing to return a partial list"
+                )
+            for values in rows:
+                row: dict[str, str] = {}
+                for name, value in zip(legacy.fields, values, strict=True):
+                    row.setdefault(name, value)
+                job = self._parse_legacy_row(row)
+                if job is not None and job.ats_id:
+                    rows_read += 1
+                    jobs.setdefault(job.ats_id, job)
+            rows_seen += len(rows)
+            page += 1
+        if rows_read < math.ceil(rows_seen * MIN_COVERAGE):
+            raise ScraperError(
+                f"Taleo Enterprise ({self.company_slug}) could read only "
+                f"{rows_read} of the {rows_seen} postings listed"
+            )
+        return list(jobs.values())
+
+    def _check_legacy_answer(
+        self, answer: str, page: int, width: int
+    ) -> tuple[list[list[str]], int, int]:
+        """Validate one pager answer.
+
+        Returns its rows (each ``width`` values), the announced number of
+        postings and the page size.
+        """
+        where = f"Taleo Enterprise ({self.company_slug}) page {page}"
+        parts = answer.split(_PART_SEPARATOR)
+        header = parts[1].split(_FIELD_SEPARATOR) if len(parts) == 4 else []
+        if header[:3] != [_LEGACY_INTERFACE, "rlPager", _LEGACY_LIST]:
+            raise ScraperError(f"{where}: the pager answered no job list")
+        pairs = parts[3].split(_FIELD_SEPARATOR)
+        state = dict(zip(pairs[::2], pairs[1::2], strict=False))
+        if state.get("ftlerrors"):
+            raise ScraperError(f"{where}: the pager answered an error")
+        current = state.get("rlPager.currentPage")
+        if current != str(page):
+            raise ScraperError(f"{where}: the pager answered page {current!r}")
+        total = _count(state.get(f"{_LEGACY_LIST}.nbElements"))
+        size = _count(state.get(f"{_LEGACY_LIST}.size"))
+        if total is None or not size:
+            raise ScraperError(f"{where}: the pager answered no posting count")
+        values = parts[2].split(_FIELD_SEPARATOR) if parts[2] else []
+        if len(values) % width:
+            raise ScraperError(
+                f"{where}: {len(values)} values do not make rows of {width}"
+            )
+        rows = [values[i : i + width] for i in range(0, len(values), width)]
+        return rows, total, size
+
+    def _parse_legacy_row(self, row: dict[str, str]) -> Job | None:
+        number = _legacy_text(row.get("reqlistitem.no"))
+        contest = _legacy_text(row.get("reqlistitem.contestnumber"))
+        key = contest or number
+        title = _legacy_text(row.get("reqlistitem.title"))
+        if not key or not title:
+            return None
+        posted = _legacy_text(row.get("reqlistitem.postingdate"))
+        return Job(
+            url=f"{self.section_url}/jobdetail.ftl?job={quote(key, safe='')}&lang=en",
+            title=title,
+            company=self.company_name or self.zone,
+            ats_type=ATSType.TALEO_ENTERPRISE,
+            ats_id=f"{self.zone}:{key}",
+            requisition_id=contest,
+            location=_legacy_text(row.get("reqlistitem.basiclocations")),
+            posted_at=_parse_date(posted) if posted else None,
+            fetched_at=datetime.now(UTC),
+            raw={"jobId": number, "contestNo": contest},
         )
 
     async def _walk(self, fetch: Fetcher, portal: str) -> list[Job]:
@@ -408,6 +559,28 @@ def _identity(row: dict[str, Any]) -> str:
     """
     key = _text(row.get("contestNo")) or _text(row.get("jobId"))
     return key or json.dumps(row, sort_keys=True, default=str)
+
+
+def _inputs(page: str) -> dict[str, str]:
+    """The first value of each named input of a page."""
+    found: dict[str, str] = {}
+    for tag in _INPUT_RE.findall(page):
+        name = _NAME_RE.search(tag)
+        value = _VALUE_RE.search(tag)
+        if name and name.group(1) not in found:
+            found[name.group(1)] = html.unescape(value.group(1)) if value else ""
+    return found
+
+
+def _count(value: str | None) -> int | None:
+    return int(value) if value is not None and value.isdigit() else None
+
+
+def _legacy_text(value: str | None) -> str | None:
+    """A pager value: URL-encoded, separators escaped with a backslash."""
+    if value is None:
+        return None
+    return _text(_ESCAPE_RE.sub(r"\1", unquote(value)))
 
 
 def _parse_slug(value: str) -> tuple[str, str]:

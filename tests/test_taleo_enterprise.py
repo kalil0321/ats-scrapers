@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlparse
 
 import httpx
 import pytest
@@ -665,7 +666,7 @@ def test_search_page_without_portal_number_raises(httpx_mock) -> None:
         text="<html><head><title>Privacy Agreement</title></head></html>",
     )
 
-    with pytest.raises(ScraperError, match="no portal number") as excinfo:
+    with pytest.raises(ScraperError, match="no portal number and no job list") as excinfo:
         TaleoEnterpriseScraper(SLUG, include_descriptions=False).fetch()
     assert not isinstance(excinfo.value, CompanyNotFoundError)
 
@@ -675,6 +676,203 @@ def test_404_raises_company_not_found(httpx_mock) -> None:
 
     with pytest.raises(CompanyNotFoundError):
         TaleoEnterpriseScraper(SLUG, include_descriptions=False).fetch()
+
+
+# --- Legacy career sections -------------------------------------------------
+
+LEGACY_FIELDS = (
+    "reqlistitem.hotjob",
+    "reqlistitem.no",
+    "reqlistitem.contestnumber",
+    "reqlistitem.title",
+    "reqlistitem.no",
+    "reqlistitem.basiclocations",
+    "reqlistitem.postingdate",
+    "reqlistitem.applycaption",
+)
+PAGER = re.compile(re.escape(f"{SECTION}/jobsearch.ajax") + r"\?.*")
+
+
+def _legacy_search_page(fields: tuple[str, ...] = LEGACY_FIELDS) -> str:
+    names = ",".join(f"'{name}'" for name in fields)
+    return (
+        "<html><head><title>Job Search</title></head><body>"
+        '<form name="ftlform" id="ftlform" method="post" action="jobsearch.ftl">'
+        '<input type="hidden" name="ftlpageid" id="ftlpageid" value="reqListBasicPage" />'
+        '<input type="hidden" name="csrftoken" id="csrftoken" value="a/b+c=" />'
+        "</form><script>var _ftl = { requisitionListInterface: { "
+        f"listRequisition: {{ _size: 25, _hles: ['ID1','ID2'], _hlid: [{names}], _pars: [] }} }} }};"
+        "</script></body></html>"
+    )
+
+
+def _legacy_row(
+    number: str,
+    title: str,
+    *,
+    contest: str | None = None,
+    places: str = "USA-Texas-Houston",
+    date: str = "Dec 15, 2026",
+) -> list[str]:
+    values = {
+        "reqlistitem.hotjob": "false",
+        "reqlistitem.no": number,
+        "reqlistitem.contestnumber": contest if contest is not None else f"C{number}",
+        "reqlistitem.title": quote(title, safe=" ,()"),
+        "reqlistitem.basiclocations": quote(places, safe=" ,-"),
+        "reqlistitem.postingdate": date,
+        "reqlistitem.applycaption": "Apply",
+    }
+    return [values[name] for name in LEGACY_FIELDS]
+
+
+def _legacy_answer(
+    rows: list[list[str]], total: int, page: int, *, size: int = 100, errors: str = ""
+) -> str:
+    values = "!|!".join(value for row in rows for value in row)
+    state = (
+        f"ftlerrors!|!{errors}!|!listRequisition.size!|!{size}"
+        f"!|!listRequisition.nbElements!|!{total}!|!rlPager.currentPage!|!{page}"
+    )
+    header = f"requisitionListInterface!|!rlPager!|!listRequisition!|!{page}!|!5"
+    return f"ftlx{page}!|!ftlPager_processResponse!$!{header}!$!{values}!$!{state}"
+
+
+def _serve_legacy(httpx_mock, *pages: list[list[str]], total: int | None = None, size: int = 100) -> None:
+    count = sum(len(page) for page in pages) if total is None else total
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        number = int(request.url.params["rlPager.currentPage"])
+        rows = pages[number - 1] if number <= len(pages) else []
+        return httpx.Response(200, text=_legacy_answer(rows, count, number, size=size))
+
+    httpx_mock.add_response(url=SEARCH_PAGE, text=_legacy_search_page())
+    httpx_mock.add_callback(reply, url=PAGER, method="POST", is_reusable=True)
+
+
+def _pager_calls(httpx_mock) -> list[dict[str, list[str]]]:
+    return [
+        parse_qs(urlparse(str(request.url)).query)
+        for request in httpx_mock.get_requests()
+        if request.method == "POST"
+    ]
+
+
+def test_legacy_section_is_read_through_the_pager(httpx_mock) -> None:
+    _serve_legacy(
+        httpx_mock,
+        [
+            _legacy_row("389793", "Technician, I & E", places="USA, USA-Louisiana-Houma"),
+            _legacy_row("389893", "Lift\\: Operator", contest="", date="not a date"),
+        ],
+    )
+
+    jobs = TaleoEnterpriseScraper(SLUG, company_name="Acme", include_descriptions=False).fetch()
+
+    assert [job.ats_id for job in jobs] == ["acme:C389793", "acme:389893"]
+    first, second = jobs
+    assert first.title == "Technician, I & E"
+    assert first.location == "USA, USA-Louisiana-Houma"
+    assert first.posted_at == datetime(2026, 12, 15, tzinfo=UTC)
+    assert first.requisition_id == "C389793"
+    assert str(first.url) == f"{SECTION}/jobdetail.ftl?job=C389793&lang=en"
+    assert first.company == "Acme"
+    assert first.raw == {"jobId": "389793", "contestNo": "C389793"}
+    # No requisition number: the job number stands in, as in the API.
+    assert second.title == "Lift: Operator"
+    assert second.requisition_id is None
+    assert second.posted_at is None
+    assert str(second.url) == f"{SECTION}/jobdetail.ftl?job=389893&lang=en"
+    (call,) = _pager_calls(httpx_mock)
+    assert call["ftlpageid"] == ["reqListBasicPage"]
+    assert call["ftlinterfaceid"] == ["requisitionListInterface"]
+    assert call["ftlcompid"] == ["rlPager"]
+    assert call["rlPager.currentPage"] == ["1"]
+    assert call["dropListSize"] == ["100"]
+    assert call["csrftoken"] == ["a/b+c="]
+
+
+def test_legacy_row_values_are_read_by_the_names_the_page_gives(httpx_mock) -> None:
+    fields = ("reqlistitem.title", "reqlistitem.basiclocations", "reqlistitem.no")
+    httpx_mock.add_response(url=SEARCH_PAGE, text=_legacy_search_page(fields))
+    httpx_mock.add_response(
+        url=PAGER,
+        method="POST",
+        text=_legacy_answer([["Welder", "USA-Texas-Midland", "42"]], 1, 1),
+    )
+
+    (job,) = TaleoEnterpriseScraper(SLUG, include_descriptions=False).fetch()
+
+    assert (job.title, job.location, job.ats_id) == ("Welder", "USA-Texas-Midland", "acme:42")
+
+
+def test_legacy_section_reads_every_announced_page(httpx_mock) -> None:
+    _serve_legacy(
+        httpx_mock,
+        [_legacy_row("1", "A"), _legacy_row("2", "B")],
+        [_legacy_row("2", "B"), _legacy_row("3", "C")],
+        [_legacy_row("4", "D")],
+        total=5,
+        size=2,
+    )
+
+    jobs = TaleoEnterpriseScraper(SLUG, include_descriptions=False).fetch()
+
+    assert [job.title for job in jobs] == ["A", "B", "C", "D"]
+    assert [call["rlPager.currentPage"] for call in _pager_calls(httpx_mock)] == [["1"], ["2"], ["3"]]
+
+
+def test_empty_legacy_section_returns_no_jobs(httpx_mock) -> None:
+    _serve_legacy(httpx_mock, total=0)
+
+    assert TaleoEnterpriseScraper(SLUG, include_descriptions=False).fetch() == []
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "<html>Session expired</html>",
+        _legacy_answer([_legacy_row("1", "A")], 1, 2),
+        _legacy_answer([_legacy_row("1", "A")], 1, 1, errors="Invalid request"),
+        _legacy_answer([_legacy_row("1", "A")[:-1]], 1, 1),
+        _legacy_answer([], 1, 1, size=0),
+    ],
+    ids=["no-list", "another-page", "errors", "short-row", "no-size"],
+)
+def test_unexpected_pager_answer_raises(httpx_mock, answer) -> None:
+    httpx_mock.add_response(url=SEARCH_PAGE, text=_legacy_search_page())
+    httpx_mock.add_response(url=PAGER, method="POST", text=answer)
+
+    with pytest.raises(ScraperError) as excinfo:
+        TaleoEnterpriseScraper(SLUG, include_descriptions=False).fetch()
+    assert not isinstance(excinfo.value, CompanyNotFoundError)
+
+
+def test_legacy_rows_without_a_title_count_against_coverage(httpx_mock) -> None:
+    rows = [_legacy_row(str(n), "Job" if n else "") for n in range(5)]
+    _serve_legacy(httpx_mock, rows)
+
+    with pytest.raises(ScraperError, match="only 4 of the 5"):
+        TaleoEnterpriseScraper(SLUG, include_descriptions=False).fetch()
+
+
+def test_legacy_page_guard_raises(httpx_mock) -> None:
+    _serve_legacy(httpx_mock, [_legacy_row("1", "A")], total=module.MAX_PAGES * 100 + 1)
+
+    with pytest.raises(ScraperError, match="page guard"):
+        TaleoEnterpriseScraper(SLUG, include_descriptions=False).fetch()
+
+
+def test_legacy_description_is_read_from_the_detail_page(httpx_mock) -> None:
+    _serve_legacy(httpx_mock, [_legacy_row("7", "Smith", contest="")])
+    httpx_mock.add_response(
+        url=f"{SECTION}/jobdetail.ftl?job=7&lang=en",
+        text=_detail_page("!*!<p>We make anvils.</p>"),
+    )
+
+    (job,) = TaleoEnterpriseScraper(SLUG).fetch()
+
+    assert job.description == "We make anvils."
 
 
 # --- Descriptions -----------------------------------------------------------
