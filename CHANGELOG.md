@@ -7,6 +7,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- d.vinci career sites (`dvinci`), on `{tenant}.dvinci-hr.com`,
+  `{tenant}.dvinci.de` or the employer's own host: every published job with its
+  text, places, salary and dates, read from the site's job list in one request
+  once its robots.txt allows it. The contact person a job names is not read.
 - Taleo Enterprise: older career sections, whose search page has no portal
   number, read through the page's own pager.
 - BrassRing Talent Gateway sites (`brassring`): every opening of a site with

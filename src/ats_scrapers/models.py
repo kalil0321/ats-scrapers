@@ -71,6 +71,8 @@ class ATSType(StrEnum):
     COVETO = "coveto"
     DARWINBOX = "darwinbox"
     DAYFORCE = "dayforce"
+    # d.vinci career sites ({tenant}.dvinci-hr.com, {tenant}.dvinci.de or the employer's own host).
+    DVINCI = "dvinci"
     EIGHTFOLD = "eightfold"
     FEISHU_HIRE = "feishu_hire"
     GEM = "gem"

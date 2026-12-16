@@ -60,6 +60,7 @@ _NAMED = frozenset(
         "coveto",
         "darwinbox",
         "dayforce",
+        "dvinci",
         "eightfold",
         "feishu_hire",
         "greenhouse",

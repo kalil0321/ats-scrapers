@@ -38,6 +38,7 @@ from ats_scrapers.scrapers.cornerstone import CornerstoneScraper
 from ats_scrapers.scrapers.coveto import CovetoScraper
 from ats_scrapers.scrapers.darwinbox import DarwinboxScraper
 from ats_scrapers.scrapers.dayforce import DayforceScraper
+from ats_scrapers.scrapers.dvinci import DvinciScraper
 from ats_scrapers.scrapers.eightfold import EightfoldScraper
 from ats_scrapers.scrapers.emploitic import EmploiticScraper
 from ats_scrapers.scrapers.eures import EuresScraper
@@ -159,6 +160,7 @@ __all__ = [
     "CovetoScraper",
     "DarwinboxScraper",
     "DayforceScraper",
+    "DvinciScraper",
     "EightfoldScraper",
     "EmploiticScraper",
     "EuresScraper",
