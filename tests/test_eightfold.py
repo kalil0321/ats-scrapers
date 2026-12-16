@@ -1441,11 +1441,36 @@ def test_a_wait_for_a_rest_also_waits_out_the_route_moved_to_meanwhile(monkeypat
     assert waits == [pytest.approx(30.0, abs=0.5), pytest.approx(60.0, abs=0.5)]
 
 
-def test_listing_requests_freed_by_a_rest_go_out_at_the_pace() -> None:
+def test_listing_requests_freed_by_a_rest_go_out_at_the_pace(monkeypatch) -> None:
     import ats_scrapers.scrapers.eightfold as ef
+
+    real_sleep = asyncio.sleep
 
     async def run() -> list[float]:
         loop = asyncio.get_running_loop()
+        real_time = loop.time
+        # The time each request goes out as scheduled: the last time it read,
+        # or the end of the wait it slept after that read. A loaded runner
+        # wakes the tasks late, by different amounts, so their wake-up times
+        # say nothing of the pace.
+        read: dict[asyncio.Task[Any], float] = {}
+        scheduled: dict[asyncio.Task[Any], float] = {}
+
+        def time() -> float:
+            now = real_time()
+            if (task := asyncio.current_task()) is not None:
+                read[task] = scheduled[task] = now
+            return now
+
+        async def sleep(seconds: float) -> None:
+            task = asyncio.current_task()
+            assert task is not None
+            due = read[task] + seconds
+            await real_sleep(seconds)
+            scheduled[task] = due
+
+        monkeypatch.setattr(loop, "time", time)
+        monkeypatch.setattr(ef.asyncio, "sleep", sleep)
         pace = ef._ListingPace("acme")
         pace.interval = 0.02
         sent: list[float] = []
@@ -1455,14 +1480,17 @@ def test_listing_requests_freed_by_a_rest_go_out_at_the_pace() -> None:
 
             async def one() -> None:
                 await ef._listing_slot(routes, pace)
-                sent.append(loop.time())
+                task = asyncio.current_task()
+                assert task is not None
+                sent.append(scheduled[task])
 
             await asyncio.gather(*(one() for _ in range(6)))
         return sorted(sent)
 
     sent = asyncio.run(run())
 
-    assert min(later - earlier for earlier, later in itertools.pairwise(sent)) >= 0.015
+    assert len(sent) == 6
+    assert min(later - earlier for earlier, later in itertools.pairwise(sent)) >= 0.02 - 1e-9
 
 
 def test_requests_in_flight_on_a_failed_route_move_it_once() -> None:
