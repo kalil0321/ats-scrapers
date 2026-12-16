@@ -7,6 +7,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- Taleo Enterprise: older career sections, whose search page has no portal
+  number, read through the page's own pager.
 - BrassRing Talent Gateway sites (`brassring`): every opening of a site with
   its text, place and last update, read through the search its page runs,
   one request a second.
