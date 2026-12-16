@@ -52,6 +52,7 @@ def _page_posting() -> dict:
 
 def test_live_posting_is_read_as_the_listing_reads_it(httpx_mock) -> None:
     httpx_mock.add_response(url=PAGE, text=_fixture("live.html"))
+    httpx_mock.add_response(url=f"https://{HOST}/robots.txt", text="User-agent: *\nAllow: /\n")
     httpx_mock.add_response(url=API, json={"jobs": [{"data": _page_posting()}], "totalCount": 1})
     job = _job()
     before = job.model_dump()

@@ -4,7 +4,17 @@ import time
 
 import pytest
 
-from ats_scrapers.scrapers._robots import allowed, canonical, matches, rules
+from ats_scrapers.fetch import Fetcher
+from ats_scrapers.scrapers._robots import (
+    CLOSED,
+    allowed,
+    canonical,
+    crawl_delay,
+    matches,
+    read_site,
+    rules,
+    sitemaps,
+)
 
 
 @pytest.mark.parametrize(("text", "expected"), [
@@ -46,3 +56,56 @@ def test_the_longest_rule_wins_and_allow_wins_a_tie() -> None:
     assert allowed(found, "https://x.example.com/jobs/open/1")
     assert not allowed(found, "https://x.example.com/jobs/closed/1")
     assert allowed(found, "https://x.example.com/x")
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("User-agent: *\nAllow: /\ncrawl-delay: 5\n", 5.0),
+    ("User-agent: *\nCrawl-delay: 10\nUser-agent: ats-scrapers\nCrawl-delay: 2\nDisallow: /x\n", 2.0),
+    ("User-agent: ats-scrapers\nDisallow: /x\nUser-agent: *\nCrawl-delay: 10\n", None),
+    ("User-agent: *\nCrawl-delay: 1\nDisallow: /a\nUser-agent: *\nCrawl-delay: 3\n", 3.0),
+    ("User-agent: *\nCrawl-delay: soon\nCrawl-delay: 0\n", None),
+    ("User-agent: bingbot\nCrawl-delay: 9\n", None),
+    ("Crawl-delay: 9\nUser-agent: *\nDisallow: /x\n", None),
+])
+def test_crawl_delay_comes_from_the_groups_whose_rules_apply(text: str, expected: float | None) -> None:
+    assert crawl_delay(text, "ats-scrapers") == expected
+
+
+def test_sitemaps_are_listed_outside_any_group() -> None:
+    text = "Sitemap: https://x.example.com/a.xml\nUser-agent: *\nDisallow: /x\nsitemap:https://x.example.com/b.xml # b\n"
+
+    assert sitemaps(text) == ("https://x.example.com/a.xml", "https://x.example.com/b.xml")
+
+
+async def test_a_site_s_robots_txt_is_read_once_with_its_rules_and_delay(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url="https://x.example.com/robots.txt",
+        text="User-agent: *\nDisallow: /search/\nCrawl-delay: 5\nSitemap: https://x.example.com/s.xml\n",
+    )
+    async with Fetcher(label="x") as fetch:
+        site = await read_site(fetch, "https://x.example.com")
+
+    assert site.delay == 5.0
+    assert site.sitemaps == ("https://x.example.com/s.xml",)
+    assert not site.allows("https://x.example.com/search/results")
+    assert site.allows("https://x.example.com/job/1")
+
+
+@pytest.mark.parametrize(("status", "closed"), [(404, False), (403, False), (500, True)])
+async def test_a_robots_txt_that_is_not_there_allows_all_and_a_broken_one_closes(
+    httpx_mock, status: int, closed: bool,
+) -> None:
+    httpx_mock.add_response(url="https://x.example.com/robots.txt", status_code=status, is_reusable=True)
+    async with Fetcher(label="x", retries=2, retry_base_delay=0) as fetch:
+        site = await read_site(fetch, "https://x.example.com")
+
+    assert (site.rules == CLOSED) is closed
+    assert site.delay is None
+
+
+def test_a_crawl_delay_line_ends_the_user_agents_of_its_group() -> None:
+    text = "User-agent: *\nCrawl-delay: 10\n\nUser-agent: Googlebot\nDisallow: /x\n"
+
+    assert allowed(rules(text, "ats-scrapers"), "https://x.example.com/x")
+    assert crawl_delay(text, "ats-scrapers") == 10.0
+    assert crawl_delay(text, "googlebot") is None

@@ -37,6 +37,10 @@ announced rows raises instead of returning a partial board. Coverage is
 counted on rows that parse into a posting: one requisition listed for
 several locations or languages is several rows but a single posting.
 
+The site's robots.txt is read first: a query it keeps closed is not sent,
+and its ``Crawl-delay`` spaces every request of the read, each try through
+any address included. Most sites ask for 5 seconds.
+
 A posting's own page (``/jobs/{slug}?lang=..``, which many sites send on
 to ``/{context}/jobs/{slug}``) embeds the posting as
 ``window.jobDescriptionConfig``, in the shape of a search row's ``data``.
@@ -49,6 +53,7 @@ from __future__ import annotations
 
 import html
 import json
+import logging
 import math
 import re
 from datetime import UTC, datetime
@@ -63,6 +68,7 @@ from ats_scrapers.exceptions import (
     PostingClosedError,
     ScraperError,
 )
+from ats_scrapers.fetch import HostPacer
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._details import (
     detail_request,
@@ -71,10 +77,13 @@ from ats_scrapers.scrapers._details import (
     with_known,
 )
 from ats_scrapers.scrapers._job_places import country_from_name
+from ats_scrapers.scrapers._robots import SiteRobots, read_site
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
     from ats_scrapers.fetch import Fetcher
+
+logger = logging.getLogger(__name__)
 
 PAGE_SIZE = 100
 TITLE_ORDERS: tuple[dict[str, str], ...] = (
@@ -143,6 +152,9 @@ class JibeScraper(BaseScraper):
             if isinstance(company_name, str) and company_name.strip()
             else None
         )
+        self._robots = SiteRobots([])
+        # Requests of the last read, robots.txt included.
+        self.requests = 0
 
     def get_details(self, job: Job) -> Job:
         """Read ``job``'s own page and return a filled copy, parsed as the
@@ -212,6 +224,7 @@ class JibeScraper(BaseScraper):
     async def afetch(self) -> list[Job]:
         jobs: dict[str, Job] = {}
         async with self.make_fetcher() as fetch:
+            await self._read_robots(fetch)
             first = await self._page(fetch, 1, {})
             total = _total(first)
             if total == 0:
@@ -221,12 +234,25 @@ class JibeScraper(BaseScraper):
             # so coverage is measured on rows, not on postings.
             rows_seen = await self._exhaust(fetch, {}, first, jobs)
 
+        logger.info(
+            "Jibe (%s) read %d rows in %d requests, %s s apart",
+            self.host, len(rows_seen), self.requests, f"{self._robots.delay:g}" if self._robots.delay else "no",
+        )
         if len(rows_seen) < math.ceil(total * MIN_COVERAGE):
             raise ScraperError(
                 f"Jibe ({self.host}) returned {len(rows_seen)} of {total} "
                 "announced rows"
             )
         return list(jobs.values())
+
+    async def _read_robots(self, fetch: Fetcher) -> None:
+        """Read the site's robots.txt; its crawl delay paces the fetcher."""
+        self.requests = 1
+        self._robots = await read_site(fetch, self.base_url)
+        if self._robots.delay:
+            fetch.pacer = HostPacer(1 / self._robots.delay)
+            # The robots.txt request was the first of the read.
+            fetch.pacer.hold(self.base_url, self._robots.delay)
 
     async def _exhaust(
         self,
@@ -314,6 +340,9 @@ class JibeScraper(BaseScraper):
             **filters,
         }
         url = f"{self.base_url}/api/jobs"
+        if not self._robots.allows(asked := str(httpx.URL(url, params=params))):
+            raise ScraperError(f"Jibe ({self.host}): robots.txt keeps {asked} closed")
+        self.requests += 1
         response = await fetch.request("GET", url, params=params)
         # A site that left Jibe sends its API path to the new careers page.
         answered = urlparse(response.url) if response.url else None

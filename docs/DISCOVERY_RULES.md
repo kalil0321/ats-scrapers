@@ -313,11 +313,14 @@ Rows use the career-site origin on the employer's own domain
 
 Validation:
 
-1. Call ``https://{host}/api/jobs?page=1&limit=100&internal=false``.
-2. Require HTTP 200, a JSON object with a ``jobs`` list and a numeric
+1. Read ``https://{host}/robots.txt``. Skip a host that keeps
+   ``/api/jobs`` closed to every agent or to ``ats-scrapers``, and wait its
+   ``Crawl-delay`` (5 seconds on most sites) between the requests below.
+2. Call ``https://{host}/api/jobs?page=1&limit=100&internal=false``.
+3. Require HTTP 200, a JSON object with a ``jobs`` list and a numeric
    ``totalCount`` above zero.
-3. Require each posting to carry ``data.slug`` and ``data.title``.
-4. Reject hosts that answer the path with HTML, a 404 or a login page:
+4. Require each posting to carry ``data.slug`` and ``data.title``.
+5. Reject hosts that answer the path with HTML, a 404 or a login page:
    they run another career-site product.
 
 ### Jobtoolz

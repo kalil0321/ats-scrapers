@@ -196,6 +196,25 @@ async def test_routes_are_taken_in_turn_until_the_attempts_run_out(httpx_mock, m
     assert sleeps == []
 
 
+async def test_a_pacer_spaces_every_try_through_every_route(httpx_mock, monkeypatch) -> None:
+    from ats_scrapers.fetch import HostPacer
+
+    now = _fake_clock(monkeypatch)
+    fetch = _fetcher(proxy="http://a.test:1", routes=["http://b.test:1"], pacer=HostPacer(0.2))
+    sent: list[tuple[str | None, float]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append((fetch.proxy, now[0]))
+        return httpx.Response(429 if len(sent) == 1 else 200, json={"ok": True})
+
+    httpx_mock.add_callback(answer, url=URL, is_reusable=True)
+    async with fetch:
+        assert await fetch.get_json(URL) == {"ok": True}
+        assert await fetch.get_json(URL) == {"ok": True}
+
+    assert sent == [("http://a.test:1", 100.0), ("http://b.test:1", 105.0), ("http://b.test:1", 110.0)]
+
+
 async def test_the_session_cookies_go_along_to_the_next_route(httpx_mock) -> None:
     session = "https://api.example.com/session"
     httpx_mock.add_response(url=session, headers={"Set-Cookie": "sid=1; Path=/"})

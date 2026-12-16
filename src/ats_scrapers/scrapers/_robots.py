@@ -5,45 +5,127 @@ wildcards; RFC 9309 takes the longest match, ``*`` matching any run of
 characters and a final ``$`` the end of the path. Rules and paths are
 compared in one percent-encoding: characters outside ASCII encoded, encoded
 unreserved characters decoded.
+
+``Crawl-delay`` is outside RFC 9309, but sites set it: :func:`crawl_delay`
+reads it from the same groups as the rules, and :func:`read_site` reads a
+site's robots.txt once for a run.
 """
 
 from __future__ import annotations
 
+import math
 import re
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 from urllib.parse import quote, urlsplit
+
+from ats_scrapers.fetch import RetryExhaustedError
+
+if TYPE_CHECKING:
+    from ats_scrapers.fetch import Fetcher
 
 Rule = tuple[bool, int, str]  # (allow, length of the pattern, pattern)
 
+# The product token of the library's User-Agent.
+TOKEN = "ats-scrapers"
 # Every rule of a site that answers robots.txt with a server error.
 CLOSED: list[Rule] = [(False, 1, "/")]
+# Answers to a robots.txt request returned as they are: 429 and server errors
+# are tried again first.
+_ANSWERS = frozenset(range(300, 500)) - {429}
 
 _ENCODED = re.compile(r"%([0-9A-Fa-f]{2})")
 _UNRESERVED = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 
 
+@dataclass
+class _Group:
+    agents: set[str]
+    rules: list[Rule] = field(default_factory=list)
+    delays: list[float] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class SiteRobots:
+    """A site's robots.txt as read for a run."""
+
+    rules: list[Rule]
+    # Seconds asked between two requests, None when the site asks for none.
+    delay: float | None = None
+    sitemaps: tuple[str, ...] = ()
+
+    def allows(self, url: str) -> bool:
+        return allowed(self.rules, url)
+
+
 def rules(text: str, token: str) -> list[Rule]:
     """The rules of the groups naming ``token`` (a product token such as
     ``ats-scrapers``), else of the ``*`` groups."""
-    groups: list[tuple[set[str], list[Rule]]] = []
+    return [rule for group in _chosen(text, token) for rule in group.rules]
+
+
+def crawl_delay(text: str, token: str) -> float | None:
+    """The longest ``Crawl-delay`` of the groups :func:`rules` reads, in
+    seconds; None without one."""
+    delays = [delay for group in _chosen(text, token) for delay in group.delays]
+    return max(delays) if delays and max(delays) > 0 else None
+
+
+def sitemaps(text: str) -> tuple[str, ...]:
+    """The ``Sitemap`` URLs, which belong to no group."""
+    found = []
+    for line in text.splitlines():
+        name, _, value = line.split("#", 1)[0].partition(":")
+        if name.strip().lower() == "sitemap" and value.strip():
+            found.append(value.strip())
+    return tuple(found)
+
+
+async def read_site(fetch: Fetcher, origin: str, token: str = TOKEN) -> SiteRobots:
+    """``origin``'s robots.txt, redirects followed. A 4xx answer allows
+    everything; a server error, or no answer, closes the site."""
+    try:
+        response = await fetch.request("GET", f"{origin}/robots.txt", handled=_ANSWERS)
+    except RetryExhaustedError:
+        return SiteRobots(CLOSED)
+    if 200 <= response.status_code < 300:
+        text = response.text
+        return SiteRobots(rules(text, token), crawl_delay(text, token), sitemaps(text))
+    if 400 <= response.status_code < 500:
+        return SiteRobots([])
+    return SiteRobots(CLOSED)
+
+
+def _chosen(text: str, token: str) -> list[_Group]:
+    groups: list[_Group] = []
     agents: set[str] | None = None
     for line in text.splitlines():
-        field, _, value = line.split("#", 1)[0].partition(":")
-        field, value = field.strip().lower(), value.strip()
-        if field == "user-agent":
+        name, _, value = line.split("#", 1)[0].partition(":")
+        name, value = name.strip().lower(), value.strip()
+        if name == "user-agent":
             if agents is None:
                 agents = set()
-                groups.append((agents, []))
+                groups.append(_Group(agents))
             agents.add(value.lower())
-        elif field in ("allow", "disallow"):
+        elif name in ("allow", "disallow"):
             # An empty Disallow allows everything: no rule.
             if groups and value:
                 pattern = canonical(value)
-                groups[-1][1].append((field == "allow", len(pattern), pattern))
+                groups[-1].rules.append((name == "allow", len(pattern), pattern))
             agents = None
+        elif name == "crawl-delay" and groups:
+            # A member of the group, like a rule: a user-agent line after it
+            # starts the next group.
+            agents = None
+            try:
+                delay = float(value)
+            except ValueError:
+                continue
+            if math.isfinite(delay):
+                groups[-1].delays.append(delay)
     token = token.lower()
-    mine = [group for names, group in groups if token in names]
-    chosen = mine or [group for names, group in groups if "*" in names]
-    return [rule for group in chosen for rule in group]
+    mine = [group for group in groups if token in group.agents]
+    return mine or [group for group in groups if "*" in group.agents]
 
 
 def allowed(found: list[Rule], url: str) -> bool:

@@ -309,6 +309,10 @@ class Fetcher:
         Seconds to open a connection, when shorter than ``timeout``. A host
         that drops connections then costs this per attempt, not ``timeout``.
         The httpx engine only.
+    pacer:
+        A :class:`HostPacer` every attempt waits for, whatever address it
+        goes through: a site's crawl delay holds for all of them together.
+        It can be set on the fetcher after it was made.
     missing_host_not_found:
         Raise :class:`CompanyNotFoundError` when the host name does not
         resolve, or when the last attempt failed because the host presents
@@ -336,6 +340,7 @@ class Fetcher:
         transport: httpx.AsyncBaseTransport | None = None,
         connect_timeout: float | None = None,
         routes: Sequence[str] | Routes | None = None,
+        pacer: HostPacer | None = None,
     ) -> None:
         if transport is not None and engine == "cloak":
             raise ValueError(f"{label}: the cloak engine cannot send through a transport")
@@ -351,6 +356,7 @@ class Fetcher:
         self._max_retry_delay = max_retry_delay
         self.missing_host_not_found = missing_host_not_found
         self.transport = transport
+        self.pacer = pacer
         # The proxy that stands for a ``None`` address of the routes.
         self._env_proxy = proxy_url_from_env()
         if transport is not None:
@@ -524,6 +530,8 @@ class Fetcher:
 
         last_error: str = "exhausted retries"
         for attempt in range(1, retries + 1):
+            if self.pacer is not None:
+                await self.pacer.wait(url)
             used, address = self._routes.current()
             proxy = self._env_proxy if address is None else address
             try:
