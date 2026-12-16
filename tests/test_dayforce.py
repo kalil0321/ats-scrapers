@@ -6,6 +6,7 @@ The site context and search shapes were recorded from jobs.dayforcehcm.com on
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -91,7 +92,7 @@ def test_reads_the_board_from_its_career_site(httpx_mock) -> None:
     assert [place.label for place in job.locations or []] == ["Calgary, AB, CA", "Edmonton, AB, CA"]
     assert (job.country_iso, job.region) == ("CA", "North America")
     assert job.is_remote is False
-    assert job.description == "Read scans & reports."
+    assert job.description is None
     assert job.posted_at is not None and job.posted_at.isoformat() == "2026-11-24T08:00:00+00:00"
     assert job.language == "en"
     assert job.raw == {"CultureCode": "en-US", "AllLocations": ["Calgary, AB, CA", "Edmonton, AB, CA"]}
@@ -112,17 +113,39 @@ def test_site_without_a_name_falls_back_to_the_tenant(httpx_mock) -> None:
     assert DayforceScraper("mayfair/CANDIDATEPORTAL").fetch()[0].company == "mayfair"
 
 
-def test_include_descriptions_false_omits_the_description(httpx_mock) -> None:
-    _site(httpx_mock, _posting(3612, CALGARY))
+def test_a_listed_job_carries_no_part_of_its_text(httpx_mock) -> None:
+    # The search gives the main text without the header and footer of the page.
+    _site(httpx_mock, _posting(3612, CALGARY, jobDescription="Read scans and reports."))
 
-    assert DayforceScraper("mayfair/CANDIDATEPORTAL", include_descriptions=False).fetch()[0].description is None
+    [job] = DayforceScraper("mayfair/CANDIDATEPORTAL").fetch()
+
+    assert job.description is None
+    assert "Read scans" not in str(job.raw)
 
 
-def test_description_keeps_its_html(httpx_mock) -> None:
-    description = "<h2>Responsibilities</h2><ul><li>Build systems</li></ul>"
-    _site(httpx_mock, _posting(3612, CALGARY, jobDescription=description))
+def test_a_listed_jobs_text_is_read_from_its_page(httpx_mock) -> None:
+    _site(httpx_mock, _posting(3612, CALGARY, jobDescription="Read scans."))
+    scraper = DayforceScraper("mayfair/CANDIDATEPORTAL")
+    [job] = scraper.fetch()
+    content = {
+        "jobDescriptionHeader": "<p>About Mayfair</p>",
+        "jobDescription": "<p>Read scans.</p>",
+        "jobDescriptionFooter": "<p>Equal opportunity employer.</p>",
+    }
+    data = {"props": {"pageProps": {"jobData": {
+        "jobPostingId": 3612, "jobTitle": "Technologist 3612", "postingStatus": 1, "jobPostingContent": content,
+    }}}}
+    httpx_mock.add_response(
+        url=str(job.url),
+        text=f'<script id="__NEXT_DATA__" type="application/json">{json.dumps(data)}</script>',
+    )
 
-    assert DayforceScraper("mayfair/CANDIDATEPORTAL").fetch()[0].description == description
+    [enriched] = scraper.enrich_descriptions([job])
+
+    assert enriched.description == (
+        "<p>About Mayfair</p>\n<p>Read scans.</p>\n<p>Equal opportunity employer.</p>"
+    )
+    assert [str(request.url) for request in httpx_mock.get_requests()][-1] == str(job.url)
 
 
 def test_virtual_location_sets_remote(httpx_mock) -> None:
@@ -152,17 +175,6 @@ def test_every_language_of_the_board_is_searched(httpx_mock) -> None:
     assert jobs["3612"].raw["AvailableCultures"] == ["en-CA", "fr-CA"]
     assert jobs["3700"].language == "fr"
     assert str(jobs["3700"].url) == f"{SITE}/fr-CA/mayfair/CANDIDATEPORTAL/jobs/3700"
-
-
-def test_a_language_with_the_description_is_preferred(httpx_mock) -> None:
-    _context(httpx_mock, cultures=("en-CA", "fr-CA"))
-    httpx_mock.add_response(url=CSRF_URL, json={"csrfToken": "tok"})
-    _search(httpx_mock, [_posting(3612, CALGARY, jobDescription="")], culture="en-CA")
-    _search(httpx_mock, [_posting(3612, CALGARY, jobTitle="Technologue", jobDescription="Lire")], culture="fr-CA")
-
-    [job] = DayforceScraper("mayfair/CANDIDATEPORTAL").fetch()
-
-    assert (job.description, job.language) == ("Lire", "fr")
 
 
 @pytest.mark.parametrize("cultures", [None, [], [""], ["en-US", 7], "en-US"])

@@ -3,6 +3,10 @@
 A board is read from its career site's search on jobs.dayforcehcm.com, which
 needs no more than the site's anti-forgery token. The job feed API on
 www.dayforcehcm.com is not used: its robots.txt disallows every path.
+
+The search gives a posting's main text without the header and footer its page
+shows, so a listed job carries no description: ``get_description`` reads the
+whole text from the job page.
 """
 
 from __future__ import annotations
@@ -329,11 +333,6 @@ class DayforceScraper(BaseScraper):
             if isinstance(virtual, bool)
             else (True if location and "remote" in location.lower() else None)
         )
-        description = (
-            _clean_description(item.get("Description"))
-            if self.include_descriptions
-            else None
-        )
         return Job(
             url=details_url,
             title=title,
@@ -345,7 +344,6 @@ class DayforceScraper(BaseScraper):
             region=_CONTINENTS.get(country) if country else None,
             locations=[place] if place else None,
             is_remote=is_remote,
-            description=description,
             posted_at=_parse_date(item.get("DatePosted")),
             fetched_at=datetime.now(tz=UTC),
             language=_language(culture),
@@ -365,7 +363,6 @@ def _feed_rows(
     row = {
         "ReferenceNumber": posting.get("jobPostingId"),
         "Title": posting.get("jobTitle"),
-        "Description": posting.get("jobDescription"),
         "DatePosted": posting.get("postingStartTimestampUTC"),
         "IsVirtualLocation": posting.get("hasVirtualLocation"),
         "CultureCode": culture,
@@ -503,11 +500,10 @@ def _select_job_variant(
     return selected_job
 
 
-def _variant_rank(job: Job, item: dict[str, Any]) -> tuple[bool, bool, bool, bool]:
+def _variant_rank(job: Job, item: dict[str, Any]) -> tuple[bool, bool, bool]:
     culture = (_string(item.get("CultureCode")) or "").casefold()
     country = (_string(item.get("Country")) or "").upper()
     return (
-        bool(job.description),
         culture == "en-us",
         culture.startswith("en-"),
         country in _COUNTRY_METADATA,

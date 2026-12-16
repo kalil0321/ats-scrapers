@@ -131,7 +131,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   indicator: `department`, `team`, `job_category`, `education_requirements`,
   `employment_type` and `commitment` stay empty, and `location` names the
   city, state and country without the street. `company` falls back to the
-  name the site gives, and `apply_url` is the posting's apply page.
+  name the site gives, and `apply_url` is the posting's apply page. The
+  search gives a posting's text without the header and footer of its page, so
+  a listed job carries no description: `get_description` reads it from the
+  job page.
 - Published files: `is_stale` marks a job not on its board at its source's
   latest read (kept from an earlier read while the board failed), no longer
   a posting dated over a year before the snapshot. A job still listed is not

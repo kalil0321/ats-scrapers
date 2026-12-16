@@ -1,5 +1,6 @@
 """Dayforce places on a recorded Greenfield Global career-site search: a posting
-names each of its places, and is listed again in every language of the site."""
+names each of its places, and is listed again in every language of the site.
+The recorded texts are cut to 160 characters; the listing does not read them."""
 
 from __future__ import annotations
 
