@@ -907,6 +907,24 @@ Validation:
 3. A group site lists several employers: name the row after the group, as its
    careers page does.
 
+### concludis
+
+Rows use the board's tenant as ``slug`` (``hhla``) and
+``https://{tenant}.concludis.de`` as ``url``.
+
+Validation:
+
+1. Read the board's robots.txt. Leave the board out when it closes
+   ``/prj/lst/`` or ``/prj/shw/``.
+2. Read the list. Leave the board out when it lists no job.
+3. A board opened without ``jsinclude=1`` may send visitors to the
+   employer's own careers site. Read that site's robots.txt too, and leave
+   the board out when it closes its job pages or answers automated reads
+   with a challenge.
+4. Name the row after the employer the board is for. The JobPosting of a
+   group's board names each job's own company (``HHLA Container Technik
+   GmbH``).
+
 ### Emply
 
 Rows use the career site's tenant as ``slug`` (``molslinjen``) and

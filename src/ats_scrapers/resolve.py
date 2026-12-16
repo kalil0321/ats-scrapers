@@ -143,6 +143,7 @@ _SUBDOMAIN_SUFFIXES: dict[str, ATSType] = {
     # apply.clearcompany.com/{site}.
     ".hrmdirect.com": ATSType.CLEARCOMPANY,
     ".peopleadmin.com": ATSType.PEOPLEADMIN,
+    ".concludis.de": ATSType.CONCLUDIS,
     ".talent-soft.com": ATSType.TALENTSOFT,
 }
 
@@ -155,6 +156,7 @@ _PLATFORM_HOSTS = frozenset({
     # The platform's own sites and its job board, which mixes every company.
     "jobboard.onapply.de", "api-jobboard.onapply.de", "jobad.onapply.de", "cdn.onapply.de",
     "app.coveto.de",
+    "www.concludis.de",
     # Homerun's own hosts; feed.homerun.co/{company} is read below.
     "www.homerun.co", "app.homerun.co", "api.homerun.co", "feed.homerun.co", "cdn.homerun.co",
     "proxy.homerun.co", "404.homerun.co", "help.homerun.co", "status.homerun.co",
