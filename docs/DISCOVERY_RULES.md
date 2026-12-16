@@ -890,6 +890,23 @@ Validation:
    site that lists the openings of another (a second language, a copy
    grouped by field): its job links name the other site's id.
 
+### d.vinci
+
+Rows use the career site's host as ``slug`` (``bomag.dvinci.de``,
+``jobs.msg.group``) and ``https://{host}`` as ``url``. A site on the
+employer's own host shows d.vinci in its footer and serves
+``/jobPublication/list.json``.
+
+Validation:
+
+1. Read the site's robots.txt. Leave the site out when it closes
+   ``/jobPublication/list.json`` (``jobs.bijou-brigitte.com`` disallows
+   everything).
+2. Read the site. Require ``/jobPublication/list.json`` to list at least one
+   job with a link on the site's host.
+3. A group site lists several employers: name the row after the group, as its
+   careers page does.
+
 ### Career sites
 
 A row is one employer's own career site: ``slug`` is the address prefix its

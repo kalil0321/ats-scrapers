@@ -54,6 +54,8 @@ _HOTJOB_HOST_RE = re.compile(r"(?:[a-z0-9-]+\.)*hotjob\.cn", re.IGNORECASE)
 _REACHMEE_HOST_RE = re.compile(r"web\d{1,4}\.reachmee\.com")
 _REACHMEE_PATH_RE = re.compile(r"/ext/(I\d{1,5})/(\d{1,7})(?:/(?:main|job|apply))?/?")
 _BRASSRING_ID_RE = re.compile(r"\d{1,9}")
+# One tenant label on a d.vinci domain; the platform's own sites are not tenants.
+_DVINCI_HOST_RE = re.compile(r"(?!www\.|static\.|api\.)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:dvinci-hr\.com|dvinci\.de)")
 _HOTJOB_SUITE_RE = re.compile(r"SU[a-f0-9]{24}", re.IGNORECASE)
 _HOTJOB_TENANT_RE = re.compile(
     r"[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?",
@@ -233,6 +235,9 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
         if _BRASSRING_ID_RE.fullmatch(partner) and _BRASSRING_ID_RE.fullmatch(site):
             return ResolvedCareersUrl(ATSType.BRASSRING, f"{partner}/{site}")
         return None
+
+    if _DVINCI_HOST_RE.fullmatch(input_host):
+        return ResolvedCareersUrl(ATSType.DVINCI, input_host)
 
     # One host label at most before the domain, as the scraper accepts:
     # ``foo.bar.applitrack.com`` is not a board.

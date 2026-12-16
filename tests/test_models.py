@@ -28,7 +28,7 @@ def test_ats_type_includes_every_supported_platform() -> None:
         "pinpoint", "recruiterbox", "rippling", "smartrecruiters", "softgarden",
         "successfactors", "talentio", "ukg", "workable", "workable_marketplace", "workday",
         "wintalent", "zoho_recruit", "pandape", "onlyfy", "onapply", "reachmee", "coveto",
-        "homerun", "comeet", "brassring",
+        "homerun", "comeet", "brassring", "dvinci",
         "bizneo",
         "jobtoolz",
         "paradox",

@@ -48,6 +48,7 @@ carry (`locale` and `country` for Phenom, `domain` for Eightfold).
 | cornerstone | `https://<slug>.csod.com` |
 | coveto | `https://<slug>.coveto.de/public/jobs/` |
 | darwinbox | `https://<slug>.darwinbox.{in,com}/ms/candidate/careers`, or `https://<tenant>.darwinbox.{in,com}/ms/candidatev2/<portal>/careers/allJobs` for a portal other than main, where the slug is `{tenant}/{portal}` |
+| dvinci | `https://<slug>`, where the slug is the career site's host: `<tenant>.dvinci-hr.com`, `<tenant>.dvinci.de` or the employer's own |
 | eightfold | `https://<slug>.eightfold.ai/careers` |
 | gem | `https://jobs.gem.com/<slug>` |
 | greenhouse | `https://job-boards.greenhouse.io/<slug>` |
