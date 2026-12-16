@@ -116,6 +116,7 @@ _VALUE_RE = re.compile(r'\bvalue="([^"]*)"', re.IGNORECASE)
 _TAG_RE = re.compile(r"<[^>]+>")
 _BLOCK_END_RE = re.compile(r"</(?:p|div|li|ul|ol|h[1-6]|tr)>|<br\s*/?>", re.IGNORECASE)
 _ESCAPE_RE = re.compile(r"\\(.)")
+_PAGER_PLACE_RE = re.compile(r"[^-]+(?:-[^-]+){2,}")
 
 _FIELD_SEPARATOR = "!|!"
 _PART_SEPARATOR = "!$!"
@@ -350,7 +351,7 @@ class TaleoEnterpriseScraper(BaseScraper):
             ats_type=ATSType.TALEO_ENTERPRISE,
             ats_id=f"{self.zone}:{key}",
             requisition_id=contest,
-            location=_legacy_text(row.get("reqlistitem.basiclocations")),
+            location=_legacy_places(row.get("reqlistitem.basiclocations")),
             posted_at=_parse_date(posted) if posted else None,
             fetched_at=datetime.now(UTC),
             raw={"jobId": number, "contestNo": contest},
@@ -581,6 +582,19 @@ def _legacy_text(value: str | None) -> str | None:
     if value is None:
         return None
     return _text(_ESCAPE_RE.sub(r"\1", unquote(value)))
+
+
+def _legacy_places(value: str | None) -> str | None:
+    """A pager row's places, each once: the pager can list a place twice for
+    one posting. Only a label made wholly of Country-State-City places is
+    split on its commas, so a place that holds a comma is never cut in two."""
+    text = _legacy_text(value)
+    if text is None:
+        return None
+    places = [place.strip() for place in text.split(",")]
+    if not all(_PAGER_PLACE_RE.fullmatch(place) for place in places):
+        return text
+    return ", ".join(dict.fromkeys(places))
 
 
 def _parse_slug(value: str) -> tuple[str, str]:

@@ -806,6 +806,25 @@ def test_legacy_row_values_are_read_by_the_names_the_page_gives(httpx_mock) -> N
     assert (job.title, job.location, job.ats_id) == ("Welder", "USA-Texas-Midland", "acme:42")
 
 
+@pytest.mark.parametrize(
+    ("places", "expected"),
+    [
+        (
+            "USA-Oklahoma-Cushing, USA-Oklahoma-Cushing, USA-Texas-Midland",
+            "USA-Oklahoma-Cushing, USA-Texas-Midland",
+        ),
+        ("London, UK, Manchester, UK", "London, UK, Manchester, UK"),
+        ("USA, USA, USA-Texas-Midland", "USA, USA, USA-Texas-Midland"),
+    ],
+)
+def test_legacy_row_lists_a_place_once(httpx_mock, places: str, expected: str) -> None:
+    _serve_legacy(httpx_mock, [_legacy_row("1", "Operator", places=places)])
+
+    (job,) = TaleoEnterpriseScraper(SLUG, include_descriptions=False).fetch()
+
+    assert job.location == expected
+
+
 def test_legacy_section_reads_every_announced_page(httpx_mock) -> None:
     _serve_legacy(
         httpx_mock,

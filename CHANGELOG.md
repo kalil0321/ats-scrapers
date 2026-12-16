@@ -12,7 +12,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   text, places, salary and dates, read from the site's job list in one request
   once its robots.txt allows it. The contact person a job names is not read.
 - Taleo Enterprise: older career sections, whose search page has no portal
-  number, read through the page's own pager.
+  number, read through the page's own pager. A place the pager lists twice for
+  a posting is kept once.
 - BrassRing Talent Gateway sites (`brassring`): every opening of a site with
   its text, place and last update, read through the search its page runs,
   one request a second.
