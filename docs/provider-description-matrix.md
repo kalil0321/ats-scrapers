@@ -82,7 +82,7 @@ page/rendered page rather than a structured job payload.
 | `softgarden` | Yes | No | API/feed | API/feed |
 | `successfactors` | Yes | No | API/feed (RSS/XML) | API/feed (RSS/XML) |
 | `taiwanjobs` | Yes | No | API/feed (XML) | API/feed (XML) |
-| `talentbrew` | Yes | Yes | API (HTML fragment) | HTML (JSON-LD, else the page) |
+| `talentbrew` | Yes | Yes | API (HTML fragment), or XML sitemap + HTML where robots.txt closes the search | HTML (JSON-LD, else the page) |
 | `talentio` | Yes | Yes | HTML bootstrap | HTML (JSON-LD) |
 | `talentsoft` | Yes | Yes | HTML | HTML |
 | `taleo` | Yes | Yes | HTML | HTML |
