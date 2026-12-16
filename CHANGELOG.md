@@ -7,6 +7,9 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- BrassRing Talent Gateway sites (`brassring`): every opening of a site with
+  its text, place and last update, read through the search its page runs,
+  one request a second.
 - Darwinbox: a tenant's portals other than `main` (`/ms/candidatev2/{portal}`),
   given as `tenant/portal` or the portal's URL. Their jobs link to the portal's
   job page.

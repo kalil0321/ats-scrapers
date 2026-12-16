@@ -58,6 +58,8 @@ class ATSType(StrEnum):
     BIZNEO = "bizneo"
     # CareerPlug hiring sites ({account}.careerplug.com).
     CAREERPLUG = "careerplug"
+    # BrassRing Talent Gateway sites (sjobs.brassring.com, partnerid and siteid).
+    BRASSRING = "brassring"
     # CATS careers portals ({tenant}.catsone.com).
     CATSONE = "catsone"
     # ClearCompany hosted career sites (apply.clearcompany.com/{site}).
