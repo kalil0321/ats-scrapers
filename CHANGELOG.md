@@ -12,6 +12,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 - BrassRing Talent Gateway sites (`brassring`): every opening of a site with
   its text, place and last update, read through the search its page runs,
   one request a second.
+- BrassRing: sites served on the employer's own domain, whose search page
+  moves there from the shared host. A place written country first
+  ("United States - New York") gives its country, and a search that lists none
+  of the openings its page counts is an error.
 - Darwinbox: a tenant's portals other than `main` (`/ms/candidatev2/{portal}`),
   given as `tenant/portal` or the portal's URL. Their jobs link to the portal's
   job page.
