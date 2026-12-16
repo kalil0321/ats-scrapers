@@ -806,6 +806,17 @@ def test_legacy_row_values_are_read_by_the_names_the_page_gives(httpx_mock) -> N
     assert (job.title, job.location, job.ats_id) == ("Welder", "USA-Texas-Midland", "acme:42")
 
 
+def test_legacy_row_lists_a_place_once(httpx_mock) -> None:
+    _serve_legacy(
+        httpx_mock,
+        [_legacy_row("1", "Operator", places="USA-Oklahoma-Cushing, USA-Oklahoma-Cushing, USA-Texas-Midland")],
+    )
+
+    (job,) = TaleoEnterpriseScraper(SLUG, include_descriptions=False).fetch()
+
+    assert job.location == "USA-Oklahoma-Cushing, USA-Texas-Midland"
+
+
 def test_legacy_section_reads_every_announced_page(httpx_mock) -> None:
     _serve_legacy(
         httpx_mock,
