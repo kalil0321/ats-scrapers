@@ -75,7 +75,7 @@ _CLOSED = re.compile(
 # An open application or a standing call for interest is listed like a job but
 # offers none.
 _OPEN_APPLICATION = re.compile(
-    r"^\s*(?:generell\s+)?intresseanmälan\b|\(intresseanmälan\)|\bspontan\s?ansökan\b|\böppen ansökan\b|"
+    r"^\s*(?:generell\s+)?intresseanmälan\b|\(intresseanmälan\)|\bspontan\s?ansökan\b|\böppen ansökan\b|\båpen søknad\b|"
     # In English only a title that is the phrase, alone or before a separator:
     # "Open Application Security Engineer" is a job.
     r"^\s*(?:(?:open|general|unsolicited|spontaneous) application|expression of interest)(?:\s*[-–—:(|/,].*)?$",

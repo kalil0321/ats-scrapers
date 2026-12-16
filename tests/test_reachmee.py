@@ -334,6 +334,7 @@ def test_reads_a_site_on_the_older_template(httpx_mock) -> None:
         "Spontanansökan", "Spontan ansökan till Individ- och familjeomsorgen", "Öppen ansökan Kronoberg",
         "Tekniker lås- och säkerhetssystem - öppen ansökan", "Intresseanmälan timvikariat förskola",
         "Generell intresseanmälan", "Fritidsledare (intresseanmälan)", "Open application",
+        "Åpen søknad SalMar Farming AS",
         "General application - Stockholm", "Open application / Stockholm", "Open application — Göteborg",
         "Open application, Malmö",
     ],
