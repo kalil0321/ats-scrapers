@@ -156,10 +156,11 @@ def _routed(scraper: ManatalScraper, monkeypatch) -> list[Fetcher]:
     return fetchers
 
 
-def test_a_refusal_goes_out_again_at_once_through_the_next_address(
+def test_a_refusal_is_waited_out_then_goes_out_through_the_next_address(
     httpx_mock, monkeypatch,
 ) -> None:
     waits = _waits(monkeypatch)
+    monkeypatch.setattr(manatal_module, "REFUSAL_WAIT_SECONDS", REFUSAL_WAIT_SECONDS)
     scraper = ManatalScraper("acme", proxy="http://a.test:1")
     scraper.retry_routes = ["http://b.test:1", ""]
     fetchers = _routed(scraper, monkeypatch)
@@ -178,13 +179,14 @@ def test_a_refusal_goes_out_again_at_once_through_the_next_address(
     assert len(scraper.fetch()) == 1
     # The request after stays on the address that answered.
     assert sent == ["http://a.test:1", "http://b.test:1", "http://b.test:1"]
-    assert waits == []
+    assert waits == [REFUSAL_WAIT_SECONDS]
 
 
 def test_refusals_take_the_addresses_in_turn_until_they_run_out(
     httpx_mock, monkeypatch,
 ) -> None:
     waits = _waits(monkeypatch)
+    monkeypatch.setattr(manatal_module, "REFUSAL_WAIT_SECONDS", REFUSAL_WAIT_SECONDS)
     scraper = ManatalScraper("acme", proxy="http://a.test:1", company_name="Acme")
     scraper.retry_routes = ["http://b.test:1"]
     fetchers = _routed(scraper, monkeypatch)
@@ -200,7 +202,7 @@ def test_refusals_take_the_addresses_in_turn_until_they_run_out(
         scraper.fetch()
 
     assert sent == ["http://a.test:1", "http://b.test:1"] * 2
-    assert waits == []
+    assert waits == [REFUSAL_WAIT_SECONDS] * 3
 
 
 def test_a_refusal_on_the_only_address_is_waited_out_within_the_cap(

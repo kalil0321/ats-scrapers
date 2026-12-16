@@ -17,8 +17,8 @@ hundred, and fails beyond that.
 
 The site refuses its pages (403) for a minute or two to an address that
 reads them fast, then serves them again: a refused page is asked for again
-after a pause, a list page after shorter ones. With ``retry_routes``, it is
-asked for again at once through the next address instead. A vacancy described
+after a pause, a list page after shorter ones, through the next of
+``retry_routes`` when there is one. A vacancy described
 on its own (``get_description``) is read through clients the scraper keeps
 open between such reads, one per address.
 
@@ -73,8 +73,9 @@ PAGE_CONCURRENCY = 4
 DETAIL_CONCURRENCY = 4
 MAX_PAGES = 2_000
 MAX_LIST_ATTEMPTS = 2
-# Seconds a vacancy read waits after each 403 in a row before it asks again
-# through the same address.
+# Seconds a vacancy read waits after each 403 in a row before it asks again.
+# Sent on at once through the next address, refused pages carry the refusal
+# to every address in turn.
 REFUSAL_PAUSES = (30.0, 60.0, 60.0, 60.0)
 # A refused list page fails its company sooner: the caller can read it from
 # another address.
@@ -296,17 +297,15 @@ class PandapeScraper(BaseScraper):
         return read
 
     def _vacancy_page(self, url: str) -> httpx.Response:
-        """A vacancy page, refusals moved past or waited out as in :meth:`_detail`."""
+        """A vacancy page, refusals waited out as in :meth:`_detail`."""
         paused, moved = 0.0, False
         for pause in (*REFUSAL_PAUSES, None):
             used, response = self._get(url)
             if response.status_code != _REFUSED:
                 break
             if pause is None:
-                raise self._still_refused(url, None if moved else paused)
-            if self._vacancy_routes().move_on(used, url, "returned 403"):
-                moved = True
-                continue
+                raise self._still_refused(url, paused, moved)
+            moved = self._vacancy_routes().move_on(used, url, "returned 403") or moved
             logger.warning(
                 "Pandapé (%s): %s returned 403; reading it again in %.0fs",
                 self.company_slug, url, pause,
@@ -367,12 +366,12 @@ class PandapeScraper(BaseScraper):
             else:
                 if response.status_code not in _PASSING or attempt == DETAIL_ATTEMPTS:
                     return used, response
-                if self._vacancy_routes().move_on(used, url, f"returned {response.status_code}"):
-                    continue
-                delay = retry_after_wait(
-                    response.headers, delay,
-                    f"Pandapé ({self.company_slug}): {url} returned {response.status_code}",
-                )
+                # Through the next address after the backoff all the same, as the fetcher does.
+                if not self._vacancy_routes().move_on(used, url, f"returned {response.status_code}"):
+                    delay = retry_after_wait(
+                        response.headers, delay,
+                        f"Pandapé ({self.company_slug}): {url} returned {response.status_code}",
+                    )
             time.sleep(delay)
         raise AssertionError("unreachable")
 
@@ -497,10 +496,8 @@ class PandapeScraper(BaseScraper):
             if response.status_code != _REFUSED:
                 break
             if pause is None:
-                raise self._still_refused(str(job.url), None if moved else paused)
-            if fetch.rotate(str(job.url), "returned 403", response.route):
-                moved = True
-                continue
+                raise self._still_refused(str(job.url), paused, moved)
+            moved = fetch.rotate(str(job.url), "returned 403", response.route) or moved
             logger.warning(
                 "Pandapé (%s): %s returned 403; reading it again in %.0fs",
                 self.company_slug, job.url, pause,
@@ -510,14 +507,12 @@ class PandapeScraper(BaseScraper):
         if response.status_code == 200:
             self._read_vacancy(job, response.text)
 
-    def _still_refused(self, url: str, paused: float | None) -> ScraperError:
-        """``paused``: the seconds waited for the refusal to lift; ``None``
-        when each try went out through the next address."""
-        how = (
-            "on every try, each through the next address" if paused is None
-            else f"after pausing {paused:.0f}s for the refusal to lift"
+    def _still_refused(self, url: str, paused: float, moved: bool) -> ScraperError:
+        """``moved``: whether the tries went out through other addresses."""
+        how = ", each try through the next address" if moved else " for the refusal to lift"
+        return ScraperError(
+            f"Pandapé ({self.company_slug}): {url} returned 403 after pausing {paused:.0f}s{how}"
         )
-        return ScraperError(f"Pandapé ({self.company_slug}): {url} returned 403 {how}")
 
     async def _list_request(
         self,
@@ -533,9 +528,7 @@ class PandapeScraper(BaseScraper):
             response = await fetch.request(method, url, params=params, handled=handled)
             if response.status_code != _REFUSED:
                 return response
-            if fetch.rotate(url, "returned 403", response.route):
-                moved = True
-                continue
+            moved = fetch.rotate(url, "returned 403", response.route) or moved
             logger.warning(
                 "Pandapé (%s): %s returned 403; reading it again in %.0fs",
                 self.company_slug, url, pause,
@@ -544,7 +537,7 @@ class PandapeScraper(BaseScraper):
             paused += pause
         response = await fetch.request(method, url, params=params, handled=handled)
         if response.status_code == _REFUSED:
-            raise self._still_refused(url, None if moved else paused)
+            raise self._still_refused(url, paused, moved)
         return response
 
     def _read_vacancy(self, job: Job, page: str) -> None:

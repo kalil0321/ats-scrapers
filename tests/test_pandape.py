@@ -639,7 +639,7 @@ def test_a_company_page_still_refused_after_every_pause_fails_the_read(
     assert len(httpx_mock.get_requests(url=LIST_URL)) == len(pandape.LIST_REFUSAL_PAUSES) + 1
 
 
-def test_a_refused_page_goes_out_again_at_once_through_the_next_route(
+def test_a_refused_page_goes_out_again_through_the_next_route_after_its_pause(
     httpx_mock, monkeypatch,
 ) -> None:
     pauses = _paused(monkeypatch)
@@ -669,7 +669,7 @@ def test_a_refused_page_goes_out_again_at_once_through_the_next_route(
     assert sorted(job.ats_id for job in scraper.fetch()) == ["1", "2"]
     # The next page stays on the route that answered.
     assert sent == [("GET", "http://a.test:1"), ("GET", "http://b.test:1"), ("POST", "http://b.test:1")]
-    assert pauses == []
+    assert pauses == [pandape.LIST_REFUSAL_PAUSES[0]]
 
 
 def test_a_refused_vacancy_page_is_read_again_when_its_description_is_asked_for(
@@ -822,7 +822,7 @@ def test_a_vacancy_page_that_keeps_failing_fails_its_description(httpx_mock, mon
     assert len(httpx_mock.get_requests(url=detail)) == pandape.DETAIL_ATTEMPTS
 
 
-def test_a_vacancy_refused_on_its_own_goes_out_again_at_once_through_the_next_route(
+def test_a_vacancy_refused_on_its_own_goes_out_again_through_the_next_route_after_its_pause(
     httpx_mock, monkeypatch,
 ) -> None:
     pauses = _paused(monkeypatch)
@@ -851,7 +851,8 @@ def test_a_vacancy_refused_on_its_own_goes_out_again_at_once_through_the_next_ro
     assert [scraper.get_description(_vacancy(job_id)) for job_id in (7, 8)] == [text, text]
     # The next vacancy stays on the route that answered, here a direct one.
     assert sent == [("http://a.test:1", True), ("http://b.test:1", True), (None, False), (None, False)]
-    assert pauses == []
+    # The refusal's pause, then the server error's backoff.
+    assert pauses == [pandape.REFUSAL_PAUSES[0], pandape.DETAIL_RETRY_DELAY]
 
 
 def test_a_vacancy_page_that_is_gone_gives_no_description(httpx_mock) -> None:

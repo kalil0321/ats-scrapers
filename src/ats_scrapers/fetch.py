@@ -295,10 +295,10 @@ class Fetcher:
     routes:
         Other addresses, proxy URLs or ``""`` for a direct connection, or a
         :class:`Routes` shared with other fetchers (its own address then
-        stands for ``proxy``). A request refused for the rate limit (429),
-        answered with a server error or cut at the network moves at once to
-        the next one, with no wait, and later requests stay there. Ignored
-        with a ``transport``.
+        stands for ``proxy``). A request refused for the rate limit (429) or
+        answered with a server error goes through the next one after the
+        backoff, never a longer ``Retry-After``; one cut at the network moves
+        at once. Later requests stay there. Ignored with a ``transport``.
     transport:
         An ``httpx.AsyncBaseTransport`` that sends every request instead
         of a direct connection or a proxy, e.g. one that forwards requests
@@ -508,10 +508,11 @@ class Fetcher:
         - 404 → :class:`CompanyNotFoundError`;
         - 403/406 → escalate to httpcloak when enabled, else
           :class:`ScraperError`;
-        - 429 / 5xx → retried at once through the next of ``routes``; with
-          none, after a backoff (``Retry-After`` respected when numeric, up
-          to ``MAX_RETRY_AFTER``); :class:`ScraperError` after the last
-          attempt, or with no other route a longer ``Retry-After``;
+        - 429 / 5xx → retried after the backoff through the next of
+          ``routes``; with none, after the backoff or a numeric
+          ``Retry-After`` up to ``MAX_RETRY_AFTER``; :class:`ScraperError`
+          after the last attempt, or with no other route a longer
+          ``Retry-After``;
         - anything else → :class:`ScraperError`.
 
         Network errors are retried like 5xx.
@@ -625,12 +626,14 @@ class Fetcher:
                         f"{self.label}: {url} returned {status} after "
                         f"{retries} attempts"
                     )
+                backoff = min(base_delay * 2 ** (attempt - 1), max_delay)
                 if self.rotate(url, f"returned {status}", used):
+                    # Sent on at once, refused requests carry a site's rate
+                    # limit to every address in turn.
+                    await asyncio.sleep(backoff)
                     continue
                 await asyncio.sleep(retry_after_wait(
-                    response.headers,
-                    min(base_delay * 2 ** (attempt - 1), max_delay),
-                    f"{self.label}: {url} returned {status}",
+                    response.headers, backoff, f"{self.label}: {url} returned {status}",
                 ))
                 continue
             raise ScraperError(f"{self.label}: {url} returned {status}")

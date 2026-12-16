@@ -138,9 +138,11 @@ def _recorded_sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     return sleeps
 
 
-async def test_a_refused_request_moves_to_the_next_route_at_once(httpx_mock, monkeypatch) -> None:
+async def test_a_refused_request_goes_through_the_next_route_after_the_backoff_not_its_retry_after(
+    httpx_mock, monkeypatch,
+) -> None:
     sleeps = _recorded_sleeps(monkeypatch)
-    fetch = _fetcher(proxy="http://a.test:1", routes=["http://b.test:1", ""])
+    fetch = _fetcher(proxy="http://a.test:1", routes=["http://b.test:1", ""], retry_base_delay=1.5, max_retry_delay=30.0)
     sent: list[str | None] = []
 
     def answer(request: httpx.Request) -> httpx.Response:
@@ -156,7 +158,7 @@ async def test_a_refused_request_moves_to_the_next_route_at_once(httpx_mock, mon
 
     # The next request stays on the route that answered.
     assert sent == ["http://a.test:1", "http://b.test:1", "http://b.test:1"]
-    assert sleeps == []
+    assert sleeps == [1.5]
 
 
 async def test_a_request_cut_at_the_network_moves_to_the_next_route(httpx_mock, monkeypatch) -> None:
@@ -180,7 +182,7 @@ async def test_a_request_cut_at_the_network_moves_to_the_next_route(httpx_mock, 
 
 async def test_routes_are_taken_in_turn_until_the_attempts_run_out(httpx_mock, monkeypatch) -> None:
     sleeps = _recorded_sleeps(monkeypatch)
-    fetch = _fetcher(proxy="", routes=["http://b.test:1"], retries=3)
+    fetch = _fetcher(proxy="", routes=["http://b.test:1"], retries=3, retry_base_delay=1.5, max_retry_delay=30.0)
     sent: list[str | None] = []
 
     def answer(request: httpx.Request) -> httpx.Response:
@@ -193,7 +195,7 @@ async def test_routes_are_taken_in_turn_until_the_attempts_run_out(httpx_mock, m
             await fetch.get_json(URL)
 
     assert sent == ["", "http://b.test:1", ""]
-    assert sleeps == []
+    assert sleeps == [1.5, 3.0]
 
 
 async def test_a_pacer_spaces_every_try_through_every_route(httpx_mock, monkeypatch) -> None:
@@ -238,7 +240,9 @@ def test_routes_leave_out_the_own_address_and_a_transport() -> None:
 
 async def test_requests_refused_together_move_on_once(httpx_mock, monkeypatch) -> None:
     sleeps = _recorded_sleeps(monkeypatch)
-    fetch = _fetcher(proxy="http://a.test:1", routes=["http://b.test:1", "http://c.test:1"])
+    fetch = _fetcher(
+        proxy="http://a.test:1", routes=["http://b.test:1", "http://c.test:1"], retry_base_delay=1.5, max_retry_delay=30.0,
+    )
     sent: list[str | None] = []
     both_sent = asyncio.Event()
 
@@ -256,7 +260,7 @@ async def test_requests_refused_together_move_on_once(httpx_mock, monkeypatch) -
         assert await asyncio.gather(fetch.get_text(URL), fetch.get_text(URL)) == ["ok", "ok"]
 
     assert sent == ["http://a.test:1", "http://a.test:1", "http://b.test:1", "http://b.test:1"]
-    assert sleeps == []
+    assert sleeps == [1.5, 1.5]
 
 
 async def test_a_scraper_s_fetchers_follow_one_another_s_move(httpx_mock, monkeypatch) -> None:
