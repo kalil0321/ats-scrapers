@@ -138,6 +138,7 @@ _EMPLOYER_TAG_IGNORED = frozenset({
     "careers.syensqo.com",  # syensqo
     "jobpostings.alberta.ca",  # Accenture Inc.
     "jobs.aegeanair.com",  # aegeanairl
+    "jobs.buschvacuum.com",  # Busch Dienste GmbH
     "jobs.efw.aero",  # stengineer
     "jobs.galp.com",  # Jobs at Galp
     "jobs.prezero.com",  # Schwarz IT KG

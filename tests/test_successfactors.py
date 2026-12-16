@@ -230,6 +230,20 @@ def test_site_whose_employer_tag_names_its_vendor_keeps_the_listed_name(httpx_mo
     assert [j.company for j in jobs] == ["Government of Alberta"]
 
 
+BUSCH_FEED = "https://jobs.buschvacuum.com/sitemal.xml"
+BUSCH_JOB = "https://jobs.buschvacuum.com/job/Asslar-Servicetechniker-%28mwd%29/1374000000/"
+
+
+def test_group_site_whose_employer_tag_names_one_subsidiary_keeps_the_listed_name(
+    httpx_mock,
+) -> None:
+    # Every job on Busch Group's site, Pfeiffer Vacuum's included, carries this tag.
+    feed = _rss([_item(link=BUSCH_JOB, employer="Busch Dienste GmbH")], company="")
+    httpx_mock.add_response(url=BUSCH_FEED, text=feed)
+    jobs = SuccessFactorsScraper("https://jobs.buschvacuum.com", company_name="Busch Group").fetch()
+    assert [j.company for j in jobs] == ["Busch Group"]
+
+
 @pytest.mark.parametrize("listed", [None, "", "  "])
 def test_site_whose_employer_tag_names_its_vendor_falls_back_to_the_channel(
     httpx_mock, listed
