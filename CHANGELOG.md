@@ -204,6 +204,9 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   later request to its host, each try included, on top of the pacer given,
   whose other hosts keep its pace. `HostPacer.space` keeps a host's
   requests that far apart for the rest of the run.
+- Career sites and Paradox: a posting page answered with anything but
+  the page (a bot challenge's 202) fails the read; the posting was left out
+  and so reported closed.
 - Phenom: `get_details` raises `PostingClosedError` for a removed posting,
   whose page answers 410 with no job in its data (`hits: 0`), when that page
   is the link its listing row gave itself, now kept as `raw["jobUrl"]`. A
