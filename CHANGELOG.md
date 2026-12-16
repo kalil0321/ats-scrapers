@@ -144,6 +144,9 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Changed
 
+- Career sites leave out open applications ("Initiativbewerbung", "Open
+  application", "Expression of Interest"), which offer no job. The title
+  check is shared, built from the phrases the platform readers leave out.
 - Dayforce: every board is read from its career site's search on
   `jobs.dayforcehcm.com`, in each language the site offers, and no longer from
   the job feed API on `www.dayforcehcm.com`, whose robots.txt disallows every
