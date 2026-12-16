@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
@@ -328,3 +330,137 @@ def test_normalizes_trusted_host_and_url() -> None:
         _normalize_tenant("https://abeking.career.softgarden.de/jobs/1/title/")
         == TENANT
     )
+
+
+BOARD = "grohe.softgarden.io"
+BOARD_LIST = "https://grohe.softgarden.io/vacancies"
+BOARD_PAGE = "https://grohe.softgarden.io/de/vacancies"
+
+
+def _board(rows: list[tuple[int, str, list[str]]], *, listed: list[int] | None = None) -> str:
+    ids = [job_id for job_id, _, _ in rows] if listed is None else listed
+    elements = "".join(
+        f'<div class="matchElement" id="job_id_{job_id}">'
+        f'<div class="matchValue title"><a href="../job/{job_id}/T?jobDbPVId=9&amp;l=de">'
+        f"{title}</a></div>"
+        '<div class="matchValue jobcategory">Finance</div>'
+        '<div class="matchValue ProjectGeoLocationCity">'
+        + "".join(f'<span class="location-view-item">{place}</span>' for place in places)
+        + "</div></div>"
+        for job_id, title, places in rows
+    )
+    return (
+        "<html><head><title>Karriere Board | GROHE</title></head><body>"
+        f"<script>var complete_job_id_list = jobs_selected = [{', '.join(map(str, ids))}];</script>"
+        '<div class="matchElement matchHeadline"><div class="matchValue title">'
+        '<a href="#">Vacancy</a></div></div>'
+        f'<div class="outputContainer">{elements}</div></body></html>'
+    )
+
+
+def _posting_page(job_id: int) -> str:
+    posting = _job(job_id)
+    posting.pop("url")
+    posting["employmentType"] = ["PART_TIME"]
+    posting["jobLocation"]["address"]["streetAddress"] = "-"
+    return (
+        '<html><head><script type="application/ld+json">'
+        f"{json.dumps(posting)}</script></head><body></body></html>"
+    )
+
+
+def test_board_lists_jobs_and_reads_each_job_page(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url=BOARD_LIST, status_code=302, headers={"Location": BOARD_PAGE}
+    )
+    httpx_mock.add_response(
+        url=BOARD_PAGE,
+        text=_board([(7, "Controller (m/w/d)", ["Düsseldorf,", "Hemer"]), (8, "Monteur", ["Lahr"])]),
+    )
+    httpx_mock.add_response(url="https://grohe.softgarden.io/job/7?l=de", text=_posting_page(7))
+    httpx_mock.add_response(
+        url="https://grohe.softgarden.io/job/8?l=de",
+        text=(
+            '<html><body><ul><li class="job-location">77933 Lahr, Deutschland</li></ul>'
+            '<div class="free-text"><p>Montage</p><p>Schichtarbeit</p></div></body></html>'
+        ),
+    )
+
+    jobs = SoftgardenScraper(BOARD, company_name="Grohe").fetch()
+
+    assert [(j.ats_id, j.title, j.company) for j in jobs] == [
+        ("7", "Controller (m/w/d)", "Grohe"),
+        ("8", "Monteur", "Grohe"),
+    ]
+    first, second = jobs
+    assert str(first.url) == "https://grohe.softgarden.io/job/7"
+    assert first.description == "<p>Build ships with an experienced team.</p>"
+    assert first.location == "26725 Emden, Niedersachsen, Deutschland"
+    assert first.country_iso == "DE"
+    assert first.commitment == "PART_TIME"
+    assert first.job_category == "Finance"
+    assert second.description == "Montage\nSchichtarbeit"
+    assert second.location == "77933 Lahr, Deutschland"
+    assert second.country_iso == "DE"
+
+
+def test_board_without_descriptions_keeps_listed_places_and_title_name(httpx_mock) -> None:
+    httpx_mock.add_response(url=BOARD_LIST, text=_board([(7, "Controller", ["Düsseldorf,", "Hemer"])]))
+
+    job = SoftgardenScraper(f"https://{BOARD}/", include_descriptions=False).fetch()[0]
+
+    assert job.company == "GROHE"
+    assert job.location == "Düsseldorf; Hemer"
+    assert job.description is None
+
+
+def test_board_that_shows_fewer_jobs_than_it_lists_fails_closed(httpx_mock) -> None:
+    httpx_mock.add_response(url=BOARD_LIST, text=_board([(7, "Controller", [])], listed=[7, 9]))
+
+    with pytest.raises(ScraperError, match="lists 2 jobs but shows 1"):
+        SoftgardenScraper(BOARD, include_descriptions=False).fetch()
+
+
+def test_board_redirecting_off_its_job_list_is_not_found(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url=BOARD_LIST, status_code=302, headers={"Location": "https://example.com/de/vacancies"}
+    )
+
+    with pytest.raises(CompanyNotFoundError):
+        SoftgardenScraper(BOARD).fetch()
+
+
+def test_missing_board_is_not_found(httpx_mock) -> None:
+    httpx_mock.add_response(url=BOARD_LIST, status_code=404, text="<html></html>")
+
+    with pytest.raises(CompanyNotFoundError):
+        SoftgardenScraper(BOARD).fetch()
+
+
+def test_job_page_that_cannot_be_read_keeps_the_listed_job(httpx_mock) -> None:
+    httpx_mock.add_response(url=BOARD_LIST, text=_board([(7, "Controller", ["Hemer"])]))
+    httpx_mock.add_response(url="https://grohe.softgarden.io/job/7?l=de", status_code=404)
+
+    job = SoftgardenScraper(BOARD).fetch()[0]
+
+    assert job.location == "Hemer"
+    assert job.description is None
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("GROHE.softgarden.io", BOARD),
+        ("https://grohe.softgarden.io/de/vacancies", BOARD),
+    ],
+)
+def test_normalizes_softgarden_io_board_hosts(value: str, expected: str) -> None:
+    assert _normalize_tenant(value) == expected
+
+
+@pytest.mark.parametrize(
+    "value", ["app.softgarden.io", "softgarden.io", "https://a.b.softgarden.io/"]
+)
+def test_rejects_softgarden_io_hosts_that_are_no_board(value: str) -> None:
+    with pytest.raises(ScraperError):
+        SoftgardenScraper(value)

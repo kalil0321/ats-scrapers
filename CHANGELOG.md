@@ -7,6 +7,9 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- Softgarden: career boards on `{tenant}.softgarden.io`, which have no job feed,
+  read from their job list and each job's page. Such a board takes its jobs'
+  employer name from `company_name`, or else from the page title.
 - d.vinci career sites (`dvinci`), on `{tenant}.dvinci-hr.com`,
   `{tenant}.dvinci.de` or the employer's own host: every published job with its
   text, places, salary and dates, read from the site's job list in one request
