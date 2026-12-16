@@ -157,6 +157,7 @@ def test_a_site_without_a_location_search_takes_the_fields_it_shows(httpx_mock) 
 
     assert (job.title, job.company) == ("Research & Development Supervisor", "25307/5238")
     assert (job.location, job.country_iso) == ("Becej, Serbia", "RS")
+    assert job.locations is not None and job.locations[0].country_iso == "RS"
     assert job.description == "Supervise the line."
 
 

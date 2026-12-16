@@ -156,7 +156,8 @@ class BrassRingScraper(BaseScraper):
             partner=self.partner, site=self.site, job=job_id
         )
         label = ", ".join(dict.fromkeys(v for f in places if (v := answers.get(f)))) or None
-        place = job_location(label)
+        country = label_country(label)
+        place = job_location(label, country_code=country)
         text = answers.get(text_field) or answers.get("jobdescription")
         description = body_text(text) if self.include_descriptions else ""
         try:
@@ -169,7 +170,7 @@ class BrassRingScraper(BaseScraper):
                 ats_id=f"{self.partner}/{job_id}",
                 location=label,
                 locations=[place] if place else None,
-                country_iso=label_country(label),
+                country_iso=country,
                 department=answers.get("department"),
                 requisition_id=answers.get("autoreq") or job_id,
                 source_updated_at=_day(answers.get("lastupdated")),
