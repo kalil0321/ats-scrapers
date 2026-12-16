@@ -7,6 +7,9 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- Darwinbox: a tenant's portals other than `main` (`/ms/candidatev2/{portal}`),
+  given as `tenant/portal` or the portal's URL. Their jobs link to the portal's
+  job page.
 - TaiwanJobs (`taiwanjobs`): the job bank of Taiwan's Ministry of Labor, from
   its open data service, text and pay included.
 - Teaching Vacancies (`teaching_vacancies`): the Department for Education's jobs
