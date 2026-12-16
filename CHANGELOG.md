@@ -212,6 +212,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Fixed
 
+- ReachMee: a Norwegian open application (`Åpen søknad`) is left out, as a
+  Swedish one is.
 - Career sites and Paradox: a site's robots.txt `Crawl-delay` spaces every
   later request to its host, each try included, on top of the pacer given,
   whose other hosts keep its pace. `HostPacer.space` keeps a host's
