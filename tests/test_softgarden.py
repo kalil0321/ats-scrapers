@@ -464,3 +464,26 @@ def test_normalizes_softgarden_io_board_hosts(value: str, expected: str) -> None
 def test_rejects_softgarden_io_hosts_that_are_no_board(value: str) -> None:
     with pytest.raises(ScraperError):
         SoftgardenScraper(value)
+
+
+def test_catalogue_row_names_a_board_and_leaves_a_feed_to_name_its_jobs() -> None:
+    from ats_scrapers.catalogue import scraper_for
+
+    board = scraper_for(
+        {"ats": "softgarden", "name": "Grohe", "slug": BOARD, "url": f"https://{BOARD}/"}
+    )
+    assert isinstance(board, SoftgardenScraper)
+    assert board.company_name == "Grohe"
+    assert board.board_host == BOARD
+    feed = scraper_for(
+        {"ats": "softgarden", "name": "Abeking", "slug": TENANT, "url": f"https://{TENANT}.career.softgarden.de/"}
+    )
+    assert feed.board_host is None
+
+
+def test_feed_jobs_keep_their_own_employer_when_given_a_name(httpx_mock) -> None:
+    httpx_mock.add_response(url=FEED_URL, json=_feed([_job(1)]))
+
+    job = SoftgardenScraper(TENANT, company_name="Abeking").fetch()[0]
+
+    assert job.company == "ABEKING & RASMUSSEN"
