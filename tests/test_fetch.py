@@ -1123,6 +1123,28 @@ def test_host_pacer_slows_a_group_at_most_eight_times(monkeypatch: pytest.Monkey
     assert starts == [100.0, 104.0, 108.0]
 
 
+def test_host_pacer_keeps_a_group_spaced_as_its_robots_txt_asks(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ats_scrapers.fetch import HostPacer
+
+    now = _fake_clock(monkeypatch)
+    pacer = HostPacer(2.0)
+    pacer.space("https://a.test/robots.txt", 5.0)
+    # Slowing caps at eight times the pacer's interval (4 s), under the delay:
+    # neither that nor a shorter delay asked later spaces the group closer.
+    pacer.slow("https://a.test/jobs")
+    pacer.space("https://a.test/robots.txt", 3.0)
+    starts: list[tuple[str, float]] = []
+
+    async def main() -> None:
+        for host in ("a.test", "a.test", "a.test", "b.test", "b.test"):
+            await pacer.wait(f"https://{host}/jobs")
+            starts.append((host, now[0]))
+
+    asyncio.run(main())
+
+    assert starts == [("a.test", 100.0), ("a.test", 105.0), ("a.test", 110.0), ("b.test", 110.0), ("b.test", 110.5)]
+
+
 def test_host_pacer_groups_hosts_by_key(monkeypatch: pytest.MonkeyPatch) -> None:
     from ats_scrapers.fetch import HostPacer
 

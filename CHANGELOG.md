@@ -200,6 +200,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Fixed
 
+- Career sites and Paradox: a site's robots.txt `Crawl-delay` spaces every
+  later request to its host, each try included, on top of the pacer given,
+  whose other hosts keep its pace. `HostPacer.space` keeps a host's
+  requests that far apart for the rest of the run.
 - Phenom: `get_details` raises `PostingClosedError` for a removed posting,
   whose page answers 410 with no job in its data (`hits: 0`), when that page
   is the link its listing row gave itself, now kept as `raw["jobUrl"]`. A

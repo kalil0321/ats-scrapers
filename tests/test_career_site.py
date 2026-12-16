@@ -419,6 +419,72 @@ def test_a_site_asking_a_long_wait_fails_the_page_at_once(httpx_mock) -> None:
     assert pacer.held == [(PAGE_A, 60.0)]
 
 
+def _clock(monkeypatch) -> list[float]:
+    from ats_scrapers import fetch as fetch_module
+
+    now = [100.0]
+
+    async def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    def sleep_sync(seconds: float) -> None:
+        now[0] += seconds
+
+    monkeypatch.setattr(fetch_module.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(fetch_module.time, "sleep", sleep_sync)
+    monkeypatch.setattr(fetch_module.asyncio, "sleep", sleep)
+    return now
+
+
+def _timed(httpx_mock, now: list[float], starts: list[float], url: str, text: str) -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        starts.append(now[0])
+        return httpx.Response(200, text=text)
+
+    httpx_mock.add_callback(answer, url=url)
+
+
+def test_robots_txt_crawl_delay_spaces_the_pages_without_a_pacer(httpx_mock, monkeypatch) -> None:
+    now, starts = _clock(monkeypatch), []
+    _timed(httpx_mock, now, starts, ROBOTS, "User-agent: *\nCrawl-delay: 5\n")
+    _timed(httpx_mock, now, starts, SITEMAP, _urlset(PAGE_A, PAGE_B))
+    _timed(httpx_mock, now, starts, PAGE_A, _page())
+    _timed(httpx_mock, now, starts, PAGE_B, _page())
+
+    assert len(CareerSiteScraper(PREFIX, sitemap=SITEMAP).fetch()) == 2
+    assert starts == [100.0, 105.0, 110.0, 115.0]
+
+
+def test_robots_txt_crawl_delay_spaces_the_pages_but_not_the_pacer_given(httpx_mock, monkeypatch) -> None:
+    from ats_scrapers.fetch import HostPacer
+
+    now, starts = _clock(monkeypatch), []
+    _timed(httpx_mock, now, starts, ROBOTS, "User-agent: *\nCrawl-delay: 5\n")
+    _timed(httpx_mock, now, starts, SITEMAP, _urlset(PAGE_A, PAGE_B))
+    _timed(httpx_mock, now, starts, PAGE_A, _page())
+    _timed(httpx_mock, now, starts, PAGE_B, _page())
+    # One group for every host, as a pacer per egress address is.
+    pacer = HostPacer(1.0, key=lambda _host: "")
+
+    assert len(CareerSiteScraper(PREFIX, sitemap=SITEMAP, pacer=pacer).fetch()) == 2
+    assert starts == [100.0, 105.0, 110.0, 115.0]
+    # Other sites behind the same pacer keep its pace.
+    assert pacer.expected_wait("https://jobs.example.org/") == 1.0
+
+
+def test_get_details_keeps_to_the_robots_txt_crawl_delay(httpx_mock, monkeypatch) -> None:
+    now, starts = _clock(monkeypatch), []
+    _timed(httpx_mock, now, starts, ROBOTS, "User-agent: *\nCrawl-delay: 5\n")
+    _timed(httpx_mock, now, starts, PAGE_A, _page())
+    _timed(httpx_mock, now, starts, PAGE_B, _page())
+    scraper = CareerSiteScraper(PREFIX)
+
+    scraper.get_details(_listed())
+    scraper.get_details(_listed().model_copy(update={"url": PAGE_B}))
+
+    assert starts == [100.0, 105.0, 110.0]
+
+
 def test_a_refused_try_goes_out_again_at_once_through_the_next_route(httpx_mock, monkeypatch) -> None:
     monkeypatch.setattr(_sitemap_postings, "DETAIL_CONCURRENCY", 1)
     pacer = _Pacer()

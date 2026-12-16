@@ -775,6 +775,8 @@ class HostPacer:
         self._interval = 1.0 / per_second
         # Groups a site asked to slow down, with their own interval.
         self._intervals: dict[str, float] = {}
+        # Least interval of groups whose robots.txt asks for a crawl delay.
+        self._floors: dict[str, float] = {}
         self._key = key or (lambda host: host)
         self._lock = threading.Lock()
         self._next_start: dict[str, float] = {}
@@ -809,7 +811,15 @@ class HostPacer:
         group = self._group(url)
         with self._lock:
             current = self._intervals.get(group, self._interval)
-            self._intervals[group] = min(current * 2, self._interval * most)
+            self._intervals[group] = max(min(current * 2, self._interval * most), self._floors.get(group, 0.0))
+
+    def space(self, url: str, seconds: float) -> None:
+        """Start requests of ``url``'s group at least ``seconds`` apart for the
+        rest of the run, as a site's robots.txt ``Crawl-delay`` asks."""
+        group = self._group(url)
+        with self._lock:
+            self._floors[group] = max(self._floors.get(group, 0.0), seconds)
+            self._intervals[group] = max(self._intervals.get(group, self._interval), seconds)
 
     def _queue(self, url: str, change: int) -> None:
         group = self._group(url)
