@@ -152,7 +152,7 @@ def _recorded_sleeps(monkeypatch) -> list[float]:
     return sleeps
 
 
-def test_a_refused_page_moves_to_the_next_address_at_once(httpx_mock, monkeypatch) -> None:
+def test_a_refused_page_goes_through_the_next_address_after_the_backoff(httpx_mock, monkeypatch) -> None:
     sleeps = _recorded_sleeps(monkeypatch)
     scraper = MyCareersFutureScraper("all", proxy="http://a.test:1")
     scraper.retry_routes = ["http://b.test:1"]
@@ -181,7 +181,7 @@ def test_a_refused_page_moves_to_the_next_address_at_once(httpx_mock, monkeypatc
         ("http://a.test:1", 0), ("http://b.test:1", 0),
         ("http://b.test:1", 1), ("http://b.test:1", 2),
     ]
-    assert sleeps == []
+    assert sleeps == [mycareersfuture.RETRY_BASE_DELAY]
 
 
 def test_with_one_address_a_wait_past_the_cap_fails_the_read(httpx_mock, monkeypatch) -> None:
