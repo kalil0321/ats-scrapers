@@ -386,6 +386,12 @@ class SitemapPostingScraper(BaseScraper):
         if response.status_code in REDIRECTS or response.status_code in (404, 410):
             logger.info("%s posting %s answered %d", self.source, url, response.status_code)
             return None
+        if response.status_code != 200:
+            # A bot challenge stands in for the page (AWS WAF answers 202):
+            # leaving the posting out would report it closed.
+            raise ScraperError(
+                f"{self.source} site {self.company_slug}: {url} answered {response.status_code}, not its page"
+            )
         posting = job_posting(response.text)
         if not posting:
             logger.warning("%s posting %s has no posting data", self.source, url)

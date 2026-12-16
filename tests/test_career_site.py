@@ -202,6 +202,15 @@ def test_a_page_without_a_posting_or_gone_is_left_out(httpx_mock) -> None:
     assert CareerSiteScraper(PREFIX, sitemap=SITEMAP).fetch() == []
 
 
+def test_a_page_answered_with_a_bot_challenge_fails_the_read(httpx_mock) -> None:
+    httpx_mock.add_response(url=SITEMAP, text=_urlset(PAGE_A, PAGE_B))
+    httpx_mock.add_response(url=PAGE_A, text=_page(), is_optional=True)
+    httpx_mock.add_response(url=PAGE_B, status_code=202, headers={"x-amzn-waf-action": "challenge"}, text="<html></html>")
+
+    with pytest.raises(ScraperError, match=r"answered 202, not its page"):
+        CareerSiteScraper(PREFIX, sitemap=SITEMAP).fetch()
+
+
 def test_a_site_whose_pages_all_carry_no_posting_fails(httpx_mock) -> None:
     httpx_mock.add_response(url=SITEMAP, text=_urlset(PAGE_A, PAGE_B))
     httpx_mock.add_response(url=PAGE_A, text="<html><body>Down for maintenance</body></html>")
