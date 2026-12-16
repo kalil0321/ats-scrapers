@@ -53,6 +53,7 @@ _DAYFORCE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 _HOTJOB_HOST_RE = re.compile(r"(?:[a-z0-9-]+\.)*hotjob\.cn", re.IGNORECASE)
 _REACHMEE_HOST_RE = re.compile(r"web\d{1,4}\.reachmee\.com")
 _REACHMEE_PATH_RE = re.compile(r"/ext/(I\d{1,5})/(\d{1,7})(?:/(?:main|job|apply))?/?")
+_BRASSRING_ID_RE = re.compile(r"\d{1,9}")
 _HOTJOB_SUITE_RE = re.compile(r"SU[a-f0-9]{24}", re.IGNORECASE)
 _HOTJOB_TENANT_RE = re.compile(
     r"[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?",
@@ -225,6 +226,13 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
         return None
     if host.startswith("www."):
         host = host.removeprefix("www.")
+
+    if host == "sjobs.brassring.com":
+        query = {key.casefold(): values[0] for key, values in parse_qs(parsed.query).items()}
+        partner, site = query.get("partnerid", ""), query.get("siteid", "")
+        if _BRASSRING_ID_RE.fullmatch(partner) and _BRASSRING_ID_RE.fullmatch(site):
+            return ResolvedCareersUrl(ATSType.BRASSRING, f"{partner}/{site}")
+        return None
 
     # One host label at most before the domain, as the scraper accepts:
     # ``foo.bar.applitrack.com`` is not a board.

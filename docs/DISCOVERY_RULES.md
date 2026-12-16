@@ -858,6 +858,21 @@ Validation:
    once, under the ``slug`` of the page's ``COMPANY_DATA``.
 3. Name the row from ``COMPANY_DATA``'s ``name``.
 
+### BrassRing
+
+Rows use ``{partner}/{site}`` as ``slug``: the ``partnerid`` and ``siteid`` of
+the site's search page,
+``https://sjobs.brassring.com/TGnewUI/Search/Home/Home?partnerid={partner}&siteid={site}``,
+which is the row's ``url``. An employer links its sites from its careers pages;
+a job page carries the same two ids.
+
+Validation:
+
+1. Read the site. Require its search page to carry the job search and the
+   search to list at least one opening.
+2. An employer often runs several sites (external, internal, campus,
+   countries): list each public one, under the employer's name.
+
 ### Career sites
 
 A row is one employer's own career site: ``slug`` is the address prefix its

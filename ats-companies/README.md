@@ -41,6 +41,7 @@ carry (`locale` and `country` for Phenom, `domain` for Eightfold).
 | beisen_legacy | `https://<slug>.zhiye.com/Social` |
 | bite | `https://<career host>` (the slug is this address) |
 | bizneo | `<slug>/jobs`, where the slug is the site's address (`https://{host}`, on `bizneo.cloud` or the employer's domain) |
+| brassring | `https://sjobs.brassring.com/TGnewUI/Search/Home/Home?partnerid=<partner>&siteid=<site>`, where the slug is `{partner}/{site}` |
 | breezy | `https://<slug>.breezy.hr` |
 | careerplug | `https://<slug>.careerplug.com/jobs` |
 | comeet | `https://www.comeet.com/jobs/<slug>`, where the slug is `{company}/{uid}` |

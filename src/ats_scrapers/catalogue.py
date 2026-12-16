@@ -51,6 +51,7 @@ _NAMED = frozenset(
         "beisen_legacy",
         "bite",
         "bizneo",
+        "brassring",
         "career_site",
         "catsone",
         "clearcompany",
