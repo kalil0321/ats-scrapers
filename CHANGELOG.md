@@ -7,6 +7,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- Emply career sites (`emply`), on `{tenant}.career.emply.com`: every published
+  job with its text, department, place and dates, read page by page from the
+  site's own list call once its robots.txt allows it. Open applications and the
+  facts a job carries, its contact person among them, are not read.
 - Softgarden: career boards on `{tenant}.softgarden.io`, which have no job feed,
   read from their job list and each job's page. Such a board takes its jobs'
   employer name from `company_name`, or else from the page title.

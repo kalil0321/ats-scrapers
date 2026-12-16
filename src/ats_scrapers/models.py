@@ -74,6 +74,8 @@ class ATSType(StrEnum):
     # d.vinci career sites ({tenant}.dvinci-hr.com, {tenant}.dvinci.de or the employer's own host).
     DVINCI = "dvinci"
     EIGHTFOLD = "eightfold"
+    # Emply career sites ({tenant}.career.emply.com).
+    EMPLY = "emply"
     FEISHU_HIRE = "feishu_hire"
     GEM = "gem"
     GREENHOUSE = "greenhouse"

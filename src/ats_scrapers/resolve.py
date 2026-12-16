@@ -137,6 +137,7 @@ _SUBDOMAIN_SUFFIXES: dict[str, ATSType] = {
     ".applytojob.com": ATSType.JAZZHR,
     ".avature.net": ATSType.AVATURE,
     ".eightfold.ai": ATSType.EIGHTFOLD,
+    ".career.emply.com": ATSType.EMPLY,
     ".career.softgarden.de": ATSType.SOFTGARDEN,
     # ClearCompany's earlier address; {site}.hrmdirect.com redirects to
     # apply.clearcompany.com/{site}.
