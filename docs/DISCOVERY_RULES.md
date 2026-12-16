@@ -875,14 +875,18 @@ Rows use ``{partner}/{site}`` as ``slug``: the ``partnerid`` and ``siteid`` of
 the site's search page,
 ``https://sjobs.brassring.com/TGnewUI/Search/Home/Home?partnerid={partner}&siteid={site}``,
 which is the row's ``url``. An employer links its sites from its careers pages;
-a job page carries the same two ids.
+a job page carries the same two ids. A site served on the employer's own domain
+(``jobs.ubs.com``) keeps the shared address in its row: the search page moves
+there, and the reader follows it.
 
 Validation:
 
 1. Read the site. Require its search page to carry the job search and the
    search to list at least one opening.
 2. An employer often runs several sites (external, internal, campus,
-   countries): list each public one, under the employer's name.
+   countries): list each public one, under the employer's name. Leave out a
+   site that lists the openings of another (a second language, a copy
+   grouped by field): its job links name the other site's id.
 
 ### Career sites
 

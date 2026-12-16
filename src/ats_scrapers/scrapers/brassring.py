@@ -11,6 +11,9 @@ which of the site's fields hold the title and the place. Each search page
 lists 50 openings with their full text. ``company_slug`` is
 ``{partner}/{site}`` (``25307/5238``) or the site's address. Requests start
 one second apart.
+
+A client may serve its sites on its own domain (``jobs.ubs.com``): the
+search page then moves there, and the search and the job links follow it.
 """
 
 from __future__ import annotations
@@ -26,18 +29,19 @@ from pydantic import HttpUrl, ValidationError
 
 from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType, Job
-from ats_scrapers.scrapers._job_places import job_location, label_country
+from ats_scrapers.scrapers._job_places import country_from_name, job_location, label_country
 from ats_scrapers.scrapers._posting_detail import body_text
 from ats_scrapers.scrapers._throttle import Throttle
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 HOST = "sjobs.brassring.com"
 HOME_URL = "https://sjobs.brassring.com/TGnewUI/Search/Home/Home?partnerid={partner}&siteid={site}"
-SEARCH_URL = "https://sjobs.brassring.com/TgNewUI/Search/Ajax/ProcessSortAndShowMoreJobs"
+SEARCH_URL = "https://{host}/TgNewUI/Search/Ajax/ProcessSortAndShowMoreJobs"
 JOB_URL = (
-    "https://sjobs.brassring.com/TGnewUI/Search/home/HomeWithPreLoad"
+    "https://{host}/TGnewUI/Search/home/HomeWithPreLoad"
     "?partnerid={partner}&siteid={site}&PageType=JobDetails&jobid={job}"
 )
+_HOME_PATH = "/tgnewui/search/home/home"
 PAGE_SIZE = 50
 MAX_PAGES = 200
 REQUEST_INTERVAL = 1.0
@@ -88,7 +92,9 @@ class BrassRingScraper(BaseScraper):
         throttle = Throttle(1, REQUEST_INTERVAL)
         async with self.make_fetcher() as fetch:
             async with throttle:
-                page = (await fetch.request("GET", self.home_url)).text
+                home = await fetch.request("GET", self.home_url)
+            page, page_url = home.text, str(home.url)
+            host = self._host(page_url)
             results = _hidden_json(page, "searchResults")
             session = _hidden(page, "CookieValue")
             token = _TOKEN.search(page)
@@ -114,13 +120,13 @@ class BrassRingScraper(BaseScraper):
                 "SortType": "LastUpdated",
                 "encryptedSessionValue": html.unescape(session),
             }
-            headers = {"RFT": html.unescape(token.group(1)), "Referer": self.home_url}
+            headers = {"RFT": html.unescape(token.group(1)), "Referer": page_url}
             jobs: dict[str, Job] = {}
             listed = 0
             for number in range(1, MAX_PAGES + 1):
                 async with throttle:
                     response = await fetch.request(
-                        "POST", SEARCH_URL, json={**body, "pageNumber": number}, headers=headers
+                        "POST", SEARCH_URL.format(host=host), json={**body, "pageNumber": number}, headers=headers
                     )
                 payload = _json(response.text)
                 found = payload.get("Jobs")
@@ -129,7 +135,7 @@ class BrassRingScraper(BaseScraper):
                     break
                 listed += len(rows)
                 for row in rows:
-                    job = self._job(row, title_field, text_field, places)
+                    job = self._job(row, title_field, text_field, places, host)
                     if job is not None and job.ats_id is not None:
                         jobs.setdefault(job.ats_id, job)
                 total = payload.get("JobsCount")
@@ -141,9 +147,28 @@ class BrassRingScraper(BaseScraper):
                 )
         if listed and not jobs:
             raise ScraperError(f"BrassRing site {self.company_slug} lists {listed} openings and none could be read")
+        counted = results.get("TotalCount")
+        if not listed and isinstance(counted, int) and counted > 0:
+            raise ScraperError(f"BrassRing site {self.company_slug} counts {counted} openings and its search lists none")
         return list(jobs.values())
 
-    def _job(self, row: object, title_field: str, text_field: str, places: list[str]) -> Job | None:
+    def _host(self, page_url: str) -> str:
+        """The host serving the site: the shared one, or the client's own
+        domain when the search page moved there."""
+        parts = urlsplit(page_url)
+        host = (parts.hostname or "").lower()
+        if host == HOST:
+            return host
+        query = {k.casefold(): v[0] for k, v in parse_qs(parts.query).items()}
+        if (
+            parts.scheme != "https"
+            or parts.path.casefold() != _HOME_PATH
+            or (query.get("partnerid"), query.get("siteid")) != (self.partner, self.site)
+        ):
+            raise ScraperError(f"BrassRing site {self.company_slug} moved to {page_url}")
+        return host
+
+    def _job(self, row: object, title_field: str, text_field: str, places: list[str], host: str) -> Job | None:
         if not isinstance(row, dict):
             return None
         answers = _answers(row.get("Questions"), text_field)
@@ -152,11 +177,11 @@ class BrassRingScraper(BaseScraper):
         if not job_id or not _ID.fullmatch(job_id) or not title:
             return None
         link = row.get("Link")
-        url = link if isinstance(link, str) and urlsplit(link).hostname == HOST else JOB_URL.format(
-            partner=self.partner, site=self.site, job=job_id
+        url = link if isinstance(link, str) and urlsplit(link).hostname == host else JOB_URL.format(
+            host=host, partner=self.partner, site=self.site, job=job_id
         )
         label = ", ".join(dict.fromkeys(v for f in places if (v := answers.get(f)))) or None
-        country = label_country(label)
+        country = _label_country(label)
         place = job_location(label, country_code=country)
         text = answers.get(text_field) or answers.get("jobdescription")
         description = body_text(text) if self.include_descriptions else ""
@@ -244,6 +269,26 @@ def _place_fields(searched: object, shown: object) -> list[str]:
     if named:
         return sorted(named, key=lambda n: order.index(n) if n in order else len(order))
     return [n for n in order if n not in _NOT_PLACES]
+
+
+def _label_country(label: str | None) -> str | None:
+    """The country of a place label: the one its places start with when they
+    are written country first ("United States - New York, United States -
+    Texas"), else the one it ends with."""
+    if not label:
+        return None
+    heads = [_head_country(place) for place in label.split(",")]
+    if not any(heads):
+        return label_country(label)
+    return heads[0] if len(set(heads)) == 1 else None
+
+
+def _head_country(place: str) -> str | None:
+    head, dash, _ = place.partition(" - ")
+    # A place that starts with "Georgia" is far more often in the US state.
+    if not dash or head.strip().casefold() == "georgia":
+        return None
+    return country_from_name(head, alpha3=False)
 
 
 def _day(value: object) -> datetime | None:

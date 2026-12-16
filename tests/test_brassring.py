@@ -15,7 +15,7 @@ from ats_scrapers.scrapers import BrassRingScraper
 from ats_scrapers.scrapers.base import ScraperRegistry
 
 HOME = "https://sjobs.brassring.com/TGnewUI/Search/Home/Home?partnerid=25307&siteid=5238"
-SEARCH = brassring.SEARCH_URL
+SEARCH = brassring.SEARCH_URL.format(host=brassring.HOST)
 LINK = (
     "https://sjobs.brassring.com/TGnewUI/Search/home/HomeWithPreLoad"
     "?partnerid=25307&siteid=5238&PageType=JobDetails&jobid={job}"
@@ -191,3 +191,73 @@ def test_requests_start_a_second_apart(httpx_mock, monkeypatch: pytest.MonkeyPat
     BrassRingScraper("25307/5238").fetch()
 
     assert len(waits) == 1 and waits[0] == pytest.approx(1.0, abs=0.2)
+
+
+OWN_HOME = "https://jobs.example.com/TGnewUI/Search/Home/Home?partnerid=25307&siteid=5238"
+OWN_SEARCH = brassring.SEARCH_URL.format(host="jobs.example.com")
+OWN_LINK = LINK.replace("sjobs.brassring.com", "jobs.example.com")
+
+
+def test_follows_a_site_to_its_own_domain(httpx_mock) -> None:
+    linked, unlinked = _job("1"), _job("2")
+    linked["Link"] = OWN_LINK.format(job="1")
+    unlinked.pop("Link")
+    httpx_mock.add_response(url=HOME, status_code=301, headers={"Location": OWN_HOME})
+    httpx_mock.add_response(url=OWN_HOME, text=_home())
+    httpx_mock.add_response(url=OWN_SEARCH, method="POST", json=_search([linked, unlinked], 2))
+
+    jobs = BrassRingScraper("25307/5238").fetch()
+
+    assert [str(job.url) for job in jobs] == [OWN_LINK.format(job="1"), OWN_LINK.format(job="2")]
+    search = httpx_mock.get_requests()[-1]
+    assert search.headers["Referer"] == OWN_HOME
+
+
+@pytest.mark.parametrize(
+    "moved_to",
+    [
+        "https://jobs.example.com/careers",
+        "https://jobs.example.com/TGnewUI/Search/Home/Home?partnerid=25307&siteid=9999",
+        "http://jobs.example.com/TGnewUI/Search/Home/Home?partnerid=25307&siteid=5238",
+    ],
+)
+def test_a_search_page_moved_anywhere_else_is_an_error(httpx_mock, moved_to: str) -> None:
+    httpx_mock.add_response(url=HOME, status_code=301, headers={"Location": moved_to})
+    httpx_mock.add_response(url=moved_to, text=_home())
+
+    with pytest.raises(ScraperError, match="moved to"):
+        BrassRingScraper("25307/5238").fetch()
+
+
+def test_a_search_that_lists_none_of_the_counted_openings_is_an_error(httpx_mock) -> None:
+    httpx_mock.add_response(url=HOME, text=_home())
+    httpx_mock.add_response(url=SEARCH, method="POST", json=_search([], 0))
+
+    with pytest.raises(ScraperError, match="counts 2 openings"):
+        BrassRingScraper("25307/5238").fetch()
+
+
+def test_a_site_without_openings_reads_empty(httpx_mock) -> None:
+    httpx_mock.add_response(url=HOME, text=_home(_settings(TotalCount=0)))
+    httpx_mock.add_response(url=SEARCH, method="POST", json=_search([], 0))
+
+    assert BrassRingScraper("25307/5238").fetch() == []
+
+
+@pytest.mark.parametrize(
+    ("label", "country"),
+    [
+        ("Gary, Indiana, United States", "US"),
+        ("United States - New York", "US"),
+        ("United States - New Jersey, United States - New York", "US"),
+        ("Switzerland - Zürich", "CH"),
+        ("Switzerland - Zürich, United Kingdom", None),
+        ("Switzerland - Zürich, United Kingdom - London", None),
+        ("Georgia - Atlanta", None),
+        ("Remote - Anywhere", None),
+        ("Paris - La Défense, France", "FR"),
+        ("Mainland China", None),
+    ],
+)
+def test_reads_the_country_of_a_place_written_either_way(label: str, country: str | None) -> None:
+    assert brassring._label_country(label) == country
