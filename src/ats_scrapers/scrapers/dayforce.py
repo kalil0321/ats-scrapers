@@ -1,8 +1,12 @@
-"""Dayforce public job-feed scraper.
+"""Dayforce career-site scraper.
 
-A tenant can limit its services API, and so the job feed, to its own
-addresses. Its career site still answers a search that needs no more than the
-site's anti-forgery token, so the board is read from there instead.
+A board is read from its career site's search on jobs.dayforcehcm.com, which
+needs no more than the site's anti-forgery token. The job feed API on
+www.dayforcehcm.com is not used: its robots.txt disallows every path.
+
+The search gives a posting's main text without the header and footer its page
+shows, so a listed job carries no description: ``get_description`` reads the
+whole text from the job page.
 """
 
 from __future__ import annotations
@@ -16,21 +20,17 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import urlparse
 
 import httpx
-from pydantic import HttpUrl, ValidationError
 
 from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
-from ats_scrapers.models import ATSType, EmploymentType, Job, JobLocation
+from ats_scrapers.models import ATSType, Job, JobLocation
 from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
-from ats_scrapers.scrapers._job_classification import classification_label, education_level
 from ats_scrapers.scrapers._job_places import job_location
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
     from ats_scrapers.fetch import Fetcher
 
-API_ROOT = "https://www.dayforcehcm.com/api"
 CAREERS_HOST = "jobs.dayforcehcm.com"
-_IP_RESTRICTED = "SYS_IP_RESTRICTED"
 # The career site's search pages 25 postings at a time; the cap stops a search
 # that never runs out.
 _SITE_MAX_PAGES = 400
@@ -47,23 +47,6 @@ _DISABLED_SITE = "disabledsite"
 # Unknown (0) and Pending (3) are not taken for closed.
 _POSTED = 1
 _CLOSED_STATUSES = {2: "expired", 4: "deleted", 5: "closed", 6: "inactive"}
-
-_EMPLOYMENT_TYPE_MAP: tuple[tuple[str, EmploymentType], ...] = (
-    ("full time", "FULL_TIME"),
-    ("full-time", "FULL_TIME"),
-    ("part time", "PART_TIME"),
-    ("part-time", "PART_TIME"),
-    ("contractor", "CONTRACT"),
-    ("contract", "CONTRACT"),
-    ("fixed term", "CONTRACT"),
-    ("fixed-term", "CONTRACT"),
-    ("temporary", "TEMPORARY"),
-    ("seasonal", "TEMPORARY"),
-    ("casual", "TEMPORARY"),
-    ("internship", "INTERN"),
-    ("intern", "INTERN"),
-    ("apprentice", "INTERN"),
-)
 
 _COUNTRY_CODES: tuple[tuple[str, str, str], ...] = (
     ("AR", "ARG", "South America"),
@@ -112,7 +95,7 @@ _CONTINENTS = {iso2: region for iso2, _, region in _COUNTRY_CODES}
 
 @ScraperRegistry.register(ATSType.DAYFORCE)
 class DayforceScraper(BaseScraper):
-    """Scrape one public Dayforce career-site feed without credentials."""
+    """Scrape one public Dayforce career-site board without credentials."""
 
     ats = ATSType.DAYFORCE
     default_headers: ClassVar[dict[str, str]] = {
@@ -143,30 +126,8 @@ class DayforceScraper(BaseScraper):
         )
 
     async def afetch(self) -> list[Job]:
-        api_url = f"{API_ROOT}/{self.tenant}/V1/JobFeeds"
         async with self.make_fetcher() as fetch:
-            response = await fetch.request(
-                "GET",
-                api_url,
-                params={
-                    "includeActivePostingOnly": "true",
-                    "internalJobBoardCode": self.board,
-                },
-                handled={403},
-            )
-            if response.status_code != 403:
-                payload = response.json()
-            elif _IP_RESTRICTED in response.text:
-                payload = await self._career_site_rows(fetch)
-            else:
-                raise ScraperError(
-                    f"Dayforce ({self.tenant}/{self.board}): {api_url} returned "
-                    f"403 — the load balancer is blocking plain HTTP clients"
-                )
-        if not isinstance(payload, list):
-            raise ScraperError(
-                f"Dayforce ({self.tenant}/{self.board}) returned a non-list feed"
-            )
+            payload = await self._career_site_rows(fetch)
 
         variants_by_id: dict[str, list[tuple[Job, dict[str, Any]]]] = {}
         for index, item in enumerate(payload):
@@ -213,7 +174,7 @@ class DayforceScraper(BaseScraper):
             raise transport_error("Dayforce", url, exc) from exc
         final_path = urlparse(str(response.url)).path.rstrip("/")
         if final_path.rpartition("/")[2].casefold() == _DISABLED_SITE:
-            # Its job feed can still list the posting.
+            # Its board's search can still list the posting.
             raise response_error("Dayforce", url, response, reason="a disabled career site")
         if response.status_code != 200:
             raise response_error("Dayforce", url, response)
@@ -283,8 +244,20 @@ class DayforceScraper(BaseScraper):
         )
 
     async def _career_site_rows(self, fetch: Fetcher) -> list[dict[str, Any]]:
-        """The board's postings from its career site's search, as feed rows."""
+        """The board's postings in every language its career site offers, as
+        rows of one posting in one language at one place."""
         site = f"https://{CAREERS_HOST}"
+        context = await fetch.get_json(
+            f"{site}/api/geo/{self.tenant}/sitecontext/{self.tenant}/{self.board}/en-US"
+        )
+        cultures = context.get("isoCultureCodes") if isinstance(context, dict) else None
+        if not isinstance(cultures, list) or not cultures or not all(
+            isinstance(culture, str) and culture.strip() for culture in cultures
+        ):
+            raise ScraperError(
+                f"Dayforce ({self.tenant}/{self.board}) career site named no languages"
+            )
+        company = _string(context.get("candidateCorrespondenceClientName"))
         token = (await fetch.get_json(f"{site}/api/auth/csrf")).get("csrfToken")
         if not isinstance(token, str) or not token:
             raise ScraperError(
@@ -292,15 +265,23 @@ class DayforceScraper(BaseScraper):
                 f"anti-forgery token"
             )
         rows: list[dict[str, Any]] = []
-        offset = 0
+        # A search lists only the postings written in its language.
+        for culture in dict.fromkeys(culture.strip() for culture in cultures):
+            for posting in await self._search(fetch, token, culture):
+                rows.extend(_feed_rows(posting, culture=culture, company=company))
+        return rows
+
+    async def _search(self, fetch: Fetcher, token: str, culture: str) -> list[dict[str, Any]]:
+        site = f"https://{CAREERS_HOST}"
+        found: list[dict[str, Any]] = []
         for _ in range(_SITE_MAX_PAGES):
             page = await fetch.post_json(
                 f"{site}/api/geo/{self.tenant}/jobposting/search",
                 json={
                     "clientNamespace": self.tenant,
                     "jobBoardCode": self.board,
-                    "cultureCode": "en-US",
-                    "paginationStart": offset,
+                    "cultureCode": culture,
+                    "paginationStart": len(found),
                 },
                 headers={"X-CSRF-TOKEN": token},
             )
@@ -322,14 +303,13 @@ class DayforceScraper(BaseScraper):
                         f"Dayforce ({self.tenant}/{self.board}) career site "
                         f"returned a posting that was not an object"
                     )
-                rows.extend(_feed_rows(posting))
-            offset += len(postings)
-            if offset >= total:
-                return rows
+                found.append(posting)
+            if len(found) >= total:
+                return found
             if not postings:
                 raise ScraperError(
                     f"Dayforce ({self.tenant}/{self.board}) career site search "
-                    f"stopped at {offset} of {total} postings"
+                    f"stopped at {len(found)} of {total} postings"
                 )
         raise ScraperError(
             f"Dayforce ({self.tenant}/{self.board}) career site search did not "
@@ -338,21 +318,12 @@ class DayforceScraper(BaseScraper):
 
     def _parse_job(self, item: dict[str, Any]) -> Job:
         reference = _required_string(item, "ReferenceNumber")
+        if not (reference.isascii() and reference.isdigit()):
+            raise ScraperError(f"Dayforce job id {reference!r} is not a number")
         title = _required_string(item, "Title")
-        ats_id = f"{self.tenant}:{self.board}:{reference}"
-        details_url = _validated_details_url(
-            item.get("JobDetailsUrl"),
-            tenant=self.tenant,
-            board=self.board,
-            reference=reference,
-            culture=_string(item.get("CultureCode")),
-        )
-        company = (
-            self.company_name
-            or _string(item.get("CompanyName"))
-            or _string(item.get("ParentCompanyName"))
-            or self.tenant
-        )
+        culture = _string(item.get("CultureCode"))
+        locale = culture if culture and _LOCALE_RE.fullmatch(culture) else "en-US"
+        details_url = f"https://{CAREERS_HOST}/{locale}/{self.tenant}/{self.board}/jobs/{reference}"
         location = _location(item)
         place = _place(item, location)
         country = place.country_iso if place else None
@@ -362,71 +333,40 @@ class DayforceScraper(BaseScraper):
             if isinstance(virtual, bool)
             else (True if location and "remote" in location.lower() else None)
         )
-        employment_label = _string(item.get("EmploymentIndicator"))
-        description = (
-            _clean_description(item.get("Description"))
-            if self.include_descriptions
-            else None
-        )
-        raw = {
-            key: value
-            for key in (
-                "ClientSiteName",
-                "ClientSiteXRefCode",
-                "CultureCode",
-                "ParentCompanyName",
-                "ParentRequisitionCode",
-                "LastUpdated",
-                "JobType",
-                "TravelPercentage",
-                "TravelRequired",
-                "Education",
-                "PostalCode",
-            )
-            if (value := item.get(key)) not in (None, "", [], {})
-        }
-
         return Job(
             url=details_url,
             title=title,
-            company=company,
+            company=self.company_name or _string(item.get("CompanyName")) or self.tenant,
             ats_type=ATSType.DAYFORCE,
-            ats_id=ats_id,
+            ats_id=f"{self.tenant}:{self.board}:{reference}",
             location=location,
             country_iso=country,
             region=_CONTINENTS.get(country) if country else None,
             locations=[place] if place else None,
             is_remote=is_remote,
-            employment_type=_employment_type(employment_label),
-            department=_string(item.get("JobFamily")),
-            team=_string(item.get("JobFunction")),
-            job_category=classification_label(item.get("JobFunction")),
-            education_requirements=education_level(item.get("Education"), requirement="required"),
-            description=description,
             posted_at=_parse_date(item.get("DatePosted")),
             fetched_at=datetime.now(tz=UTC),
-            language=_language(item.get("CultureCode")),
+            language=_language(culture),
             requisition_id=reference,
-            apply_url=_validated_apply_url(
-                item.get("ApplyUrl"),
-                tenant=self.tenant,
-                board=self.board,
-                reference=reference,
-            ),
-            commitment=employment_label,
-            raw=raw or None,
+            apply_url=f"{details_url}/apply",
+            raw={"CultureCode": culture} if culture else None,
         )
 
 
-def _feed_rows(posting: dict[str, Any]) -> list[dict[str, Any]]:
-    """A career-site posting as job-feed rows, one per location like the feed."""
+def _feed_rows(
+    posting: dict[str, Any],
+    *,
+    culture: str | None = None,
+    company: str | None = None,
+) -> list[dict[str, Any]]:
+    """A career-site posting as rows, one per location."""
     row = {
         "ReferenceNumber": posting.get("jobPostingId"),
         "Title": posting.get("jobTitle"),
-        "Description": posting.get("jobDescription"),
         "DatePosted": posting.get("postingStartTimestampUTC"),
         "IsVirtualLocation": posting.get("hasVirtualLocation"),
-        "CultureCode": "en-US",
+        "CultureCode": culture,
+        "CompanyName": company,
     }
     locations = [
         location
@@ -508,22 +448,13 @@ def _select_job_variant(
     variants: list[tuple[Job, dict[str, Any]]],
 ) -> Job:
     cultures_to_titles: dict[str, set[str]] = {}
-    companies: set[str] = set()
     for job, item in variants:
         culture = (_string(item.get("CultureCode")) or "").casefold()
         cultures_to_titles.setdefault(culture, set()).add(
             " ".join(job.title.split()).casefold()
         )
-        feed_company = (
-            _string(item.get("CompanyName"))
-            or _string(item.get("ParentCompanyName"))
-            or ""
-        )
-        companies.add(" ".join(feed_company.split()).casefold())
 
-    if len(companies) != 1 or any(
-        len(titles) != 1 for titles in cultures_to_titles.values()
-    ):
+    if any(len(titles) != 1 for titles in cultures_to_titles.values()):
         raise ScraperError(
             f"Dayforce returned conflicting duplicate job id {ats_id!r}"
         )
@@ -569,11 +500,10 @@ def _select_job_variant(
     return selected_job
 
 
-def _variant_rank(job: Job, item: dict[str, Any]) -> tuple[bool, bool, bool, bool]:
+def _variant_rank(job: Job, item: dict[str, Any]) -> tuple[bool, bool, bool]:
     culture = (_string(item.get("CultureCode")) or "").casefold()
     country = (_string(item.get("Country")) or "").upper()
     return (
-        bool(job.description),
         culture == "en-us",
         culture.startswith("en-"),
         country in _COUNTRY_METADATA,
@@ -632,86 +562,10 @@ def _normalize_tenant_board(value: str) -> tuple[str, str]:
     raise ValueError(f"Invalid Dayforce tenant/board: {value!r}")
 
 
-def _validated_details_url(
-    value: object,
-    *,
-    tenant: str,
-    board: str,
-    reference: str,
-    culture: str | None,
-) -> HttpUrl:
-    if isinstance(value, str) and value.strip():
-        candidate = value.strip()
-        try:
-            parsed = urlparse(candidate)
-            segments = [segment for segment in parsed.path.split("/") if segment]
-            if len(segments) == 5 and _LOCALE_RE.fullmatch(segments[0]):
-                segments.pop(0)
-            if (
-                parsed.scheme != "https"
-                or parsed.hostname != CAREERS_HOST
-                or parsed.username is not None
-                or parsed.password is not None
-                or parsed.port not in (None, 443)
-                or len(segments) != 4
-                or segments[0].casefold() != tenant.casefold()
-                or segments[1].casefold() != board.casefold()
-                or segments[2].casefold() != "jobs"
-                or segments[3] != reference
-            ):
-                raise ScraperError(
-                    f"Dayforce ({tenant}/{board}) returned an unsafe job URL"
-                )
-            return HttpUrl(candidate)
-        except (ValidationError, ValueError) as exc:
-            raise ScraperError(
-                f"Dayforce ({tenant}/{board}) returned an unsafe job URL"
-            ) from exc
-    locale = culture if culture and _LOCALE_RE.fullmatch(culture) else "en-US"
-    return HttpUrl(
-        f"https://{CAREERS_HOST}/{locale}/{tenant}/{board}/jobs/{reference}"
-    )
-
-
-def _validated_apply_url(
-    value: object,
-    *,
-    tenant: str,
-    board: str,
-    reference: str,
-) -> HttpUrl | None:
-    if not isinstance(value, str) or not value.strip():
-        return None
-    candidate = value.strip()
-    try:
-        parsed = urlparse(candidate)
-        segments = [segment for segment in parsed.path.split("/") if segment]
-        if len(segments) == 6 and _LOCALE_RE.fullmatch(segments[0]):
-            segments.pop(0)
-        if (
-            parsed.scheme != "https"
-            or parsed.hostname != CAREERS_HOST
-            or parsed.username is not None
-            or parsed.password is not None
-            or parsed.port not in (None, 443)
-            or len(segments) != 5
-            or segments[0].casefold() != tenant.casefold()
-            or segments[1].casefold() != board.casefold()
-            or segments[2].casefold() != "jobs"
-            or segments[3] != reference
-            or segments[4].casefold() != "apply"
-        ):
-            return None
-        return HttpUrl(candidate)
-    except (ValidationError, ValueError):
-        return None
-
-
 def _location(item: dict[str, Any]) -> str | None:
     parts = [
         value
         for value in (
-            _string(item.get("AddressLine1")),
             _string(item.get("City")),
             _string(item.get("State")),
             _string(item.get("Country")),
@@ -727,16 +581,6 @@ def _place(item: dict[str, Any], label: str | None) -> JobLocation | None:
     return job_location(
         label, city=item.get("City"), region=item.get("State"), country=item.get("Country")
     )
-
-
-def _employment_type(value: str | None) -> EmploymentType | None:
-    if not value:
-        return None
-    normalized = value.casefold().replace("_", " ")
-    for marker, mapped in _EMPLOYMENT_TYPE_MAP:
-        if marker in normalized:
-            return mapped
-    return None
 
 
 def _clean_description(value: object) -> str | None:

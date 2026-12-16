@@ -1,4 +1,4 @@
-"""Live smoke tests for the anonymous Dayforce job-feed API."""
+"""Live smoke tests for the Dayforce career-site search."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ pytestmark = [
 ]
 
 
-async def test_live_dayforce_public_feed() -> None:
+async def test_live_dayforce_career_site() -> None:
     async with asyncio.timeout(60):
         jobs = await DayforceScraper(
             "mayfair/CANDIDATEPORTAL",
