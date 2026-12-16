@@ -20,6 +20,7 @@ import asyncio
 import itertools
 import re
 import sys
+import time
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -1966,13 +1967,19 @@ def test_detail_retry_delay_shapes(real_delay) -> None:
 
 def _record_sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     """Replace ``asyncio.sleep`` (the module does ``import asyncio``, so a
-    global patch is what the code under test sees) with a recorder."""
+    global patch is what the code under test sees) with a recorder.
+
+    The loops' clock stands still, as the recorded sleeps take no time: each
+    wait is measured from the moment the code set its rest or slot, whatever
+    time a loaded runner takes in between."""
     sleeps: list[float] = []
+    now = time.monotonic()
 
     async def fake_sleep(seconds: float) -> None:
         sleeps.append(seconds)
 
     monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(asyncio.BaseEventLoop, "time", lambda _loop: now)
     return sleeps
 
 
