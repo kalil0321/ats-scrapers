@@ -15,8 +15,10 @@ if TYPE_CHECKING:
 
     from ats_scrapers.models import Job
 
+# The type is an attribute value, so its "+" may be written as a character
+# reference (``ld&#x2B;json``).
 _LD_SCRIPT = re.compile(
-    r"""<script\b[^>]*\stype\s*=\s*["']application/ld\+json["'][^>]*>(.*?)</script\s*>""",
+    r"""<script\b[^>]*\stype\s*=\s*["']application/ld(?:\+|&#x2B;|&#43;|&plus;)json["'][^>]*>(.*?)</script\s*>""",
     re.IGNORECASE | re.DOTALL,
 )
 
