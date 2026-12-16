@@ -194,6 +194,19 @@ def test_a_posting_past_its_last_day_is_left_out(httpx_mock) -> None:
     assert job.title == "Haustechniker (m/w/d)"
 
 
+def test_an_open_application_is_left_out(httpx_mock) -> None:
+    httpx_mock.add_response(url=SITEMAP, text=_urlset(PAGE_A, PAGE_B))
+    httpx_mock.add_response(url=PAGE_A, text=_page("Initiativbewerbung Business Services (Hamburg)"))
+    httpx_mock.add_response(url=PAGE_B, text=_page("Haustechniker (m/w/d)"))
+    known: dict[str, Job] = {}
+
+    (job,) = CareerSiteScraper(PREFIX, sitemap=SITEMAP, known=known).fetch()
+
+    assert job.title == "Haustechniker (m/w/d)"
+    # Kept as read, so an unchanged page is not read again.
+    assert known[PAGE_A].raw == {"left_out": "is an open application"}
+
+
 def test_a_page_without_a_posting_or_gone_is_left_out(httpx_mock) -> None:
     httpx_mock.add_response(url=SITEMAP, text=_urlset(PAGE_A, PAGE_B))
     httpx_mock.add_response(url=PAGE_A, text="<html><body>Job search</body></html>")
@@ -552,6 +565,13 @@ def test_get_details_reports_a_posting_past_its_last_day_closed(httpx_mock) -> N
     httpx_mock.add_response(url=PAGE_A, text=_page(validThrough="2020-01-31"))
 
     with pytest.raises(PostingClosedError):
+        CareerSiteScraper(PREFIX).get_details(_listed())
+
+
+def test_get_details_reports_an_open_application_closed(httpx_mock) -> None:
+    httpx_mock.add_response(url=PAGE_A, text=_page("Open application"))
+
+    with pytest.raises(PostingClosedError, match="is an open application"):
         CareerSiteScraper(PREFIX).get_details(_listed())
 
 

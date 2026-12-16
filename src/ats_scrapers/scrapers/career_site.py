@@ -10,7 +10,8 @@ to sitemaps on its own host or the prefix's. A sitemap that lists the pages on
 the host without ``www.`` (or with it, the prefix's host having none) lists
 addresses that redirect to the prefix's host: they are read there.
 
-A posting whose ``validThrough`` day has passed is left out. Pages,
+A posting whose ``validThrough`` day has passed is left out, and so is an
+open application ("Initiativbewerbung"), which offers no job. Pages,
 ``known``, ``pacer`` and robots.txt are read as
 :mod:`ats_scrapers.scrapers._sitemap_postings` says.
 """
@@ -18,15 +19,17 @@ A posting whose ``validThrough`` day has passed is left out. Pages,
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import SplitResult, urlsplit
 
 from pydantic import HttpUrl
 
 from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._open_application import is_open_application
 from ats_scrapers.scrapers._robots import canonical
 from ats_scrapers.scrapers._sitemap_postings import (
+    LeftOutError,
     SitemapPostingScraper,
     ascii_host,
     https_host,
@@ -124,6 +127,11 @@ class CareerSiteScraper(SitemapPostingScraper):
         if not target.startswith(self.path) or target == self.path:
             return None
         return target
+
+    def _fill(self, job: Job, posting: dict[str, Any], page: str, posting_id: str) -> None:
+        super()._fill(job, posting, page, posting_id)
+        if is_open_application(job.title):
+            raise LeftOutError("is an open application")
 
     def _keep(self, job: Job) -> bool:
         deadline = job.application_deadline
