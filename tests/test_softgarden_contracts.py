@@ -14,6 +14,10 @@ def test_softgarden_catalog_contains_only_validated_canonical_feeds() -> None:
     assert all(row["name"].strip() for row in rows)
     assert all(
         row["url"]
-        == f"https://{row['slug']}.career.softgarden.de/"
+        == (
+            f"https://{row['slug']}/"
+            if row["slug"].endswith(".softgarden.io")
+            else f"https://{row['slug']}.career.softgarden.de/"
+        )
         for row in rows
     )
