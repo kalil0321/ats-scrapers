@@ -27,6 +27,7 @@ page/rendered page rather than a structured job payload.
 | `catsone` | Yes | Yes | HTML (embedded data) | HTML (embedded data) |
 | `clearcompany` | Yes | No | API/feed + HTML bootstrap | API/feed |
 | `comeet` | Yes | No | HTML with embedded JSON | HTML with embedded JSON |
+| `concludis` | Yes | No | HTML list + JSON-LD | HTML list |
 | `cornerstone` | Yes | No | API/feed + HTML bootstrap | API/feed |
 | `coveto` | Yes | Yes | HTML | HTML (JSON-LD) |
 | `dvinci` | Yes | No | API | API |

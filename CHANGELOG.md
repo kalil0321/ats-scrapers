@@ -11,6 +11,11 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   job with its text, department, place and dates, read page by page from the
   site's own list call once its robots.txt allows it. Open applications and the
   facts a job carries, its contact person among them, are not read.
+- concludis job boards (`concludis`), on `{tenant}.concludis.de`: the board's
+  list of open jobs, page by page, then each job's page for its employer,
+  places, text and dates, once its robots.txt allows both. Both are read as
+  the board's embed on the employer's site reads them. Open applications are
+  left out.
 - Softgarden: career boards on `{tenant}.softgarden.io`, which have no job feed,
   read from their job list and each job's page. Such a board takes its jobs'
   employer name from `company_name`, or else from the page title.
