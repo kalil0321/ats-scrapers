@@ -16,7 +16,8 @@ after a while (the pipeline's reads each page again every week or two).
 
 robots.txt of each host read is honoured for the ``ats-scrapers`` token: a
 sitemap or page it keeps closed fails the read, and so does a robots.txt that
-answers a server error.
+answers a server error. Its ``Crawl-delay`` spaces every later request to the
+host, each try included, on top of ``pacer``.
 
 ``pacer`` spaces each request, every try included, shared with any other
 scraper given the same pacer. A 429's ``Retry-After`` holds the whole pacer.
@@ -46,7 +47,7 @@ from ats_scrapers.exceptions import (
     PostingClosedError,
     ScraperError,
 )
-from ats_scrapers.fetch import MAX_RETRY_AFTER, RetryExhaustedError
+from ats_scrapers.fetch import MAX_RETRY_AFTER, HostPacer, RetryExhaustedError
 from ats_scrapers.models import (
     EmploymentType,
     Job,
@@ -64,7 +65,7 @@ from ats_scrapers.scrapers._job_places import (
 from ats_scrapers.scrapers._posting_detail import body_text, job_posting
 from ats_scrapers.scrapers._posting_fields import finite_number
 from ats_scrapers.scrapers._public_page import REDIRECTS
-from ats_scrapers.scrapers._robots import CLOSED, Rule, allowed, rules
+from ats_scrapers.scrapers._robots import CLOSED, Rule, allowed, crawl_delay, rules
 from ats_scrapers.scrapers._slug import require_http_url
 from ats_scrapers.scrapers._source_timestamp import source_timestamp
 from ats_scrapers.scrapers.base import BaseScraper
@@ -72,7 +73,7 @@ from ats_scrapers.scrapers.base import BaseScraper
 if TYPE_CHECKING:
     from collections.abc import Mapping, MutableMapping
 
-    from ats_scrapers.fetch import Fetcher, FetchResponse, HostPacer
+    from ats_scrapers.fetch import Fetcher, FetchResponse
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +87,9 @@ MAX_DESCRIPTION_LEN = 25_000
 ROBOTS_TOKEN = "ats-scrapers"
 # Redirects followed to reach a robots.txt (RFC 9309 asks for five at least).
 ROBOTS_REDIRECTS = 5
+# Starts a second, per host, of the pacer that keeps the crawl delays sites
+# ask for: hosts that ask for none are not held back.
+DELAY_PACER_PER_SECOND = 1_000.0
 
 # Tags may carry a namespace prefix (``<sm:url>``) and attributes
 # (``<url xmlns="...">``).
@@ -160,6 +164,9 @@ class SitemapPostingScraper(BaseScraper):
         self.pacer = pacer
         self.known = known
         self._robots: dict[str, list[Rule]] = {}
+        # Per host, apart from ``pacer``: one that groups every host (a pacer per
+        # egress address) would space them all.
+        self._delays: HostPacer | None = None
 
     async def _postings(self, fetch: Fetcher) -> dict[str, tuple[str, datetime | None]]:
         """The postings the sitemaps list, in order: each posting URL with its
@@ -184,6 +191,8 @@ class SitemapPostingScraper(BaseScraper):
         # With a pacer, each try is made in ``_send`` so that the pacer counts it.
         retries = {"retries": 1} if self.pacer is not None else {}
         async with self.make_fetcher(follow_redirects=False, missing_host_not_found=True, **retries) as fetch:
+            if self.pacer is None:
+                fetch.pacer = self._delays
             postings = await self._postings(fetch)
             read: dict[str, Job | None] = {}
             unreadable: list[str] = []
@@ -267,8 +276,9 @@ class SitemapPostingScraper(BaseScraper):
         return detail
 
     def _get_sync(self, url: str) -> httpx.Response:
-        if self.pacer is not None:
-            self.pacer.wait_sync(url)
+        for pacer in (self._delays, self.pacer):
+            if pacer is not None:
+                pacer.wait_sync(url)
         try:
             response = detail_request(self, url, follow_redirects=False)
         except httpx.HTTPError as exc:
@@ -288,6 +298,7 @@ class SitemapPostingScraper(BaseScraper):
                     location = target
                     continue
                 found = _robots_rules(response.status_code, response.text)
+                self._keep_delay(url, response.status_code, response.text)
                 break
             self._robots[origin] = found
         return allowed(self._robots[origin], url)
@@ -306,9 +317,24 @@ class SitemapPostingScraper(BaseScraper):
                     location = target
                     continue
                 found = _robots_rules(response.status_code, response.text)
+                self._keep_delay(url, response.status_code, response.text, fetch)
                 break
             self._robots[origin] = found
         return allowed(self._robots[origin], url)
+
+    def _keep_delay(self, url: str, status: int, text: str, fetch: Fetcher | None = None) -> None:
+        """Space the requests to ``url``'s host as its robots.txt, the last
+        request sent there, asks."""
+        seconds = crawl_delay(text, ROBOTS_TOKEN) if 200 <= status < 300 else None
+        if seconds is None:
+            return
+        if self._delays is None:
+            self._delays = HostPacer(DELAY_PACER_PER_SECOND)
+        self._delays.space(url, seconds)
+        self._delays.hold(url, seconds)
+        if self.pacer is None and fetch is not None:
+            # The fetcher's own tries wait for it too.
+            fetch.pacer = self._delays
 
     async def _sitemap(self, fetch: Fetcher, url: str, root: str | None = None) -> tuple[str, str]:
         """The sitemap at ``url`` and its root (``sitemapindex`` or ``urlset``),
@@ -395,6 +421,8 @@ class SitemapPostingScraper(BaseScraper):
         response: FetchResponse | None = None
         for attempt in range(1, PACED_ATTEMPTS + 1):
             last = attempt == PACED_ATTEMPTS
+            if self._delays is not None:
+                await self._delays.wait(url)
             await self.pacer.wait(url)
             route = fetch.route
             try:
