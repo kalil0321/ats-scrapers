@@ -209,6 +209,16 @@ RESOLVES = [
         ATSType.DARWINBOX,
         "pwc.com",
     ),
+    (
+        "https://ashokleyland.darwinbox.in/ms/candidatev2/a61cb038c35a54/careers/allJobs",
+        ATSType.DARWINBOX,
+        "ashokleyland/a61cb038c35a54",
+    ),
+    (
+        "https://tclmywow.darwinbox.com/ms/candidatev2/main/careers/home",
+        ATSType.DARWINBOX,
+        "tclmywow.com",
+    ),
     ("https://mengniu.zhiye.com/social/jobs", ATSType.BEISEN, "mengniu"),
     ("https://amer.zhiye.com/Social/?PageIndex=1", ATSType.BEISEN_LEGACY, "amer"),
     ("https://amer.zhiye.com/zpdetail/123", ATSType.BEISEN_LEGACY, "amer"),

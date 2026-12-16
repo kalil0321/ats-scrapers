@@ -402,3 +402,77 @@ def test_the_template_placeholder_is_no_description(fake_httpcloak) -> None:
     [result] = DarwinboxScraper("airtel").fetch()
 
     assert result.description is None
+
+
+# --- portals other than main -------------------------------------------------
+
+PORTAL = "a61cb038c35a54"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("airtel", ("airtel", "in", "main")),
+        (f"ashokleyland/{PORTAL}", ("ashokleyland", "in", PORTAL)),
+        ("jgsummit.com/60865805f1d11", ("jgsummit", "com", "60865805f1d11")),
+        (
+            f"https://ashokleyland.darwinbox.in/ms/candidatev2/{PORTAL}/careers/allJobs",
+            ("ashokleyland", "in", PORTAL),
+        ),
+        (
+            "https://tclmywow.darwinbox.com/ms/candidatev2/main/careers/home",
+            ("tclmywow", "com", "main"),
+        ),
+    ],
+)
+def test_resolves_the_portal_a_board_names(
+    value: str, expected: tuple[str, str, str]
+) -> None:
+    assert DarwinboxScraper(value)._resolve_board() == expected
+
+
+@pytest.mark.parametrize("value", ["airtel/bad portal", "airtel/a_b"])
+def test_rejects_a_malformed_portal(value: str) -> None:
+    with pytest.raises(ScraperError):
+        DarwinboxScraper(value)._resolve_board()
+
+
+def test_a_portal_board_lists_and_links_its_own_portal(fake_httpcloak) -> None:
+    responses, calls = fake_httpcloak
+    responses.append(FakeResponse(payload([listing("a6b20e834d8218")])))
+    responses.append(FakeResponse({
+        "status": "success",
+        "message": {"job": [{"id": "a6b20e834d8218", "jd": "<p>Run the line.</p>"}]},
+    }))
+
+    [result] = DarwinboxScraper(
+        f"ashokleyland/{PORTAL}", company_name="Ashok Leyland"
+    ).fetch()
+
+    assert calls[0]["url"] == "https://ashokleyland.darwinbox.in/ms/candidateapi/job/alljobs"
+    assert calls[0]["params"] == {"companyId": PORTAL}
+    assert calls[0]["json"]["companyId"] == PORTAL
+    assert str(result.url) == (
+        f"https://ashokleyland.darwinbox.in/ms/candidatev2/{PORTAL}"
+        "/careers/jobDetails/a6b20e834d8218"
+    )
+    assert result.company == "Ashok Leyland"
+    assert result.raw["portal"] == PORTAL
+
+
+def test_a_portal_job_page_is_read_with_its_portal(fake_httpcloak) -> None:
+    responses, calls = fake_httpcloak
+    row = {**listing("a6b20e834d8218"), "jd": ""}
+    responses.append(FakeResponse(payload([row])))
+    responses.append(FakeResponse({
+        "status": "success",
+        "message": {"job": [{"id": "a6b20e834d8218", "jd": "<p>Run the line.</p>"}]},
+    }))
+
+    [result] = DarwinboxScraper(f"ashokleyland/{PORTAL}").fetch()
+
+    assert result.description == "Run the line."
+    assert calls[1]["url"] == (
+        "https://ashokleyland.darwinbox.in/ms/candidateapi/job/a6b20e834d8218"
+    )
+    assert calls[1]["params"] == {"companyId": PORTAL}

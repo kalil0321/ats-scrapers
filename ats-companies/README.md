@@ -46,7 +46,7 @@ carry (`locale` and `country` for Phenom, `domain` for Eightfold).
 | comeet | `https://www.comeet.com/jobs/<slug>`, where the slug is `{company}/{uid}` |
 | cornerstone | `https://<slug>.csod.com` |
 | coveto | `https://<slug>.coveto.de/public/jobs/` |
-| darwinbox | `https://<slug>.darwinbox.{in,com}/ms/candidate/careers` |
+| darwinbox | `https://<slug>.darwinbox.{in,com}/ms/candidate/careers`, or `https://<tenant>.darwinbox.{in,com}/ms/candidatev2/<portal>/careers/allJobs` for a portal other than main, where the slug is `{tenant}/{portal}` |
 | eightfold | `https://<slug>.eightfold.ai/careers` |
 | gem | `https://jobs.gem.com/<slug>` |
 | greenhouse | `https://job-boards.greenhouse.io/<slug>` |

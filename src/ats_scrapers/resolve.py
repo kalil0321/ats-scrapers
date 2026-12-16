@@ -58,6 +58,7 @@ _HOTJOB_TENANT_RE = re.compile(
     r"[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?",
     re.IGNORECASE,
 )
+_DARWINBOX_PORTAL_RE = re.compile(r"/ms/candidatev2/([A-Za-z0-9]{1,40})(?:[/?#]|$)")
 
 
 class ResolvedCareersUrl(NamedTuple):
@@ -568,6 +569,9 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
             tenant = host.removesuffix(suffix)
             if _DNS_LABEL_RE.fullmatch(tenant):
                 slug = tenant if tld == "in" else f"{tenant}.com"
+                portal = _DARWINBOX_PORTAL_RE.match(parsed.path)
+                if portal and portal.group(1) != "main":
+                    slug = f"{slug}/{portal.group(1)}"
                 return ResolvedCareersUrl(ATSType.DARWINBOX, slug)
             return None
 
