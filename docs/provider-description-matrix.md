@@ -31,6 +31,7 @@ page/rendered page rather than a structured job payload.
 | `coveto` | Yes | Yes | HTML | HTML (JSON-LD) |
 | `dvinci` | Yes | No | API | API |
 | `eightfold` | Yes | Yes | API | API |
+| `emply` | Yes | No | API | API |
 | `emploitic` | Yes | No | HTML with embedded JSON | HTML with embedded JSON |
 | `feishu_hire` | Yes | No | API | API |
 | `eures` | When supplied | When missing from the listing | API/feed | Listing or detail API |

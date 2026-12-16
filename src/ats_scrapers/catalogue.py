@@ -62,6 +62,7 @@ _NAMED = frozenset(
         "dayforce",
         "dvinci",
         "eightfold",
+        "emply",
         "feishu_hire",
         "greenhouse",
         "greeting",

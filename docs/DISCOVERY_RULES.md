@@ -907,6 +907,20 @@ Validation:
 3. A group site lists several employers: name the row after the group, as its
    careers page does.
 
+### Emply
+
+Rows use the career site's tenant as ``slug`` (``molslinjen``) and
+``https://{tenant}.career.emply.com`` as ``url``.
+
+Validation:
+
+1. Read the site's robots.txt. Leave the site out when it closes
+   ``/api/integration/vacancy/get-page``.
+2. Read the list. Require at least one job that is not an open application.
+3. A group site lists several brands (Molslinjen's ferry lines): name the row
+   after the group, as its careers page does. The brand is the job's
+   department.
+
 ### Career sites
 
 A row is one employer's own career site: ``slug`` is the address prefix its
