@@ -37,6 +37,22 @@ comes from the detail page, so the pipeline reads the detail page of
 every posting on every run rather than deferring descriptions to the
 cache, which would keep the description and lose the other fields.
 
+Most sites disallow ``/search-jobs/`` to every agent in robots.txt, which
+is read at the start of each read. Such a site is listed from its sitemap
+instead: one ``urlset`` naming every posting page, and the site's location
+pages. The sitemap names no titles, so every posting page is read, with or
+without ``include_descriptions``; its JobPosting block gives the title and
+place, else the ``job-tbcn-job-title`` and ``gtm_tbcn_location`` meta tags
+every TalentBrew page carries. Some sites cut their sitemap at a round number
+of postings (500, 10,000), and a sitemap can be hours old. When the page 1 of a
+country location page announces more postings than the sitemap names, the
+country pages are walked, 15 postings a page (a country past the 10,000 cap
+through its regions), and their postings join the sitemap's. A walk costs a
+page per 15 postings, and on a large site each page carries a filter list of
+megabytes, so a site whose sitemap is complete is not walked. A path
+robots.txt keeps closed is never asked for, and its ``Crawl-delay`` spaces
+every request, each try through any address included.
+
 A removed posting's page answers 404 with the site's "job not found" page,
 whose ``career-site-page-type`` meta says ``JobNotFound``.
 
@@ -51,23 +67,27 @@ import json
 import logging
 import math
 import re
+from collections import defaultdict
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 import httpx
 
 from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
+from ats_scrapers.fetch import HostPacer
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
 from ats_scrapers.scrapers._htmltree import Node, parse_html
+from ats_scrapers.scrapers._robots import SiteRobots, read_site
+from ats_scrapers.scrapers._sitemap_postings import sitemap_children, sitemap_entries
 from ats_scrapers.scrapers._slug import require_http_url
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
     from bs4 import BeautifulSoup, Tag
 
-    from ats_scrapers.fetch import Fetcher
+    from ats_scrapers.fetch import Fetcher, FetchResponse
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +101,10 @@ _OLDEST_FIRST = {"SortCriteria": "1", "SortDirection": "0"}
 MIN_COVERAGE = 0.6
 DETAIL_CONCURRENCY = 4
 MAX_DESCRIPTION_LEN = 25_000
+# Share of the sitemap's posting pages that may fail to read before the read fails.
+MAX_UNREAD_SHARE = 0.02
+# Sitemaps an index may point to.
+MAX_SITEMAPS = 50
 
 # The parameter set the site's own search form sends. The endpoint
 # answers with an empty shell when the module names are missing.
@@ -112,6 +136,17 @@ _HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-
 _JOB_PATH_RE = re.compile(
     r"^(?:/[a-z]{2}(?:-[a-z]{2})?)?/[^/?#]+/[^?#]+/\d+/(\d+)/?$", re.IGNORECASE
 )
+# A posting page in a sitemap: /{job}/{city}/{title}/{org}/{id}. Location,
+# category and business pages end in a one-digit facet type instead of an id.
+_SITEMAP_POSTING_RE = re.compile(
+    r"^(?:/[a-z]{2}(?:-[a-z]{2})?)?/[^/?#]+/[^/?#]+/[^/?#]+/\d+/(\d{5,})/?$", re.IGNORECASE
+)
+# Location pages: /location/{name}-jobs/{org}/{geonames path}/{facet type},
+# type 2 a country, type 3 a region under it.
+_COUNTRY_PAGE_RE = re.compile(r"^(?:/[a-z]{2}(?:-[a-z]{2})?)?/location/[^/]+/\d+/(\d+)/2/?$", re.IGNORECASE)
+_REGION_PAGE_RE = re.compile(r"^(?:/[a-z]{2}(?:-[a-z]{2})?)?/location/[^/]+/\d+/(\d+)-\d+/3/?$", re.IGNORECASE)
+_META_RE = re.compile(r"<meta\b[^>]*>", re.IGNORECASE)
+_SECTION_TAG_RE = re.compile(r"<(/?)section\b[^>]*>", re.IGNORECASE)
 _NOT_FOUND_RE = re.compile(
     r"<meta[^>]+name=[\"']career-site-page-type[\"'][^>]+content=[\"']JobNotFound[\"']",
     re.IGNORECASE,
@@ -133,6 +168,10 @@ _TAG_RE = re.compile(r"<[^>]+>")
 _CONTROL_TAGS = frozenset({"button", "form", "input", "select", "svg", "textarea"})
 _INLINE_WS_RE = re.compile(r"[ \t\r\f\v\xa0]+")
 _BLANK_LINES_RE = re.compile(r"\n\s*\n\s*\n+")
+
+# What reading a posting page in the sitemap can give besides the posting.
+_GONE = "gone"
+_UNREAD = "unread"
 
 _EMPLOYMENT_TYPES = {
     "full time": "FULL_TIME", "full-time": "FULL_TIME", "full_time": "FULL_TIME",
@@ -176,50 +215,226 @@ class TalentBrewScraper(BaseScraper):
             if isinstance(company_name, str) and company_name.strip()
             else None
         )
+        self._robots = SiteRobots([])
+        # Requests of the last read, robots.txt included.
+        self.requests = 0
 
     async def afetch(self) -> list[Job]:
+        async with self.make_fetcher() as fetch:
+            self.requests = 1
+            self._robots = await read_site(fetch, self.base_url)
+            if self._robots.delay:
+                fetch.pacer = HostPacer(1 / self._robots.delay)
+                # The robots.txt request was the first of the read.
+                fetch.pacer.hold(self.base_url, self._robots.delay)
+            first = str(httpx.URL(f"{self.base_url}/search-jobs/results", params=_search_params(1)))
+            if self._robots.allows(first):
+                jobs = await self._search(fetch)
+            else:
+                jobs = await self._from_sitemap(fetch)
+        logger.info("TalentBrew (%s) read %d postings in %d requests", self.host, len(jobs), self.requests)
+        return jobs
+
+    async def _search(self, fetch: Fetcher) -> list[Job]:
+        """Every posting through the site's search, details from each page."""
         jobs: dict[str, Job] = {}
         sort_works = True
-        async with self.make_fetcher() as fetch:
-            fragment = await self._page(fetch, 1)
-            total, pages = _totals(fragment)
-            if total == 0:
-                return []
-            if total <= RESULT_CAP:
-                walked: set[str] = set()
-                self._absorb(fragment, jobs, walked)
-                await self._walk(fetch, jobs, pages, walked=walked, start=2)
-                expected = total
-            else:
-                await self._walk(fetch, jobs, pages, sort=_NEWEST_FIRST)
-                newest = len(jobs)
-                await self._walk(fetch, jobs, pages, sort=_OLDEST_FIRST)
-                # A site that ignores the sort lists the same window twice.
-                sort_works = len(jobs) > newest
-                expected = min(total, (2 if sort_works else 1) * RESULT_CAP)
+        fragment = await self._page(fetch, 1)
+        total, pages = _totals(fragment)
+        if total == 0:
+            return []
+        if total <= RESULT_CAP:
+            walked: set[str] = set()
+            self._absorb(fragment, jobs, walked)
+            await self._walk(fetch, jobs, pages, walked=walked, start=2)
+            expected = total
+        else:
+            await self._walk(fetch, jobs, pages, sort=_NEWEST_FIRST)
+            newest = len(jobs)
+            await self._walk(fetch, jobs, pages, sort=_OLDEST_FIRST)
+            # A site that ignores the sort lists the same window twice.
+            sort_works = len(jobs) > newest
+            expected = min(total, (2 if sort_works else 1) * RESULT_CAP)
 
-            # Distinct postings, not rows: a repeated page must not count.
-            if len(jobs) < math.ceil(expected * MIN_COVERAGE):
-                raise ScraperError(
-                    f"TalentBrew ({self.host}) returned {len(jobs)} of "
-                    f"{expected} expected postings"
-                )
-            if total > RESULT_CAP and (total > 2 * RESULT_CAP or not sort_works):
-                logger.warning(
-                    "TalentBrew (%s) announces %d postings; a search stops "
-                    "at %d %s, so %d were read",
-                    self.host, total, RESULT_CAP,
-                    "in each sort order" if sort_works else "and the site ignores the sort",
-                    len(jobs),
-                )
-            if not self.include_descriptions:
-                return list(jobs.values())
-
-            semaphore = asyncio.Semaphore(DETAIL_CONCURRENCY)
-            await asyncio.gather(
-                *(self._enrich(fetch, semaphore, job) for job in jobs.values())
+        # Distinct postings, not rows: a repeated page must not count.
+        if len(jobs) < math.ceil(expected * MIN_COVERAGE):
+            raise ScraperError(
+                f"TalentBrew ({self.host}) returned {len(jobs)} of "
+                f"{expected} expected postings"
             )
+        if total > RESULT_CAP and (total > 2 * RESULT_CAP or not sort_works):
+            logger.warning(
+                "TalentBrew (%s) announces %d postings; a search stops "
+                "at %d %s, so %d were read",
+                self.host, total, RESULT_CAP,
+                "in each sort order" if sort_works else "and the site ignores the sort",
+                len(jobs),
+            )
+        if not self.include_descriptions:
+            return list(jobs.values())
+
+        semaphore = asyncio.Semaphore(DETAIL_CONCURRENCY)
+        await asyncio.gather(
+            *(self._enrich(fetch, semaphore, job) for job in jobs.values())
+        )
         return list(jobs.values())
+
+    async def _from_sitemap(self, fetch: Fetcher) -> list[Job]:
+        """Every posting the sitemap names, joined by the country pages' when
+        the sitemap falls short, each read from its own page."""
+        postings, countries, regions = await self._sitemap(fetch)
+        rows = await self._locations(fetch, set(postings), countries, regions)
+        for ats_id, row in rows.items():
+            postings.setdefault(ats_id, str(row.url))
+        semaphore = asyncio.Semaphore(DETAIL_CONCURRENCY)
+        read = await asyncio.gather(
+            *(self._posting(fetch, semaphore, url, ats_id, rows.get(ats_id)) for ats_id, url in postings.items())
+        )
+        unread = read.count(_UNREAD)
+        if unread > len(postings) * MAX_UNREAD_SHARE:
+            raise ScraperError(
+                f"TalentBrew ({self.host}) could not read {unread} of {len(postings)} posting pages"
+            )
+        if unread:
+            logger.warning("TalentBrew (%s) left out %d posting pages it could not read", self.host, unread)
+        return [job for job in read if isinstance(job, Job)]
+
+    async def _sitemap(
+        self, fetch: Fetcher,
+    ) -> tuple[dict[str, str], dict[str, str], dict[str, list[str]]]:
+        """The postings the sitemap names (ats_id to page), its country pages
+        (geonames id to page) and the region pages under each country."""
+        queue = [url for url in self._robots.sitemaps if urlsplit(url).hostname == self.host]
+        queue = queue or [f"{self.base_url}/sitemap.xml"]
+        read: set[str] = set()
+        postings: dict[str, str] = {}
+        countries: dict[str, str] = {}
+        regions: dict[str, list[str]] = defaultdict(list)
+        while queue:
+            url = queue.pop(0)
+            if url in read:
+                continue
+            if len(read) == MAX_SITEMAPS:
+                raise ScraperError(f"TalentBrew ({self.host}) names more than {MAX_SITEMAPS} sitemaps")
+            read.add(url)
+            response = await self._send(fetch, url, handled=frozenset({404, 410}))
+            text = response.text
+            if response.status_code != 200 or not re.search(r"<(?:urlset|sitemapindex)\b", text):
+                raise ScraperError(f"TalentBrew ({self.host}) has no sitemap at {url}")
+            if re.search(r"<sitemapindex\b", text):
+                queue += [child for child in sitemap_children(text) if urlsplit(child).hostname == self.host]
+                continue
+            for loc, _ in sitemap_entries(text):
+                parts = urlsplit(loc)
+                if parts.hostname != self.host:
+                    continue
+                page = f"{self.base_url}{parts.path}"
+                if match := _SITEMAP_POSTING_RE.match(parts.path):
+                    postings.setdefault(f"{self.host}:{match[1]}", page)
+                elif match := _COUNTRY_PAGE_RE.match(parts.path):
+                    countries.setdefault(match[1], page)
+                elif match := _REGION_PAGE_RE.match(parts.path):
+                    regions[match[1]].append(page)
+        return postings, countries, regions
+
+    async def _locations(
+        self, fetch: Fetcher, named: set[str], countries: dict[str, str], regions: dict[str, list[str]],
+    ) -> dict[str, Job]:
+        """The postings of the country pages when one announces more than the
+        ``named`` postings of the sitemap, a country past the cap through its
+        regions. With the sitemap's they must reach the share of the largest
+        country total."""
+        countries = {geo: page for geo, page in countries.items() if self._robots.allows(page)}
+        semaphore = asyncio.Semaphore(DETAIL_CONCURRENCY)
+        read = await asyncio.gather(*(self._first(fetch, semaphore, page) for page in countries.values()))
+        firsts = {geo: first for geo, first in zip(countries, read, strict=True) if first is not None}
+        totals = {geo: _totals(first)[0] for geo, first in firsts.items()}
+        if not totals or max(totals.values()) <= len(named):
+            return {}
+        walks = []
+        for geo, page in countries.items():
+            if geo not in firsts:
+                continue
+            under = [region for region in regions.get(geo, []) if self._robots.allows(region)]
+            if totals[geo] > RESULT_CAP and under:
+                walks += [(region, None) for region in under]
+            else:
+                walks.append((page, firsts[geo]))
+        rows: dict[str, Job] = {}
+        for found in await asyncio.gather(*(self._facet(fetch, semaphore, page, first) for page, first in walks)):
+            for ats_id, job in found.items():
+                rows.setdefault(ats_id, job)
+        expected = max(totals.values())
+        if len(named | rows.keys()) < math.ceil(expected * MIN_COVERAGE):
+            raise ScraperError(
+                f"TalentBrew ({self.host}) sitemap and location pages gave "
+                f"{len(named | rows.keys())} of {expected} expected postings"
+            )
+        return rows
+
+    async def _first(self, fetch: Fetcher, semaphore: asyncio.Semaphore, page: str) -> BeautifulSoup | None:
+        """Page 1 of a country page, None when it lists no postings as the
+        others do: the sitemap may name a page that is gone."""
+        try:
+            async with semaphore:
+                first = await self._page(fetch, 1, facet=page)
+            _totals(first)
+        except ScraperError as exc:
+            logger.warning("TalentBrew (%s) location page %s left out: %s", self.host, page, exc)
+            return None
+        return first
+
+    async def _facet(
+        self, fetch: Fetcher, semaphore: asyncio.Semaphore, page: str, first: BeautifulSoup | None,
+    ) -> dict[str, Job]:
+        """Every posting of one location page, up to the cap."""
+        async with semaphore:
+            first = first if first is not None else await self._page(fetch, 1, facet=page)
+            total, pages = _totals(first)
+            if total > RESULT_CAP:
+                logger.warning("TalentBrew (%s) %s lists %d postings, read up to %d", self.host, page, total, RESULT_CAP)
+            rows: dict[str, Job] = {}
+            walked: set[str] = set()
+            self._absorb(first, rows, walked)
+            await self._walk(fetch, rows, pages, walked=walked, start=2, facet=page)
+        return rows
+
+    async def _posting(
+        self, fetch: Fetcher, semaphore: asyncio.Semaphore, url: str, ats_id: str, row: Job | None,
+    ) -> Job | str:
+        """The posting read from its page: its title and place from the
+        JobPosting block, else from the page's meta tags, else from ``row``."""
+        if not self._robots.allows(url):
+            return _GONE
+        async with semaphore:
+            try:
+                response = await self._send(fetch, url, handled=frozenset({404, 410}))
+            except ScraperError as exc:
+                logger.info("TalentBrew (%s) posting %s could not be read: %s", self.host, url, exc)
+                return _UNREAD
+        page = response.text
+        if response.status_code != 200 or not _names_posting(page, ats_id.split(":", 1)[1]):
+            return _GONE
+        posting = _job_posting(page) or {}
+        meta = _page_meta(page)
+        title = _text(posting.get("title")) or meta.get("job-tbcn-job-title") or (row.title if row else None)
+        if not title:
+            return _GONE
+        job = Job(
+            url=url,
+            title=title,
+            company=self.company_name or self.host,
+            ats_type=ATSType.TALENTBREW,
+            ats_id=ats_id,
+            fetched_at=datetime.now(UTC),
+        )
+        self._apply_page(job, page)
+        if not job.location and (place := meta.get("gtm_tbcn_location")):
+            job.location = ", ".join(part.strip() for part in place.split("~") if part.strip()) or None
+        job.location = job.location or (row.location if row else None)
+        if not self.include_descriptions:
+            job.description = None
+        return job
 
     def get_description(self, job: Job) -> str | None:
         """Read the posting's detail page.
@@ -299,13 +514,33 @@ class TalentBrewScraper(BaseScraper):
             )
         return response
 
+    async def _send(
+        self,
+        fetch: Fetcher,
+        url: str,
+        params: dict[str, str] | None = None,
+        handled: frozenset[int] = frozenset(),
+    ) -> FetchResponse:
+        """GET ``url``, once robots.txt allows it."""
+        asked = str(httpx.URL(url, params=params))
+        if not self._robots.allows(asked):
+            raise ScraperError(f"TalentBrew ({self.host}): robots.txt keeps {asked} closed")
+        self.requests += 1
+        return await fetch.request("GET", url, params=params, handled=handled)
+
     async def _page(
-        self, fetch: Fetcher, page: int, sort: dict[str, str] | None = None,
+        self,
+        fetch: Fetcher,
+        page: int,
+        sort: dict[str, str] | None = None,
+        facet: str | None = None,
     ) -> BeautifulSoup:
-        payload = await fetch.get_json(
-            f"{self.base_url}/search-jobs/results",
-            params={**_SEARCH_PARAMS, **(sort or {}), "CurrentPage": str(page)},
-        )
+        """A page of the search, or of the location page ``facet``."""
+        if facet is not None:
+            url = facet if page == 1 else f"{facet.rstrip('/')}/{page}"
+            return _parse_html(_results_section((await self._send(fetch, url)).text))
+        response = await self._send(fetch, f"{self.base_url}/search-jobs/results", _search_params(page, sort))
+        payload = response.json()
         results = payload.get("results") if isinstance(payload, dict) else None
         if not isinstance(results, str):
             raise ScraperError(
@@ -322,6 +557,7 @@ class TalentBrewScraper(BaseScraper):
         walked: set[str] | None = None,
         start: int = 1,
         sort: dict[str, str] | None = None,
+        facet: str | None = None,
     ) -> None:
         """Read pages ``start`` to ``pages`` of one sort order into ``jobs``.
 
@@ -336,7 +572,7 @@ class TalentBrewScraper(BaseScraper):
             if len(walked) >= RESULT_CAP:
                 break
             rows, added, fresh = self._absorb(
-                await self._page(fetch, page, sort), jobs, walked,
+                await self._page(fetch, page, sort, facet), jobs, walked,
             )
             if rows == 0:
                 # The page count comes from the announced total, which
@@ -344,6 +580,10 @@ class TalentBrewScraper(BaseScraper):
                 # run out early. The coverage floor decides whether what
                 # was collected is enough.
                 break
+            if facet is not None:
+                # A location page lists a posting once per place it names, so
+                # a page may hold only postings of earlier pages.
+                continue
             if fresh == 0:
                 # Postings, but none new to this walk: the site is serving
                 # the same page again.
@@ -412,7 +652,7 @@ class TalentBrewScraper(BaseScraper):
         leaves the listing row as it is."""
         async with semaphore:
             try:
-                page = await fetch.get_text(str(job.url))
+                page = (await self._send(fetch, str(job.url))).text
             except ScraperError:
                 return
         self._apply_page(job, page)
@@ -480,6 +720,37 @@ def _normalize_host(value: str) -> str:
     except ScraperError as exc:
         raise ValueError(str(exc)) from exc
     return host
+
+
+def _page_meta(page: str) -> dict[str, str]:
+    """The page's ``<meta name=.. content=..>`` values, unescaped."""
+    found: dict[str, str] = {}
+    for tag in _META_RE.findall(page):
+        name = re.search(r"(?<![\w-])name=[\"']([^\"']+)[\"']", tag)
+        content = re.search(r"(?<![\w-])content=[\"']([^\"']*)[\"']", tag)
+        if name and content and (value := _text(html.unescape(content[1]))):
+            found.setdefault(name[1], value)
+    return found
+
+
+def _results_section(page: str) -> str:
+    """The ``section#search-results`` of a location page, else the page. The
+    filter list beside it names every place of the site: megabytes to parse
+    on a large site."""
+    start = page.find('id="search-results"')
+    start = page.rfind("<section", 0, start) if start >= 0 else -1
+    if start < 0:
+        return page
+    depth = 0
+    for tag in _SECTION_TAG_RE.finditer(page, start):
+        depth += -1 if tag[1] else 1
+        if depth == 0:
+            return page[start:tag.end()]
+    return page
+
+
+def _search_params(page: int, sort: dict[str, str] | None = None) -> dict[str, str]:
+    return {**_SEARCH_PARAMS, **(sort or {}), "CurrentPage": str(page)}
 
 
 def _parse_html(markup: str) -> BeautifulSoup:

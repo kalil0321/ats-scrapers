@@ -26,6 +26,15 @@ from ats_scrapers.scrapers.talentbrew import (
 HOST = "jobs.example.com"
 SEARCH = re.compile(r"^https://jobs\.example\.com/search-jobs/results\?")
 DETAIL = re.compile(r"^https://jobs\.example\.com/job/")
+ROBOTS = f"https://{HOST}/robots.txt"
+SITE = re.compile(r"^https://jobs\.example\.com/(?!robots\.txt)")
+
+
+@pytest.fixture(autouse=True)
+def _robots(request, httpx_mock) -> None:
+    # Tests about robots.txt serve their own.
+    if "robots" not in request.node.name and "sitemap" not in request.node.name:
+        httpx_mock.add_response(url=ROBOTS, text="User-agent: *\nAllow: /\n", is_optional=True, is_reusable=True)
 
 
 def _row(job_id: str, title: str = "Security Officer", location: str = "Archbald, PA") -> str:
@@ -97,7 +106,7 @@ def test_listing_only(httpx_mock) -> None:
     assert job.company == "Example"
     assert job.location == "Archbald, PA"
     assert job.description is None
-    request = httpx_mock.get_requests()[0]
+    request = httpx_mock.get_requests(url=SITE)[0]
     query = parse_qs(urlparse(str(request.url)).query, keep_blank_values=True)
     assert query["CurrentPage"] == ["1"]
     assert query["RecordsPerPage"] == [str(PAGE_SIZE)]
@@ -261,7 +270,7 @@ def test_walks_every_page(httpx_mock) -> None:
     jobs = TalentBrewScraper(HOST, include_descriptions=False).fetch()
 
     assert len(jobs) == total
-    assert len(httpx_mock.get_requests()) == 2
+    assert len(httpx_mock.get_requests(url=SITE)) == 2
 
 
 def _sorted_site(total: int):
@@ -291,7 +300,7 @@ def test_site_above_the_result_cap_is_read_from_both_ends(httpx_mock) -> None:
     assert len(jobs) == total
     sorts = [
         parse_qs(urlparse(str(r.url)).query, keep_blank_values=True)["SortDirection"][0]
-        for r in httpx_mock.get_requests()
+        for r in httpx_mock.get_requests(url=SITE)
     ]
     # The first page, the newest postings up to the cap, then the oldest
     # postings until the walks meet.
@@ -316,7 +325,7 @@ def test_site_that_ignores_the_sort_stops_at_the_result_cap(httpx_mock, caplog, 
 
     assert len(jobs) == RESULT_CAP
     # The second walk ends on its first page: nothing it lists is new.
-    assert len(httpx_mock.get_requests()) == 1 + last + 1
+    assert len(httpx_mock.get_requests(url=SITE)) == 1 + last + 1
     assert f"announces {total} postings" in caplog.text
 
 
@@ -334,7 +343,7 @@ def test_site_with_its_own_page_size_is_walked_to_the_end(httpx_mock) -> None:
     jobs = TalentBrewScraper(HOST, include_descriptions=False).fetch()
 
     assert len(jobs) == total
-    assert len(httpx_mock.get_requests()) == 3
+    assert len(httpx_mock.get_requests(url=SITE)) == 3
 
 
 def test_empty_page_ends_the_walk_and_coverage_decides(httpx_mock) -> None:
@@ -345,7 +354,7 @@ def test_empty_page_ends_the_walk_and_coverage_decides(httpx_mock) -> None:
 
     with pytest.raises(ScraperError, match="returned 1 of 3"):
         TalentBrewScraper(HOST, include_descriptions=False).fetch()
-    assert len(httpx_mock.get_requests()) == 2
+    assert len(httpx_mock.get_requests(url=SITE)) == 2
 
 
 def test_list_that_runs_out_early_is_complete_above_the_floor(httpx_mock) -> None:

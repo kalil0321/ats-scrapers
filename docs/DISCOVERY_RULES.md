@@ -524,15 +524,23 @@ Rows use the career-site origin on the employer's own domain
 
 Validation:
 
-1. Call ``https://{host}/search-jobs/results`` with the site's full search
-   parameter set (see the scraper) and ``CurrentPage=1``.
-2. Require HTTP 200 and a JSON object whose ``results`` HTML carries a
+1. Read ``https://{host}/robots.txt``. Most sites keep ``/search-jobs/``
+   closed to every agent: never call it there, validate through the
+   sitemap (step 5) instead. Skip a host that keeps ``/sitemap.xml`` or
+   ``/job/`` closed too.
+2. Where the search is open, call ``https://{host}/search-jobs/results``
+   with the site's full search parameter set (see the scraper) and
+   ``CurrentPage=1``.
+3. Require HTTP 200 and a JSON object whose ``results`` HTML carries a
    numeric ``data-total-results`` above zero.
-3. Require at least one ``<a href="/job/.../{org}/{id}" data-job-id="{id}">``
+4. Require at least one ``<a href="/job/.../{org}/{id}" data-job-id="{id}">``
    row (the path may start with a locale, ``/en/job/...`` or
    ``/fr-fr/job/...``), and a schema.org ``JobPosting`` JSON-LD block on
    that posting's page.
-4. Record the announced total and run the scraper's full walk. It must
+5. Where the search is closed, require ``https://{host}/sitemap.xml`` to
+   name posting pages (``/job/{city}/{title}/{org}/{id}``), and one of them
+   to answer 200 with a ``search-analytics-currentJobId`` meta naming its id.
+6. Record the announced total and run the scraper's full walk. It must
    collect at least 60% of ``min(total, 10000)`` distinct postings (the
    announced total counts a posting once per location). A search returns
    nothing past 10,000 postings: a site above that size is read up to the
