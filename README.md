@@ -13,7 +13,6 @@
 
 <p align="center">
   <a href="https://data.stapply.ai">Browse the data</a> ·
-  <a href="https://map.stapply.ai">Live map</a> ·
   <a href="https://github.com/kalil0321/ats-scrapers/blob/main/docs/JOB_SCHEMA.md">Job schema</a> ·
   <a href="https://www.stapply.ai/api?utm_source=readme">Jobs API</a>
 </p>
@@ -287,4 +286,4 @@ credit. Keep it when you reuse their rows:
   person who answers one of these listings.
 
 ats-scrapers is built by [Stapply](https://stapply.ai), which also runs
-[data.stapply.ai](https://data.stapply.ai) and [map.stapply.ai](https://map.stapply.ai).
+[data.stapply.ai](https://data.stapply.ai).
