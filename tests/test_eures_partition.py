@@ -1217,9 +1217,11 @@ def test_an_unresolved_tie_keeps_the_checkpoint(httpx_mock, six_per_page) -> Non
 
     assert len(scraper.fetch()) == 9
     assert not scraper.changes_complete
+    assert sum(b["page"] == 1 and b["resultsPerPage"] == 6
+               for b in portal.bodies) == 1 + eures._LOST_ROUNDS
 
 
-def test_a_tied_batch_that_moves_during_rereads_keeps_the_checkpoint(
+def test_a_tied_batch_that_moves_gets_fresh_positions_without_duplicate_jobs(
     httpx_mock, six_per_page,
 ) -> None:
     vacancies = [_Vacancy(f"v{i}", "lu", "lu0", modified=5000) for i in range(8)]
@@ -1230,8 +1232,29 @@ def test_a_tied_batch_that_moves_during_rereads_keeps_the_checkpoint(
     _serve(httpx_mock, portal)
     scraper = EuresScraper("eures", changed_since=_at(5000))
 
-    assert _ids(scraper.fetch()) == {f"v{i}" for i in range(8)}
-    assert not scraper.changes_complete
+    jobs = scraper.fetch()
+    assert _ids(jobs) == {f"v{i}" for i in range(8)} | {"new"}
+    assert len(jobs) == 9
+    assert scraper.changes_complete
+
+
+def test_a_moving_tie_restarts_only_the_affected_slice(
+    httpx_mock, six_per_page, monkeypatch,
+) -> None:
+    monkeypatch.setattr(eures, "_CHANGED_PAGES_IN_A_ROW", 1)
+    vacancies = [_Vacancy(f"v{i}", "lu", "lu0", modified=5000) for i in range(8)]
+    vacancies.append(_Vacancy("other", "se", "se1", modified=4000))
+    portal = _FakePortal(
+        vacancies, max_results=18, arriving=[_Vacancy("new", "lu", "lu0", modified=6000)],
+    )
+    _serve(httpx_mock, portal)
+    scraper = EuresScraper("eures", changed_since=_at(4000))
+
+    jobs = scraper.fetch()
+    assert _ids(jobs) == {f"v{i}" for i in range(8)} | {"new", "other"}
+    assert len(jobs) == 10
+    assert scraper.changes_complete
+    assert sum(b["locationCodes"] == ["se"] for b in portal.bodies) == 1
 
 
 @pytest.mark.parametrize("status", [400, 503])
