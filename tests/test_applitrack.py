@@ -88,6 +88,21 @@ def test_registry_resolves_applitrack() -> None:
     assert ScraperRegistry.get(ATSType.APPLITRACK) is AppliTrackScraper
 
 
+def test_a_changed_commitment_does_not_keep_the_old_employment_type(httpx_mock) -> None:
+    scraper = AppliTrackScraper(TENANT)
+    [job] = scraper._parse_payload(_payload(_posting()))
+    changed = _posting().replace("Full-Time", "Full-Time or Part-Time").replace("'", r"\'")
+    httpx_mock.add_response(
+        url=str(job.url).replace("/view.asp?", "/Output.asp?"),
+        text=f"document.write('{changed}');",
+    )
+
+    read = scraper.get_details(job)
+    assert read.commitment == "Full-Time or Part-Time"
+    assert read.employment_type is None
+    assert job.employment_type == "FULL_TIME"
+
+
 def test_fetches_structured_public_jobs(httpx_mock) -> None:
     httpx_mock.add_response(url=LISTING_URL, text=_payload(_posting()))
 

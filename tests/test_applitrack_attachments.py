@@ -158,6 +158,29 @@ def test_get_description_reads_the_attachments_of_one_posting(httpx_mock) -> Non
     assert scraper.get_description(job) == f"Starting pay is $21.64 per hour.\n\n{DUTIES_TEXT}"
 
 
+def test_replacing_an_attachment_drops_only_the_old_description(httpx_mock) -> None:
+    def detail(ref: str) -> str:
+        posting = _posting(files=((ref, "Mechanic I.docx"),)).replace("'", r"\'")
+        return f"document.write('{posting}');"
+
+    httpx_mock.add_response(url=LISTING_URL, text=_payload(_posting()))
+    _file(httpx_mock, "78", pdf(DUTIES))
+    scraper = AppliTrackScraper(TENANT)
+    [job] = scraper.fetch()
+    url = str(job.url).replace("/view.asp?", "/Output.asp?")
+    httpx_mock.add_response(url=url, text=detail("78"))
+    assert scraper.get_details(job).description == job.description
+
+    httpx_mock.add_response(url=url, text=detail("79"))
+    read = scraper.get_details(job)
+    assert read.description is None
+    assert DUTIES_TEXT in job.description
+    assert len(httpx_mock.get_requests()) == 4
+    _file(httpx_mock, "79", pdf([*DUTIES, "A current driving licence is required."]))
+    assert "A current driving licence is required." in scraper.get_description(read)
+    assert str(httpx_mock.get_requests()[-1].url) == FILES + "79"
+
+
 def test_get_description_fails_when_a_file_cannot_be_read(httpx_mock) -> None:
     httpx_mock.add_response(url=LISTING_URL, text=_payload(_posting()))
     scraper = AppliTrackScraper(TENANT, include_descriptions=False)
