@@ -85,7 +85,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from ats_scrapers.cloud_browser import CDPCloudBrowser
 from ats_scrapers.exceptions import ScraperError
-from ats_scrapers.fetch import proxy_url_from_env
+from ats_scrapers.fetch import cloak_request, local_address, proxy_url_from_env
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers import _cloakbrowser as cb
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -262,7 +262,7 @@ class InfoJobsSpainScraper(BaseScraper):
         # The route plain requests go through: an index of ``_failover_routes()``.
         self._plain_route = 0
 
-    def _route_proxy(self, route: str | None) -> str | None:
+    def _resolve_route(self, route: str | None) -> str | None:
         return route if route is not None else proxy_url_from_env()
 
     def _failover_routes(self) -> list[str | None]:
@@ -273,6 +273,11 @@ class InfoJobsSpainScraper(BaseScraper):
             *self.routes,
             *(route for route in dict.fromkeys(self.retry_routes or ()) if route not in own),
         ]
+
+    def _browser_routes(self) -> list[str | None]:
+        """Browsers can use proxies or the default connection, but cannot bind an IP."""
+        routes = map(self._resolve_route, self._failover_routes())
+        return [route for route in routes if local_address(route) is None]
 
     async def afetch(self) -> list[Job]:
         from importlib.util import find_spec
@@ -394,7 +399,9 @@ class InfoJobsSpainScraper(BaseScraper):
     async def _read_in_cloakbrowser(self, state: _Catalogue) -> None:
         """Read in local browsers: with provinces left to read and several
         routes, in ``BROWSER_LANES`` lanes at once."""
-        routes = self._failover_routes()
+        routes = self._browser_routes()
+        if not routes:
+            raise ScraperError("No route available for the browser")
         width = min(BROWSER_LANES, len(routes))
         # One browser reads until page 1 gives the provinces to share out.
         await self._read_in_sessions(state, routes, stop=lambda: _can_share(state, width))
@@ -435,7 +442,7 @@ class InfoJobsSpainScraper(BaseScraper):
         for session in range(MAX_BROWSER_SESSIONS):
             if stop is not None and stop():
                 return
-            proxy = self._route_proxy(routes[session % len(routes)])
+            proxy = routes[session % len(routes)]
             browser = await launch_async(
                 headless=True, humanize=True, **({"proxy": proxy} if proxy else {}),
             )
@@ -548,7 +555,7 @@ class InfoJobsSpainScraper(BaseScraper):
         for attempt in range(1, MAX_RETRIES + 1):
             route = self._plain_route % len(routes)
             result = await asyncio.to_thread(
-                _httpcloak_get_sync, url, self.timeout, self._route_proxy(routes[route])
+                _httpcloak_get_sync, url, self.timeout, self._resolve_route(routes[route])
             )
             if isinstance(result, str):
                 try:
@@ -942,13 +949,8 @@ def _httpcloak_get_sync(
     """Sync ``httpcloak.get`` — returns the page text on 200, the
     bare status int otherwise so the async caller can retry vs.
     escalate, 0 when no answer came. ``timeout`` is forwarded verbatim."""
-    import httpcloak
-
-    kwargs: dict[str, str] = {}
-    if proxy:
-        kwargs["proxy"] = proxy
     try:
-        r = httpcloak.get(url, timeout=timeout, **kwargs)
+        r = cloak_request("GET", url, proxy, timeout=timeout)
     except Exception:  # httpcloak reports every network failure this way
         return 0
     if r.status_code != 200:

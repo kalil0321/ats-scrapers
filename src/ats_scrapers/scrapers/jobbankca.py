@@ -56,7 +56,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from ats_scrapers.exceptions import ScraperError
-from ats_scrapers.fetch import MAX_RETRY_AFTER, retry_after_seconds
+from ats_scrapers.fetch import MAX_RETRY_AFTER, client_options, retry_after_seconds
 from ats_scrapers.models import ATSType, EducationRequirement, Job, RequirementLevel, SalaryPeriod
 from ats_scrapers.scrapers._htmltree import parse_html
 from ats_scrapers.scrapers._job_classification import classification_label
@@ -199,8 +199,7 @@ class JobBankCAScraper(BaseScraper):
             proxy=proxy,
         )
         self.routes: list[str | None] = list(proxies) if proxies else [proxy]
-        # A ``None`` listed in ``proxies`` is a direct connection: the
-        # environment's proxy does not apply to it.
+        # A ``None`` listed in ``proxies`` is a direct connection.
         self._direct_is_explicit = bool(proxies)
         # Posting reads come from several threads: one client per route keeps
         # its connections open, and each route carries two of them at once.
@@ -271,8 +270,9 @@ class JobBankCAScraper(BaseScraper):
             job.raw = {**(job.raw or {}), "external_posting": link}
         return job.description
 
-    def _trusts_environment(self, index: int) -> bool:
-        return not (self._direct_is_explicit and self.routes[index] is None)
+    def _address(self, index: int) -> str | None:
+        route = self.routes[index]
+        return "" if self._direct_is_explicit and route is None else route
 
     def close(self) -> None:
         """Release the connections ``get_description`` keeps open."""
@@ -292,8 +292,7 @@ class JobBankCAScraper(BaseScraper):
             client = self._detail_clients.get(index)
             if client is None:
                 client = self._detail_clients[index] = httpx.Client(
-                    timeout=self.timeout, proxy=self.routes[index],
-                    trust_env=self._trusts_environment(index),
+                    timeout=self.timeout, **client_options(self._address(index), sync=True),
                 )
                 self._detail_finalizers.append(weakref.finalize(self, client.close))
         try:
@@ -309,15 +308,14 @@ class JobBankCAScraper(BaseScraper):
             client = _Lanes([
                 await stack.enter_async_context(httpx.AsyncClient(
                     timeout=self.timeout, follow_redirects=True,
-                    proxy=route,
-                    trust_env=self._trusts_environment(index),
+                    **client_options(self._address(index)),
                     headers={
                         "User-Agent": DEFAULT_USER_AGENT,
                         "Accept": "text/html,application/xhtml+xml",
                         "Accept-Language": "en-CA,en;q=0.9",
                     },
                 ))
-                for index, route in enumerate(self.routes)
+                for index in range(len(self.routes))
             ])
             announced, first_jobs = await self._read_page(client, 1)
             if not first_jobs:

@@ -20,6 +20,7 @@ from ats_scrapers.fetch import (
     FetchResponse,
     RetryExhaustedError,
     certificate_error,
+    client_options,
     proxy_url_from_env,
 )
 
@@ -288,6 +289,61 @@ def test_a_direct_route_stays_beside_the_environment_s_proxy() -> None:
 
     assert Routes("x", None, ["", "http://b.test:1"]).addresses == [None, "", "http://b.test:1"]
     assert Routes("x", "", ["", "http://b.test:1"]).addresses == ["", "http://b.test:1"]
+
+
+async def test_a_local_route_binds_the_full_ipv6_address_and_uses_direct_tls(monkeypatch) -> None:
+    from ats_scrapers.fetch import _ssl_context
+
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.test:8080")
+    monkeypatch.setenv("SSL_CERT_FILE", "/nonexistent/ca-bundle.crt")
+    address = "local:2001:db8:1:2::1"
+    async with _fetcher(proxy="", routes=[address, "local:2001:db8:1:2::2"]) as fetch:
+        direct = fetch._httpx_client()
+        assert fetch.rotate(URL, "refused")
+        assert fetch.proxy == address
+        assert not fetch._uses_proxy()
+        client = fetch._httpx_client()
+        assert client is not direct and not client.trust_env
+        transport = client._transport_for_url(httpx.URL(URL))
+        assert isinstance(transport, httpx.AsyncHTTPTransport)
+        assert transport._pool._local_address == "2001:db8:1:2::1"
+        assert transport._pool._ssl_context is _ssl_context(False)
+        assert fetch.rotate(URL, "refused")
+        assert fetch._httpx_client() is not client
+
+
+@pytest.mark.parametrize("sync", [False, True])
+async def test_client_options_bind_the_source_and_keep_connection_limits(sync: bool) -> None:
+    options = client_options(
+        "local:192.0.2.10", sync=sync, limits=httpx.Limits(max_connections=7),
+    )
+    assert options["proxy"] is None and not options["trust_env"]
+    transport = options["transport"]
+    assert isinstance(transport, httpx.HTTPTransport if sync else httpx.AsyncHTTPTransport)
+    assert transport._pool._local_address == "192.0.2.10"
+    assert transport._pool._max_connections == 7
+    if sync:
+        transport.close()
+    else:
+        await transport.aclose()
+
+
+async def test_a_local_route_sends_from_loopback(monkeypatch) -> None:
+    async def echo_address(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        peer = writer.get_extra_info("peername")[0]
+        writer.write(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + peer.encode())
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    monkeypatch.setenv("ATS_SCRAPERS_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("NO_PROXY", "")
+    server = await asyncio.start_server(echo_address, "127.0.0.1", 0)
+    async with server, _fetcher(proxy="local:127.0.0.1", retries=1) as fetch:
+        port = server.sockets[0].getsockname()[1]
+        assert await fetch.get_text(f"http://127.0.0.1:{port}/") == "127.0.0.1"
 
 
 async def test_a_cookie_deleted_on_one_route_stays_deleted_on_the_next(httpx_mock) -> None:
@@ -825,6 +881,34 @@ async def test_cloak_engine_keeps_redirects_when_asked(monkeypatch) -> None:
     assert response.headers == {"Location": "/moved"}
 
 
+async def test_cloak_binds_a_local_route_on_the_session(monkeypatch) -> None:
+    sessions = []
+
+    class Session:
+        def __init__(self, **options: Any) -> None:
+            self.options = options
+            self.closed = False
+            sessions.append(self)
+
+        def post(self, url: str, *, params, headers, timeout, json) -> _FakeCloakResponse:
+            assert url == URL and headers == {"Accept": "application/json"}
+            assert timeout == 2.5 and json == {"offset": 1}
+            return _FakeCloakResponse(text='{"ok": true}')
+
+        def close(self) -> None:
+            self.closed = True
+
+    monkeypatch.setitem(sys.modules, "httpcloak", types.SimpleNamespace(Session=Session))
+    async with _fetcher(
+        engine="cloak", proxy="local:2001:db8::1", follow_redirects=False,
+        headers={"Accept": "application/json"}, timeout=2.5,
+    ) as fetch:
+        assert await fetch.post_json(URL, json={"offset": 1}) == {"ok": True}
+    session, = sessions
+    assert session.options == {"local_address": "2001:db8::1", "allow_redirects": False}
+    assert session.closed
+
+
 async def test_403_without_escalate_raises(httpx_mock) -> None:
     httpx_mock.add_response(url=URL, status_code=403)
     async with _fetcher() as fetch:
@@ -1021,10 +1105,11 @@ class _Recorder(httpx.AsyncBaseTransport):
         self.closed = True
 
 
-async def test_a_transport_sends_every_request_and_stays_open() -> None:
+@pytest.mark.parametrize("proxy", ["http://proxy.test:8080", "local:192.0.2.10"])
+async def test_a_transport_sends_every_request_and_stays_open(proxy: str) -> None:
     transport = _Recorder(payload={"ok": True})
 
-    async with _fetcher(transport=transport, proxy="http://proxy.test:8080") as fetch:
+    async with _fetcher(transport=transport, proxy=proxy) as fetch:
         assert await fetch.get_json(URL) == {"ok": True}
 
     assert transport.urls == [URL]

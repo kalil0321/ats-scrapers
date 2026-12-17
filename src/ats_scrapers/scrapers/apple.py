@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING
 import httpx
 
 from ats_scrapers.exceptions import ScraperError
+from ats_scrapers.fetch import client_options
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -155,7 +156,7 @@ class AppleScraper(BaseScraper):
             # ``proxy`` passed conditionally so test stubs with the
             # historical two-arg signature keep working.
             detail_kwargs: dict[str, Any] = {}
-            if self.proxy:
+            if self.proxy is not None:
                 detail_kwargs["proxy"] = self.proxy
             try:
                 await _enrich_apple_details(all_jobs, self.timeout, **detail_kwargs)
@@ -348,7 +349,7 @@ async def _enrich_apple_details(
         timeout=httpx.Timeout(DETAIL_TIMEOUT_S, connect=4.0),
         follow_redirects=True,
         headers={"User-Agent": "Mozilla/5.0", "Accept": "text/html"},
-        proxy=proxy,
+        **client_options(proxy),
     ) as client:
 
         async def hydrate(job: Job) -> None:

@@ -45,6 +45,7 @@ from typing import TYPE_CHECKING, ClassVar, Literal
 import httpx
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
+from ats_scrapers.fetch import client_options, cloak_request
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._company_website import (
     jsonld_organization_url,
@@ -176,7 +177,7 @@ class JazzHRScraper(BaseScraper):
         with self._client_lock:
             if self._client is None:
                 self._client = httpx.Client(
-                    timeout=self.timeout, follow_redirects=True, proxy=self.proxy,
+                    timeout=self.timeout, follow_redirects=True, **client_options(self.proxy, sync=True),
                 )
                 self._client_finalizer = weakref.finalize(self, self._client.close)
             return self._client
@@ -207,7 +208,7 @@ class JazzHRScraper(BaseScraper):
         # Best-effort: errors fall through silently.
         if self.include_descriptions and jobs:
             async with httpx.AsyncClient(
-                timeout=self.timeout, follow_redirects=True, proxy=self.proxy,
+                timeout=self.timeout, follow_redirects=True, **client_options(self.proxy),
             ) as client:
                 sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
                 await asyncio.gather(*(
@@ -258,18 +259,12 @@ class JazzHRScraper(BaseScraper):
         return self._fetch_page_httpcloak()
 
     def _fetch_page_httpcloak(self) -> str:
-        import httpcloak
-
         url = LISTING_TEMPLATE.format(slug=self.company_slug)
-        kwargs: dict[str, str] = {}
-        if self.proxy:
-            kwargs["proxy"] = self.proxy
         try:
-            response = httpcloak.get(
-                url,
+            response = cloak_request(
+                "GET", url, self.proxy,
                 headers={"User-Agent": "Mozilla/5.0"},
                 timeout=self.timeout,
-                **kwargs,
             )
         except Exception as exc:
             raise ScraperError(

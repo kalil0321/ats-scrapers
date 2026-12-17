@@ -43,7 +43,12 @@ from urllib.parse import urlparse
 import httpx
 
 from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
-from ats_scrapers.fetch import borrowed_transport, proxy_url_from_env, retry_after_wait
+from ats_scrapers.fetch import (
+    borrowed_transport,
+    client_options,
+    proxy_url_from_env,
+    retry_after_wait,
+)
 from ats_scrapers.models import ATSType, Job, JobLocation, WorkplaceType
 from ats_scrapers.scrapers._details import response_error, transport_error
 from ats_scrapers.scrapers._engagement import engagement_from_label
@@ -397,9 +402,7 @@ class OracleScraper(BaseScraper):
                         timeout=self.timeout,
                         follow_redirects=True,
                         headers=type(self).default_headers,
-                        proxy=proxy or None,
-                        # An explicit "" is a direct route: HTTPS_PROXY and friends must not apply.
-                        trust_env=proxy != "",
+                        **client_options(proxy, sync=True),
                     )
                 self._detail_finalizers.append(weakref.finalize(self, client.close))
                 self._detail_clients[address] = client

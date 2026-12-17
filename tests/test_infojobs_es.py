@@ -1381,6 +1381,15 @@ def test_a_direct_retry_route_stays_beside_an_unset_proxy() -> None:
     assert scraper._failover_routes() == [None, "", "http://b.test:1"]
 
 
+def test_only_browser_sessions_skip_local_routes(monkeypatch) -> None:
+    monkeypatch.setenv("ATS_SCRAPERS_PROXY", "local:2001:db8::1")
+    scraper = InfoJobsSpainScraper("any")
+    scraper.retry_routes = ["local:192.0.2.10", "", "http://b.test:1"]
+
+    assert scraper._browser_routes() == ["", "http://b.test:1"]
+    assert scraper._failover_routes() == [None, "local:192.0.2.10", "", "http://b.test:1"]
+
+
 # --- provinces read in lanes ------------------------------------------------
 
 

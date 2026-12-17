@@ -23,6 +23,7 @@ from typing import Any, NamedTuple, Self, TypeVar
 import httpx
 
 from ats_scrapers.exceptions import ScraperError
+from ats_scrapers.fetch import local_address, route_proxy
 
 T = TypeVar("T")
 
@@ -450,7 +451,7 @@ class CloakBrowserBrowser(CDPCloudBrowser):
                 f"{type(self).__name__} needs cloakbrowser: pip install 'ats-scrapers[scrapers]'"
             )
         super().__init__(timeout=timeout)
-        self.proxy = proxy or None
+        self.proxy = route_proxy(proxy)
         self.launch_options = dict(launch_options or {})
 
     async def start_session(self, client: httpx.AsyncClient) -> tuple[str, str]:
@@ -465,6 +466,8 @@ class CloakBrowserBrowser(CDPCloudBrowser):
         options: dict[str, Any] = {"headless": True, **self.launch_options}
         if self.proxy:
             options["proxy"] = self.proxy
+        if isinstance(proxy := options.get("proxy"), str) and local_address(proxy) is not None:
+            del options["proxy"]
         # cloakbrowser stops its Playwright when the browser closes.
         return None, await launch_async(**options)
 

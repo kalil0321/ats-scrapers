@@ -1668,6 +1668,19 @@ class _RoutedBrowser(FakeBrowser):
         self.proxy = proxy
 
 
+def test_a_local_route_has_no_browser_pacer(monkeypatch) -> None:
+    import ats_scrapers.scrapers.avature as av
+
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.test:8080")
+    address = "local:2001:db8::1"
+    browser = _RoutedBrowser({}, address)
+    scraper = AvatureScraper("acme", proxy=address, pacer=_RecordingPacer())
+
+    assert not scraper._routes[0].proxied
+    assert scraper._route_of(browser) is None
+    assert av._browser_pace(browser) is av._browser_pace(_RoutedBrowser({}, ""))
+
+
 class _BusyPacer(_RecordingPacer):
     """A route whose next turn is a second away: a free browser goes first."""
 
