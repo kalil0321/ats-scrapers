@@ -25,13 +25,21 @@ import asyncio
 import re
 import tempfile
 from datetime import UTC, datetime
+from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import quote, urlparse
 
-from ats_scrapers.exceptions import ScraperError
+from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
 from ats_scrapers.models import ATSType, EmploymentType, Job
 from ats_scrapers.scrapers._bs4 import bs4_soup
+from ats_scrapers.scrapers._details import (
+    detail_request,
+    response_error,
+    transport_error,
+    with_known,
+)
+from ats_scrapers.scrapers._htmltree import Node, parse_html
 from ats_scrapers.scrapers._pdf_text import MAX_PDF_BYTES, pdf_text
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -55,6 +63,14 @@ _ADVERTISED_RE = re.compile(
     r"Viewing All Types(?:&nbsp;|\s)*\(<b>([\d,]+)</b>\s+openings?\)",
     re.IGNORECASE,
 )
+_CONFLICT_RE = re.compile(
+    r"\b(?:maintenance|temporar(?:y|ily)|unavailable|on[- ]hold|paused|suspended"
+    r"|try again|access denied|blocked|challenge|captcha|verify (?:that )?you"
+    r"|error|apply (?:now|online)|accepting applications|job\s*id|date posted"
+    r"|position type|job description|viewing all types|\d+ openings?)\b",
+    re.IGNORECASE,
+)
+_HIDDEN_STYLE = re.compile(r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b", re.I)
 _TITLE_RE = re.compile(
     r"<td id=\\?['\"]wrapword\\?['\"][^>]*>(.*?)</td>",
     re.IGNORECASE | re.DOTALL,
@@ -82,6 +98,23 @@ _PAGE_BREAK_SCRIPT_RE = re.compile(
     r"(?<='\);)\s*function setUpPageBreaks\(\)\{.*?\}\s*var h = 0\s*"
     r"setTimeout\(\"setUpPageBreaks\(\)\",\s*\d+\)\s*;?\s*(?=document\.write\(')",
     re.DOTALL,
+)
+# Read the detail script from left to right. Only a literal write produces
+# markup. Consume strings and comments in the site's boilerplate as units so
+# a fake end of the setup code inside either cannot expose another write.
+_JS_COMMENT = r"(?>//[^\r\n\u2028\u2029]*|/\*.*?\*/)"
+_JS_STRING = r"""(?:'(?:[^'\\]++|\\.)*'|"(?:[^"\\]++|\\.)*")"""
+_JS_SETUP_TOKEN = rf"""(?:{_JS_COMMENT}|{_JS_STRING}|[^'"/`}}]++)"""
+_DETAIL_STATEMENT_RE = re.compile(
+    rf"""
+      \s++ | {_JS_COMMENT}
+    | document\.write\('(?P<markup>(?:[^'\\]++|\\.)*)'\);
+    | var\s+addthis_config\s*=\s*\{{ {_JS_SETUP_TOKEN}* \}}\s*;?
+    | function\s+setUpPageBreaks\(\)\{{ (?:{_JS_SETUP_TOKEN}|\}})*? \}}
+      \s*var\s+h\s*=\s*0\s*setTimeout\("setUpPageBreaks\(\)",\s*\d+\)\s*;?
+    | var\s+gaJsHost\s*=\s*(?:{_JS_STRING}|[^'"/`;<]++)+;
+    """,
+    re.VERBOSE | re.DOTALL,
 )
 _UNICODE_SURROGATE_PAIR_RE = re.compile(
     r"\\u([dD][89aAbB][0-9a-fA-F]{2})"
@@ -224,6 +257,92 @@ class AppliTrackScraper(BaseScraper):
                 await self._describe_from_attachments(fetch, jobs)
         return jobs
 
+    def get_details(self, job: Job) -> Job:
+        """Read one posting and return a filled copy. One request, no retry.
+
+        An empty result is board-relative. Check the listed board before
+        acting on :class:`PostingClosedError`. Consortium searches can show
+        the same empty result for live jobs and remain ambiguous.
+        """
+        url = ""
+        response = None
+        try:
+            url = str(job.url)
+            job_id, district_id = self._posting_reference(job)
+            # On a consortium board the display parameters hide even listed postings.
+            url = url.replace("/view.asp?", "/Output.asp?")
+            if district_id:
+                url = url.partition("&")[0]
+            response = detail_request(
+                self,
+                url,
+                follow_redirects=False,
+                connect_timeout=min(self.connect_timeout, self.timeout),
+                preserve_status=True,
+            )
+            if (
+                response.status_code != 200
+                or response.headers.get("cf-mitigated", "").lower() == "challenge"
+            ):
+                raise response_error("AppliTrack", url, response)
+            read = self._page_posting(response.text, job_id, district_id)
+            if read is None:
+                raise PostingClosedError(f"AppliTrack has no result for posting {url}")
+            return _with_listing_fields(read, job)
+        except (DetailFetchError, PostingClosedError):
+            raise
+        except Exception as exc:
+            if response is None:
+                raise transport_error("AppliTrack", url, exc) from exc
+            raise response_error("AppliTrack", url, response, reason="an unreadable response") from exc
+
+    def _page_posting(self, page: str, job_id: str, district_id: str) -> Job | None:
+        page = _detail_markup(page)
+        matches = list(_POSTING_RE.finditer(page))
+        if not matches:
+            if not district_id and _empty_posting(page):
+                return None
+            raise ScraperError("a page without this posting")
+        visible = _visible_html(page)
+        blocks = [
+            node for node in visible.walk()
+            if node.tag == "ul" and "postingsList" in node.classes
+        ]
+        if (
+            len(blocks) != len(matches)
+            or any(node.tag == "td" and node.text() == "(no results)" for node in visible.walk())
+            or any(m.groups() != (job_id, district_id) for m in matches)
+            or any(
+                not any(td.attrs.get("id") == "wrapword" and td.text() for td in block.walk())
+                for block in blocks
+            )
+        ):
+            raise ScraperError("a page without this posting")
+        return self._parse_postings(page, matches)[0]
+
+    def _posting_reference(self, job: Job) -> tuple[str, str]:
+        url = str(job.url)
+        match = re.fullmatch(
+            re.escape(self.company_slug)
+            + r"/JobPostings/view\.asp\?AppliTrackJobId=([1-9][0-9]*)(?:_([1-9][0-9]*))?"
+            + r"&AppliTrackLayoutMode=detail&AppliTrackViewPosting=1",
+            url,
+        )
+        job_id, district_id = match.groups("") if match else ("", "")
+        if (
+            not job_id
+            or job.ats_id != f"{district_id or self.tenant}:{job_id}"
+            or (job.apply_url is not None and str(job.apply_url) != url)
+            or (job.raw or {}).get("source_tenant") not in (None, self.tenant)
+            or (job.raw or {}).get("district_id") not in (None, district_id)
+        ):
+            raise DetailFetchError(
+                f"AppliTrack job URL is not a posting of {self.tenant}: {url}",
+                status_code=None,
+                url=url,
+            )
+        return job_id, district_id
+
     def get_description(self, job: Job) -> str | None:
         if job.description:
             return job.description
@@ -339,6 +458,9 @@ class AppliTrackScraper(BaseScraper):
                 f"AppliTrack ({self.tenant}) advertised {advertised} "
                 f"openings but exposed {len(matches)} posting blocks"
             )
+        return self._parse_postings(payload, matches)
+
+    def _parse_postings(self, payload: str, matches: list[re.Match[str]]) -> list[Job]:
         jobs_by_id: dict[str, Job] = {}
         for index, match in enumerate(matches):
             end = (
@@ -455,6 +577,76 @@ class AppliTrackScraper(BaseScraper):
             commitment=commitment,
             raw=raw or None,
         )
+
+
+def _with_listing_fields(read: Job, job: Job) -> Job:
+    """Keep listing data only while the fields it depends on still agree."""
+    stale: set[str] = set()
+    if read.title != job.title:
+        stale.update(("is_remote", "workplace_type"))
+    if read.commitment is not None and read.commitment != job.commitment:
+        stale.add("employment_type")
+    if read.salary_summary is None:
+        stale.add("salary_summary")
+    if (
+        _stored_attachments(read.raw) != _stored_attachments(job.raw)
+        or _stored_listing_text(read.raw) != _stored_listing_text(job.raw)
+    ):
+        stale.add("description")
+    return with_known(read, job, stated=stale)
+
+
+def _visible_html(page: str) -> Node:
+    """Check visible posting and search markers separately from collapsible descriptions."""
+    root = parse_html(_unescape_markup(page))
+    for node in chain((root,), root.walk()):
+        node.children = [
+            child for child in node.children
+            if isinstance(child, str) or not (
+                child.tag in {"script", "style", "template", "noscript"}
+                or "hidden" in child.attrs
+                or child.attrs.get("aria-hidden", "").strip().lower() == "true"
+                or _HIDDEN_STYLE.search(child.attrs.get("style", ""))
+            )
+        ]
+    return root
+
+
+def _detail_markup(page: str) -> str:
+    """Collect only the output of AppliTrack's top-level document.write calls."""
+    parts: list[str] = []
+    pos = 0
+    while pos < len(page):
+        statement = _DETAIL_STATEMENT_RE.match(page, pos)
+        if not statement:
+            raise ScraperError("unexpected AppliTrack detail script")
+        if (markup := statement.group("markup")) is not None:
+            parts.append(markup)
+        pos = statement.end()
+    return "".join(parts)
+
+
+def _empty_posting(markup: str) -> bool:
+    if "LastMultiJobOutput" in markup or "UpdatingMultiJobBoard:" in markup:
+        return False
+    tree = _visible_html(markup)
+    if _CONFLICT_RE.search(tree.text()) or any(
+        "postingsList" in node.classes or node.attrs.get("id") == "wrapword"
+        or "applitrackjobid=" in node.attrs.get("href", "").lower()
+        or (node.tag in {"button", "input"} and "apply" in node.attrs.get("value", "").lower())
+        for node in tree.walk()
+    ):
+        return False
+    output = next((n for n in tree.walk() if n.attrs.get("id") == "AppliTrackOutput"), None)
+    form = output.find("form") if output else None
+    return (
+        form is not None and form.attrs.get("id") == "AppliTrackSearchForm"
+        and any(n.tag == "td" and n.text() == "(no results)" for n in form.walk())
+        and any(
+            n.tag == "div" and n.attrs.get("id") == "AppliTrackListContent" and not n.children
+            for n in form.walk()
+        )
+    )
 
 
 def _normalize_tenant(value: str) -> tuple[str, str]:
@@ -729,9 +921,7 @@ def _compensation(
     )
 
 
-def _clean_fragment(value: str | None) -> str | None:
-    if not value:
-        return None
+def _unescape_markup(value: str) -> str:
     value = _DOCUMENT_BOUNDARY_RE.sub("", value)
     value = _UNICODE_SURROGATE_PAIR_RE.sub(
         lambda match: chr(
@@ -753,7 +943,7 @@ def _clean_fragment(value: str | None) -> str | None:
         lambda match: chr(int(match.group(1), 16)),
         value,
     )
-    value = (
+    return (
         value.replace("\\'", "'")
         .replace('\\"', '"')
         .replace("\\/", "/")
@@ -762,6 +952,12 @@ def _clean_fragment(value: str | None) -> str | None:
         .replace("\\t", " ")
         .replace("\\\\", "\\")
     )
+
+
+def _clean_fragment(value: str | None) -> str | None:
+    if not value:
+        return None
+    value = _unescape_markup(value)
     # The parser decodes entities itself. Decoding them first would turn
     # escaped text such as ``&lt;hr@example.org&gt;`` into a tag, which the
     # parser then drops.

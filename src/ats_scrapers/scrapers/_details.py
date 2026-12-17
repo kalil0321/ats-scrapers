@@ -108,6 +108,7 @@ def detail_request(
     method: str = "GET",
     headers: dict[str, str] | None = None,
     follow_redirects: bool = True,
+    connect_timeout: float | None = None,
     preserve_status: bool = False,
     use_httpcloak: bool = False,
 ) -> httpx.Response:
@@ -152,13 +153,16 @@ def detail_request(
         proxy = scraper.proxy if scraper.proxy is not None else proxy_url_from_env()
         options = client_options(proxy, sync=True)
 
+    timeout: float | httpx.Timeout = scraper.timeout
+    if connect_timeout is not None:
+        timeout = httpx.Timeout(scraper.timeout, connect=connect_timeout)
     received: list[httpx.Response] = []
     if preserve_status:
         # HTTPX parses Location even with redirects off. Each hop has its own status.
         options["event_hooks"] = {"request": [lambda _: received.clear()], "response": [received.append]}
     try:
         with httpx.Client(
-            timeout=scraper.timeout,
+            timeout=timeout,
             follow_redirects=follow_redirects,
             **options,
         ) as client:
