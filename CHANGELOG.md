@@ -220,6 +220,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Fixed
 
+- EURES can now read more than 10,000 changed vacancies in a single region.
+  It checks the coverage of narrower queries, varies the page size for
+  large batches with one timestamp and retries a failed page after a pause.
+
 - ReachMee: a Norwegian open application (`Åpen søknad`) is left out, as a
   Swedish one is.
 - Career sites and Paradox: a site's robots.txt `Crawl-delay` spaces every
