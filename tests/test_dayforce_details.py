@@ -14,6 +14,7 @@ from typing import Any
 
 import httpx
 import pytest
+from pytest_httpx import HTTPXMock
 
 from ats_scrapers.exceptions import DetailFetchError, PostingClosedError
 from ats_scrapers.models import ATSType, Job
@@ -230,6 +231,20 @@ def test_redirect_to_the_posting_locale_is_followed(httpx_mock) -> None:
     read = _scraper().get_details(_job(url=asked))
 
     assert read.title == "Business Intelligence Apprentice"
+
+
+def test_timeout_after_locale_redirect_has_no_status(httpx_mock: HTTPXMock) -> None:
+    asked = PAGE_URL.replace("/en-GB/", "/en-US/")
+    httpx_mock.add_response(url=asked, status_code=307, headers={"Location": PAGE_URL})
+    timeout = httpx.ReadTimeout("timed out")
+    httpx_mock.add_exception(timeout, url=PAGE_URL)
+
+    with pytest.raises(DetailFetchError) as caught:
+        _scraper().get_details(_job(url=asked))
+
+    assert caught.value.status_code is None
+    assert caught.value.url == asked
+    assert caught.value.__cause__ is timeout
 
 
 def test_not_found_page_is_a_failed_read(httpx_mock) -> None:

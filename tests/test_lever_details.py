@@ -15,6 +15,7 @@ from typing import Any
 
 import httpx
 import pytest
+from pytest_httpx import HTTPXMock
 
 from ats_scrapers.exceptions import DetailFetchError, PostingClosedError
 from ats_scrapers.models import ATSType, Job
@@ -85,6 +86,22 @@ def test_live_posting_is_read_as_the_listing_reads_it(httpx_mock) -> None:
     assert "<h3>What You'll Do</h3>" in result.description
     assert result.raw is not None
     assert result.raw["categories"]["team"] == "Platform"
+
+
+def test_adding_the_salary_period_keeps_the_stored_summary(httpx_mock: HTTPXMock) -> None:
+    item = _live_item()
+    item["salaryRange"] = {"min": 87069, "max": 124385, "currency": "USD", "interval": "1-year"}
+    httpx_mock.add_response(url=DETAIL.format(LIVE_ID), json=item)
+    httpx_mock.add_response(method="HEAD", url=BOARD)
+    job = _job()
+    job.salary_min, job.salary_max = 87069, 124385
+    job.salary_currency = "USD"
+    job.salary_summary = "$87,069-$124,385 plus equity"
+
+    result = LeverScraper("spotify").get_details(job)
+
+    assert result.salary_period == "YEAR"
+    assert result.salary_summary == job.salary_summary
 
 
 def test_eu_posting_is_read_in_the_eu_region_from_its_url(httpx_mock) -> None:

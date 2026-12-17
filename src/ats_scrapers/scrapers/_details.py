@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import copy
+from contextlib import closing
 from typing import TYPE_CHECKING, Any
 
 import httpx
 
 from ats_scrapers.exceptions import DetailFetchError
-from ats_scrapers.fetch import borrowed_transport, client_options, proxy_url_from_env
+from ats_scrapers.fetch import borrowed_transport, client_options, cloak_options, proxy_url_from_env
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from ats_scrapers.models import Job
     from ats_scrapers.scrapers.base import BaseScraper
 
@@ -50,8 +53,6 @@ def json_text(response: Any, key: str) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
-# Fields kept from the caller only while the posting stays as it was: the
-# place in ``location``, the attendance, and the pay.
 _PLACE_FIELDS = frozenset({"country_iso", "region", "lat", "lon", "locations"})
 _ATTENDANCE_FIELDS = frozenset({"workplace_type", "is_remote"})
 _PAY_FIELDS = frozenset({
@@ -59,17 +60,28 @@ _PAY_FIELDS = frozenset({
 })
 
 
-def with_known(read: Job, job: Job) -> Job:
+def stated_pay(read: Job) -> set[str]:
+    """Pay fields supplied by a posting, including units without amounts."""
+    return {name for name in _PAY_FIELDS if getattr(read, name) is not None}
+
+
+def with_known(read: Job, job: Job, *, stated: Collection[str] = ()) -> Job:
     """``read`` with the fields it left empty taken from ``job``, such as the
-    caller's ``uuid`` or a date only the listing gives."""
-    stale: set[str] = set()
-    if read.location is not None and read.location != job.location:
+    caller's ``uuid`` or a date only the listing gives. A stated field can
+    be empty, for example when a new label has no canonical value."""
+    stale = set(stated)
+    if (read.location is None and "location" in stated) or (
+        read.location is not None and read.location != job.location
+    ):
         stale |= _PLACE_FIELDS | _ATTENDANCE_FIELDS
-    if read.workplace_type is not None or read.is_remote is not None:
+    if read.workplace_type is not None or read.is_remote is not None or stale & _ATTENDANCE_FIELDS:
         stale |= _ATTENDANCE_FIELDS
-    # Pay that changed takes the old figures with it; a page that repeats the
-    # same summary (Ashby sends no numbers there) keeps the listing's.
-    if read.salary_summary is not None and read.salary_summary != job.salary_summary:
+    pay = stale & _PAY_FIELDS
+    if read.salary_summary is not None:
+        pay.add("salary_summary")
+    if ("salary_summary" in pay and read.salary_summary is None) or any(
+        getattr(read, name) != getattr(job, name) for name in pay
+    ):
         stale |= _PAY_FIELDS
     missing = {
         name: copy.deepcopy(value)
@@ -88,34 +100,65 @@ def detail_request(
     method: str = "GET",
     headers: dict[str, str] | None = None,
     follow_redirects: bool = True,
+    preserve_status: bool = False,
+    use_httpcloak: bool = False,
 ) -> httpx.Response:
     """Send one detail request on ``scraper``'s route: its transport, else its
-    proxy, else the proxy the environment names (``""`` is a direct route).
-    The scraper's ``default_headers`` go with it; ``headers`` replace them
-    whatever their case. Raises ``httpx.HTTPError`` when no answer came.
+    address, else the address the environment names (``""`` is a direct route).
+    Request headers override ``default_headers`` regardless of case.
+
+    With ``preserve_status``, a failure reading a response raises
+    ``DetailFetchError`` with its status. Transport errors propagate.
 
     An async-only transport belongs to the event loop it was made for (see
     ``BaseScraper.transport``), so this synchronous read never drives it: it
-    goes out on the proxy instead.
+    uses the configured route instead. A scraper pinned to httpcloak sends
+    through that client on its route.
     """
     merged = httpx.Headers(type(scraper).default_headers or {})
     merged.update(headers or {})
+    if use_httpcloak:
+        import httpcloak  # type: ignore[import-untyped]
+
+        proxy = scraper.proxy if scraper.proxy is not None else proxy_url_from_env()
+        route = cloak_options(proxy)
+        route.update(allow_redirects=follow_redirects, retry=0)
+        if "local_address" in route:
+            with closing(httpcloak.Session(**route)) as session:
+                answer = session.request(method, url, headers=dict(merged), timeout=scraper.timeout)
+        else:
+            answer = httpcloak.request(method, url, headers=dict(merged), timeout=scraper.timeout, **route)
+        try:
+            response = httpx.Response(answer.status_code, text=answer.text)
+            for name, value in (getattr(answer, "headers", None) or {}).items():
+                response.headers[name] = value if isinstance(value, str) else ", ".join(value)
+            response.encoding = "utf-8"
+            return response
+        except Exception as exc:
+            raise response_error(scraper.ats.value, url, answer, reason="an unreadable response") from exc
+
     transport = scraper.transport
     if isinstance(transport, httpx.BaseTransport):
-        client = httpx.Client(
-            timeout=scraper.timeout,
-            follow_redirects=follow_redirects,
-            transport=borrowed_transport(transport),
-        )
+        options: dict[str, Any] = {"transport": borrowed_transport(transport)}
     else:
         proxy = scraper.proxy if scraper.proxy is not None else proxy_url_from_env()
-        client = httpx.Client(
+        options = client_options(proxy, sync=True)
+
+    received: list[httpx.Response] = []
+    if preserve_status:
+        # HTTPX parses Location even with redirects off. Each hop has its own status.
+        options["event_hooks"] = {"request": [lambda _: received.clear()], "response": [received.append]}
+    try:
+        with httpx.Client(
             timeout=scraper.timeout,
             follow_redirects=follow_redirects,
-            **client_options(proxy, sync=True),
-        )
-    with client:
-        return client.request(method, url, headers=merged)
+            **options,
+        ) as client:
+            return client.request(method, url, headers=merged)
+    except Exception as exc:
+        if not received:
+            raise
+        raise response_error(scraper.ats.value, url, received[-1], reason="an unreadable response") from exc
 
 
 def _text(response: Any) -> str | None:

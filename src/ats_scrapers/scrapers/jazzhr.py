@@ -36,35 +36,61 @@ import asyncio
 import contextlib
 import html
 import json
+import math
 import re
 import threading
 import weakref
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
+from urllib.parse import urlsplit
 
 import httpx
+from pydantic import HttpUrl
 
-from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
+from ats_scrapers.exceptions import (
+    CompanyNotFoundError,
+    DetailFetchError,
+    PostingClosedError,
+    ScraperError,
+)
 from ats_scrapers.fetch import client_options, cloak_request
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._company_website import (
     jsonld_organization_url,
     with_company_website,
 )
+from ats_scrapers.scrapers._details import (
+    detail_request,
+    response_error,
+    stated_pay,
+    transport_error,
+    with_known,
+)
+from ats_scrapers.scrapers._htmltree import visible_html
+from ats_scrapers.scrapers._posting_detail import closure_conflict, fill_pay_units
 from ats_scrapers.scrapers._slug import require_host_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
-    pass
+    from collections.abc import Iterator
+
+    from ats_scrapers.models import EmploymentType, SalaryPeriod
 
 LISTING_TEMPLATE = "https://{slug}.applytojob.com/apply/jobs"
 JOB_URL_TEMPLATE = "https://{slug}.applytojob.com/apply/jobs/details/{id}"
+_POSTING_PATH = re.compile(r"/apply/jobs/details/([A-Za-z0-9]{10})/?")
+
+# The listing link redirects to /apply/jobs for both closed and paused jobs.
+# The career page names the job and distinguishes the two.
+CAREER_URL_TEMPLATE = "https://{host}/apply/{id}"
+_BOARD_CODE = re.compile(r"\bvar DV_JOB_BOARD_CODE\s*=\s*'([^']*)'")
+_UNAVAILABLE = "This position is no longer available."
 
 DETAIL_CONCURRENCY = 8
 
 ClientKind = Literal["auto", "httpx", "httpcloak"]
 
-_EMPLOYMENT_TYPE_MAP = {
+_EMPLOYMENT_TYPE_MAP: dict[str, EmploymentType] = {
     "FULL_TIME": "FULL_TIME",
     "PART_TIME": "PART_TIME",
     "CONTRACT": "CONTRACT",
@@ -75,7 +101,7 @@ _EMPLOYMENT_TYPE_MAP = {
 }
 
 # JSON-LD ``baseSalary.value.unitText`` → our ``salary_period`` enum.
-_SALARY_PERIOD_MAP = {
+_SALARY_PERIOD_MAP: dict[str, SalaryPeriod] = {
     "HOUR": "HOUR",
     "HOURLY": "HOUR",
     "DAY": "DAY",
@@ -103,11 +129,10 @@ _ROW_RE = re.compile(
     re.DOTALL | re.IGNORECASE,
 )
 _TITLE_RE = re.compile(
-    # JazzHR IDs are typically 10-char alphanumeric (e.g. `ep3PtoGGEJ`),
-    # but we accept underscores/hyphens defensively in case a tenant uses
-    # a non-standard scheme.
+    # Keep the whole path segment, including escapes, so a prefix cannot
+    # become another posting's id.
     r'<a[^>]+class="[^"]*job_title_link[^"]*"[^>]+'
-    r'href="/apply/jobs/details/(?P<id>[A-Za-z0-9_-]+)[^"]*"[^>]*>'
+    r'href="/apply/jobs/details/(?P<id>(?:[A-Za-z0-9_-]|%[a-f0-9]{2})+)/?(?:[?#][^"]*)?"[^>]*>'
     r'(?P<title>.*?)</a>',
     re.DOTALL | re.IGNORECASE,
 )
@@ -146,9 +171,46 @@ class JazzHRScraper(BaseScraper):
         )
         self.company_slug = require_host_label(company_slug, provider="JazzHRScraper")
         self.client_kind: ClientKind = client_kind
+        self._board_host = f"{self.company_slug.lower()}.applytojob.com"
+        self._listing_host = self._board_host
         self._client: httpx.Client | None = None
-        self._client_finalizer: weakref.finalize | None = None
+        self._client_finalizer: weakref.finalize[[], JazzHRScraper] | None = None
         self._client_lock = threading.Lock()
+
+    def get_details(self, job: Job) -> Job:
+        """Read one career page and return a filled copy of ``job``.
+
+        Raise PostingClosedError for a 410 that names this posting and says
+        it is no longer available. A hold or any other failed read raises
+        DetailFetchError. One request, no retry.
+        """
+        url = str(job.url)
+        response = None
+        try:
+            parts = urlsplit(url)
+            match = _POSTING_PATH.fullmatch(parts.path)
+            if (
+                parts.scheme != "https"
+                or parts.netloc != self._board_host
+                or self._listing_host != self._board_host
+                or not match
+                or match[1] != job.ats_id
+            ):
+                raise DetailFetchError(
+                    f"JazzHR job URL does not identify this posting: {url}", status_code=None, url=url,
+                )
+            url = CAREER_URL_TEMPLATE.format(host=parts.netloc, id=match[1])
+            response = detail_request(
+                self, url, follow_redirects=False, preserve_status=True,
+                use_httpcloak=self.client_kind == "httpcloak",
+            )
+            return _read_posting(job, url, response)
+        except (DetailFetchError, PostingClosedError):
+            raise
+        except Exception as exc:
+            if response is None:
+                raise transport_error("JazzHR", url, exc) from exc
+            raise response_error("JazzHR", url, response, reason="a malformed posting") from exc
 
     def get_description(self, job: Job) -> str | None:
         if job.description:
@@ -184,12 +246,12 @@ class JazzHRScraper(BaseScraper):
 
     async def afetch(self) -> list[Job]:
         if self.client_kind == "httpcloak":
-            html_text = await asyncio.to_thread(self._fetch_via_httpcloak_sync)
-            return self._parse_listing(html_text)
+            html_text, listing_url = await asyncio.to_thread(self._fetch_via_httpcloak_sync)
+            return self._parse_listing(html_text, listing_url)
 
         # httpx or auto: try httpx first
         try:
-            html_text = await self._fetch_via_httpx()
+            html_text, listing_url = await self._fetch_via_httpx()
         except _WAFBlocked as exc:
             if self.client_kind == "httpx":
                 raise ScraperError(
@@ -200,9 +262,9 @@ class JazzHRScraper(BaseScraper):
             # since per-job pages on a WAF-blocked tenant would 403 the
             # same way and we don't want a hidden httpx call on the
             # httpcloak path.
-            html_text = await asyncio.to_thread(self._fetch_via_httpcloak_sync)
-            return self._parse_listing(html_text)
-        jobs = self._parse_listing(html_text)
+            html_text, listing_url = await asyncio.to_thread(self._fetch_via_httpcloak_sync)
+            return self._parse_listing(html_text, listing_url)
+        jobs = self._parse_listing(html_text, listing_url)
 
         # Detail enrichment via JSON-LD on each job's detail page.
         # Best-effort: errors fall through silently.
@@ -236,7 +298,7 @@ class JazzHRScraper(BaseScraper):
 
     # --- httpx path -----------------------------------------------------
 
-    async def _fetch_via_httpx(self) -> str:
+    async def _fetch_via_httpx(self) -> tuple[str, str | None]:
         url = LISTING_TEMPLATE.format(slug=self.company_slug)
         async with self.make_fetcher() as fetch:
             # 403 is a WAF signal, not an error — the caller decides
@@ -244,13 +306,13 @@ class JazzHRScraper(BaseScraper):
             response = await fetch.request("GET", url, handled={403})
         if response.status_code == 403:
             raise _WAFBlocked()
-        return response.text
+        return response.text, response.url
 
     # --- httpcloak path -------------------------------------------------
 
-    def _fetch_via_httpcloak_sync(self) -> str:
+    def _fetch_via_httpcloak_sync(self) -> tuple[str, str | None]:
         try:
-            import httpcloak  # noqa: F401
+            import httpcloak  # type: ignore[import-untyped]  # noqa: F401
         except ImportError as exc:
             raise ScraperError(
                 "httpcloak required for this tenant; install with "
@@ -258,7 +320,7 @@ class JazzHRScraper(BaseScraper):
             ) from exc
         return self._fetch_page_httpcloak()
 
-    def _fetch_page_httpcloak(self) -> str:
+    def _fetch_page_httpcloak(self) -> tuple[str, str | None]:
         url = LISTING_TEMPLATE.format(slug=self.company_slug)
         try:
             response = cloak_request(
@@ -279,11 +341,14 @@ class JazzHRScraper(BaseScraper):
                 f"JazzHR ({self.company_slug}) httpcloak returned "
                 f"{response.status_code}"
             )
-        return response.text
+        return str(response.text), getattr(response, "url", None)
 
     # --- parsing --------------------------------------------------------
 
-    def _parse_listing(self, html_text: str) -> list[Job]:
+    def _parse_listing(self, html_text: str, listing_url: str | None = None) -> list[Job]:
+        # A different board makes closure ambiguous for get_details. The
+        # listing and description reads always use the configured board.
+        self._listing_host = urlsplit(listing_url).netloc.lower() if listing_url else self._board_host
         jobs: list[Job] = []
         seen: set[str] = set()
         for row_match in _ROW_RE.finditer(html_text):
@@ -305,7 +370,7 @@ class JazzHRScraper(BaseScraper):
             location = self._extract_location(body)
             jobs.append(
                 Job(
-                    url=JOB_URL_TEMPLATE.format(slug=self.company_slug, id=ats_id),
+                    url=HttpUrl(JOB_URL_TEMPLATE.format(slug=self.company_slug, id=ats_id)),
                     title=title,
                     company=self.company_slug,
                     ats_type=ATSType.JAZZHR,
@@ -336,6 +401,50 @@ class JazzHRScraper(BaseScraper):
         return location or None
 
 
+def _read_posting(job: Job, url: str, response: httpx.Response) -> Job:
+    if response.status_code not in (200, 410) or "cf-mitigated" in response.headers:
+        raise response_error("JazzHR", url, response)
+    page = response.text
+    root, scripts = visible_html(page)
+    # DV_ID echoes even a different tenant's id. Only a known job has a board code.
+    if _BOARD_CODE.findall(scripts) != [job.ats_id]:
+        raise response_error("JazzHR", url, response, reason="a page without this posting")
+    headers = [node for node in root.walk() if "job-header" in node.classes]
+    if len(headers) != 1:
+        raise response_error("JazzHR", url, response, reason="a page without one job header")
+    header = headers[0]
+    posting = _find_job_posting(page)
+    heading = header.find("h2")
+    if response.status_code == 410:
+        notice = header.find("p")
+        if (
+            notice and notice.text() == _UNAVAILABLE
+            and not heading and not posting and not closure_conflict(root)
+        ):
+            raise PostingClosedError(f"JazzHR posting {url} is no longer available")
+        raise response_error("JazzHR", url, response)
+    body = next((node for node in root.walk() if node.attrs.get("id") == "job-description"), None)
+    if not heading or not heading.text() or not body:
+        raise response_error("JazzHR", url, response, reason="a page without the posting")
+    read = Job(
+        url=job.url, ats_id=job.ats_id, ats_type=job.ats_type,
+        title=heading.text(), company=job.company, fetched_at=datetime.now(UTC),
+    )
+    if posting:
+        link = posting.get("url")
+        if not isinstance(link, str) or not link.startswith(f"{url}/"):
+            raise response_error("JazzHR", url, response, reason="a different JobPosting")
+        _apply_posting(read, posting)
+        fill_pay_units(read, posting)
+        if any(n is not None and not math.isfinite(n) for n in (read.salary_min, read.salary_max)):
+            raise response_error("JazzHR", url, response, reason="an invalid salary")
+    if not read.description:
+        read.description = body.lines()[:25_000]
+    if not read.description:
+        raise response_error("JazzHR", url, response, reason="an empty posting")
+    return with_known(read, job, stated=stated_pay(read))
+
+
 class _WAFBlocked(Exception):  # noqa: N818
     """Internal signal: httpx hit a 403; caller decides whether to fall
     back to httpcloak or surface the error."""
@@ -356,15 +465,13 @@ def _apply_jsonld_to_job(job: Job, html_text: str) -> None:
     ``<div class="job_description">`` body for the description.
     """
     posting = _find_job_posting(html_text)
-    if posting is None:
-        # No JSON-LD — older theme. Description is still scrapeable
-        # from the standard ``job_description`` div.
-        if not job.description:
-            fallback = _description_from_html(html_text)
-            if fallback:
-                job.description = fallback[:25_000]
-        return
+    if posting:
+        _apply_posting(job, posting)
+    elif not job.description and (fallback := _description_from_html(html_text)):
+        job.description = fallback[:25_000]
 
+
+def _apply_posting(job: Job, posting: dict[str, Any]) -> None:
     if not job.description:
         desc_html = posting.get("description")
         if isinstance(desc_html, str) and desc_html.strip():
@@ -407,7 +514,7 @@ def _apply_jsonld_to_job(job: Job, html_text: str) -> None:
         if currency and not job.salary_currency:
             job.salary_currency = currency
         if period and not job.salary_period:
-            job.salary_period = period  # type: ignore[assignment]
+            job.salary_period = period
         if summary and not job.salary_summary:
             job.salary_summary = summary
 
@@ -432,7 +539,7 @@ def _description_from_html(html_text: str) -> str | None:
     return text or None
 
 
-def _find_job_posting(html_text: str) -> dict | None:
+def _find_job_posting(html_text: str) -> dict[str, Any] | None:
     for match in _JSON_LD_RE.finditer(html_text):
         body = match.group(1).strip()
         try:
@@ -445,7 +552,7 @@ def _find_job_posting(html_text: str) -> dict | None:
     return None
 
 
-def _iter_ld_dicts(node: object):
+def _iter_ld_dicts(node: object) -> Iterator[dict[str, Any]]:
     if isinstance(node, dict):
         yield node
         graph = node.get("@graph")
@@ -477,7 +584,7 @@ def _location_from_jsonld(value: object) -> str | None:
 
 def _salary_from_jsonld(
     value: object,
-) -> tuple[float | None, float | None, str | None, str | None, str | None] | None:
+) -> tuple[float | None, float | None, str | None, SalaryPeriod | None, str | None] | None:
     """Parse ``baseSalary`` MonetaryAmount block.
 
     Shape: ``{"currency": "USD", "value": {"unitText": "HOUR",
@@ -495,7 +602,7 @@ def _salary_from_jsonld(
     inner = value.get("value")
     sal_min: float | None = None
     sal_max: float | None = None
-    period: str | None = None
+    period: SalaryPeriod | None = None
     if isinstance(inner, dict):
         unit = inner.get("unitText")
         if isinstance(unit, str):

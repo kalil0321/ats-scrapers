@@ -9,12 +9,26 @@ from typing import Any, ClassVar
 import httpx
 import pytest
 
+from ats_scrapers.exceptions import DetailFetchError
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers import _details
-from ats_scrapers.scrapers._details import detail_request
+from ats_scrapers.scrapers._details import detail_request, with_known
 from ats_scrapers.scrapers.base import BaseScraper
 
 URL = "https://jobs.example.com/job/1"
+
+
+def test_only_an_explicitly_stated_currency_change_clears_pay_figures() -> None:
+    job = Job(url=URL, ats_type=ATSType.CUSTOM, ats_id="1", company="Acme", title="Engineer")
+    known = job.model_copy(update={"salary_currency": "USD", "salary_min": 75000})
+    read = job.model_copy(update={"salary_currency": "CAD"})
+
+    default = with_known(read, known)
+    result = with_known(read, known, stated={"salary_currency"})
+
+    assert default.salary_min == 75000
+    assert result.salary_currency == "CAD"
+    assert result.salary_min is None
 
 
 class _Scraper(BaseScraper):
@@ -31,6 +45,33 @@ class _AsyncOnly(httpx.AsyncBaseTransport):
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         return httpx.Response(200, text="async")
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "error"),
+    [
+        (429, {"Content-Encoding": "gzip"}, httpx.DecodingError),
+        (302, {"Location": "https://jobs.example.com:bad/"}, httpx.RemoteProtocolError),
+    ],
+)
+def test_detail_request_propagates_httpx_errors_by_default(httpx_mock, status, headers, error) -> None:
+    httpx_mock.add_response(
+        url=URL, status_code=status, headers=headers, stream=httpx.ByteStream(b"invalid")
+    )
+
+    with pytest.raises(error):
+        detail_request(_Scraper("acme"), URL, follow_redirects=False)
+
+    assert len(httpx_mock.get_requests()) == 1
+
+
+@pytest.mark.parametrize("preserve_status", [False, True])
+def test_redirect_status_does_not_carry_over_to_a_transport_failure(httpx_mock, preserve_status) -> None:
+    httpx_mock.add_response(url=URL, status_code=302, headers={"Location": "/next"})
+    httpx_mock.add_exception(httpx.ConnectError("unavailable"), url="https://jobs.example.com/next")
+
+    with pytest.raises(httpx.ConnectError):
+        detail_request(_Scraper("acme"), URL, preserve_status=preserve_status)
 
 
 def test_a_sync_transport_sends_the_request() -> None:
@@ -105,6 +146,21 @@ def test_an_empty_proxy_is_a_direct_route(
     assert recording[0]["proxy"] is None
     assert recording[0]["trust_env"] is False
     assert recording[0]["follow_redirects"] is False
+
+
+def test_local_detail_route_uses_a_synchronous_transport(recording, monkeypatch) -> None:
+    monkeypatch.setenv("ATS_SCRAPERS_PROXY", "local:2001:db8::1")
+
+    detail_request(_Scraper("acme"), URL, follow_redirects=False, preserve_status=True)
+
+    options, = recording
+    assert options["proxy"] is None
+    assert options["trust_env"] is False
+    assert options["follow_redirects"] is False
+    transport = options["transport"]
+    assert isinstance(transport, httpx.HTTPTransport)
+    assert transport._pool._local_address == "2001:db8::1"
+    transport.close()
 
 
 class _WithHeaders(_Scraper):
@@ -206,3 +262,37 @@ def test_an_unhashable_async_transport_does_not_break_a_read(httpx_mock) -> None
         hash(transport)
 
     assert detail_request(_Scraper("acme", transport=transport), URL).text == "direct"
+
+
+@pytest.mark.parametrize(
+    ("status", "headers"),
+    [
+        (302, {"Location": "https://example.com:bad/job"}),
+        (200, {"Content-Encoding": "gzip"}),
+    ],
+)
+def test_failure_after_the_headers_keeps_the_response_status(status, headers) -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, headers=headers, stream=httpx.ByteStream(b"plain text"))
+
+    scraper = _Scraper("acme", transport=httpx.MockTransport(answer))
+    with pytest.raises(DetailFetchError) as caught:
+        detail_request(scraper, URL, follow_redirects=False, preserve_status=True)
+
+    assert caught.value.status_code == status
+    assert caught.value.url == URL
+    assert caught.value.__cause__ is not None
+
+
+def test_explicit_false_replaces_the_known_remote_flag() -> None:
+    job = Job(
+        url=URL, title="Designer", company="Acme", ats_type=ATSType.CUSTOM,
+        ats_id="1", is_remote=True, workplace_type="remote", department="Design",
+    )
+    read = job.model_copy(update={"is_remote": False, "workplace_type": None, "department": None})
+
+    refreshed = with_known(read, job)
+
+    assert refreshed.is_remote is False
+    assert refreshed.workplace_type is None
+    assert refreshed.department == "Design"

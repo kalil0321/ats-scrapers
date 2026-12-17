@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 from html.parser import HTMLParser
+from itertools import chain
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -34,6 +35,9 @@ _BLOCK_TAGS = frozenset(
     }
 )
 _HIDDEN_TAGS = frozenset({"script", "style", "template", "noscript"})
+_HIDDEN_STYLE = re.compile(
+    r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b", re.IGNORECASE,
+)
 # The end tag of anything but a table part closes nothing outside the table
 # cell it is in.
 _CELL_TAGS = frozenset({"td", "th"})
@@ -146,6 +150,31 @@ def parse_html(page: str) -> Node:
     builder.feed(page)
     builder.close()
     return builder.root
+
+
+def visible_html(page: str) -> tuple[Node, str]:
+    """Keep script metadata separate from the visible elements of a posting."""
+    root = parse_html(page)
+    scripts: list[str] = []
+    # walk descends into each element only after yielding it.
+    for parent in chain((root,), root.walk()):
+        visible: list[Node | str] = []
+        for child in parent.children:
+            if isinstance(child, Node):
+                if (
+                    "hidden" in child.attrs
+                    or child.attrs.get("aria-hidden", "").strip().lower() == "true"
+                    or _HIDDEN_STYLE.search(child.attrs.get("style", ""))
+                    or "hidden" in child.classes
+                ):
+                    continue
+                if child.tag == "script":
+                    scripts.extend(text for text in child.children if isinstance(text, str))
+                if child.tag in _HIDDEN_TAGS:
+                    continue
+            visible.append(child)
+        parent.children = visible
+    return root, "\n".join(scripts)
 
 
 def collapse(value: str) -> str:
