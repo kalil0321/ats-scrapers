@@ -391,6 +391,12 @@ class JibeScraper(BaseScraper):
         title = _text(data.get("title"))
         if not slug or not title:
             return None
+        # Jibe can send "Registered Nurse; Registered Nurse". Keep
+        # distinct roles and qualifiers even when they share a prefix.
+        if ";" in title:
+            first, *others = (part.strip() for part in title.split(";"))
+            if first and all(part == first for part in others):
+                title = first
         language_tag = _text(data.get("language"))
         url = f"{self.base_url}/jobs/{quote(slug, safe='')}"
         if language_tag:

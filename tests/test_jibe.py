@@ -70,6 +70,24 @@ def test_is_registered() -> None:
     assert ScraperRegistry.get(ATSType.JIBE) is JibeScraper
 
 
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("Registered Nurse; Registered Nurse", "Registered Nurse"),
+        ("RN ;  RN;RN", "RN"),
+        ("Registered Nurse; Charge Nurse", "Registered Nurse; Charge Nurse"),
+        ("Nurse; Nurse; Nights", "Nurse; Nurse; Nights"),
+        ("Nurse;", "Nurse;"),
+        ("Research &amp; Development", "Research &amp; Development"),
+    ],
+)
+def test_only_collapse_repeated_whole_titles(title: str, expected: str) -> None:
+    job = JibeScraper(HOST)._parse_job(_posting("1234", title=title)["data"])
+    assert job is not None
+    assert job.title == expected
+    assert job.ats_id == f"{HOST}:1234"
+
+
 def test_maps_a_posting(httpx_mock) -> None:
     httpx_mock.add_response(url=API, json=_payload([_posting("59475")], 1))
 
