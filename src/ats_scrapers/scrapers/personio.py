@@ -25,11 +25,26 @@ import re
 import xml.etree.ElementTree as ElementTree
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, NamedTuple
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
-from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
+import httpx
+
+from ats_scrapers.exceptions import (
+    CompanyNotFoundError,
+    DetailFetchError,
+    PostingClosedError,
+    ScraperError,
+)
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._details import (
+    detail_request,
+    is_challenge,
+    response_error,
+    transport_error,
+    with_known,
+)
 from ats_scrapers.scrapers._engagement import engagement_from_label
+from ats_scrapers.scrapers._htmltree import parse_html
 from ats_scrapers.scrapers._slug import require_host_label, require_http_url
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -42,6 +57,11 @@ ENDPOINTS = ("/search.json", "/api/careers/jobs/list/")
 FEED_PATH = "/xml"
 _LIST_KEYS = ("data", "jobs", "results", "items")
 DETAIL_CONCURRENCY = 8
+_POSTING_PATH = re.compile(r"/job/([1-9][0-9]*)/?")
+_PAGE_HEADERS = {"User-Agent": "Mozilla/5.0"}
+_NEXT_CHUNK = re.compile(r'self\.__next_f\.push\(\[1,(".*")\]\);?')
+_NOT_FOUND = re.compile(r'^[0-9a-f]+:E{"digest":"NEXT_HTTP_ERROR_FALLBACK;404"}$', re.MULTILINE)
+_HIDDEN_STYLE = re.compile(r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b", re.I)
 
 # Endpoint fallback (listing) and per-job detail fetches are both
 # scraper-driven: a 404 means "try the next endpoint" / "skip this
@@ -166,6 +186,88 @@ class PersonioScraper(BaseScraper):
             f"Personio tenant {self.company_slug} has no careers site (404)"
         )
 
+    def get_details(self, job: Job) -> Job:
+        """Read one posting page and return a filled copy.
+
+        Raises PostingClosedError for the careers site's 404 page for this
+        posting, and DetailFetchError for any other failed read.
+        One request, no redirects or retries.
+        """
+        url = str(job.url)
+        response = None
+        try:
+            page = urlsplit(url)
+            base = self._resolve_base_url()
+            board = urlsplit(base)
+            match = _POSTING_PATH.fullmatch(page.path)
+            if (
+                page.scheme != board.scheme
+                or page.netloc != board.netloc.lower()
+                or not match
+                or job.ats_id not in (None, match[1])
+            ):
+                raise DetailFetchError(
+                    f"Personio URL does not name this posting: {url}", status_code=None, url=url
+                )
+            response = detail_request(
+                self, url, headers=_PAGE_HEADERS, follow_redirects=False, preserve_status=True
+            )
+            if response.status_code not in (200, 404) or is_challenge(response):
+                raise response_error("Personio", url, response)
+            return self._read_page(job, match[1], base, response)
+        except (DetailFetchError, PostingClosedError):
+            raise
+        except Exception as exc:
+            if response is None:
+                raise transport_error("Personio", url, exc) from exc
+            raise response_error("Personio", url, response) from exc
+
+    def _read_page(
+        self, job: Job, job_id: str, base: str, response: httpx.Response,
+    ) -> Job:
+        url = str(job.url)
+        page = urlsplit(url)
+        data = _page_data(response.text, error_page=response.status_code == 404)
+        if response.status_code == 404:
+            # The 404 template also ships on live pages. Require the error
+            # itself, the tenant header and this posting's canonical link.
+            origin = f"{page.scheme}://{page.netloc}"
+            if (
+                not page.query
+                and _NOT_FOUND.search(data)
+                and f'["positionId","{job_id}",' in data
+                and f'"href":"{origin}","aria-label":' in data
+                and f'"rel":"canonical","href":"{origin}/job/{job_id}?language=' in data
+                and '"job":' not in data
+            ):
+                raise PostingClosedError(f"Personio posting {url} was not found")
+            raise response_error("Personio", url, response)
+        item = _page_job(data, page.netloc)
+        if (
+            not item
+            or str(item.get("id")) != job_id
+            or not isinstance(item.get("name"), str)
+            or not item["name"].strip()
+        ):
+            raise response_error("Personio", url, response, reason="a page without the posting")
+        item["url"] = url
+        read = self._parse_job(item, base)
+        read.company = job.company
+        description = _extract_description(response.text)
+        read.description = description[:25_000] if description else None
+        stated: set[str] = set()
+        if "employment_type" in item or "employmentType" in item:
+            stated.update(("employment_type", "engagement_type"))
+        if "schedule" in item or "employmentType" in item:
+            stated.update(("employment_type", "commitment"))
+        if "office" in item or "location" in item:
+            stated.add("location")
+        if "department" in item:
+            stated.add("department")
+        if "created_at" in item or "createdAt" in item:
+            stated.add("posted_at")
+        return with_known(read, job, stated=stated)
+
     def get_description(self, job: Job) -> str | None:
         if job.description:
             return job.description
@@ -274,6 +376,62 @@ class PersonioScraper(BaseScraper):
             fetched_at=datetime.now(UTC),
             raw=raw or None,
         )
+
+
+def _page_data(page: str, *, error_page: bool) -> str:
+    """Read active Next.js records. The posting error has an empty page body."""
+    chunks = []
+    error_shell = False
+    pending = list(reversed(parse_html(page).children))
+    while pending:
+        node = pending.pop()
+        if isinstance(node, str):
+            if error_page and node.strip():
+                return ""
+            continue
+        if (
+            node.tag in {"template", "noscript", "style", "link", "meta"}
+            or "hidden" in node.attrs
+            or node.attrs.get("aria-hidden", "").lower() == "true"
+            or _HIDDEN_STYLE.search(node.attrs.get("style", ""))
+        ):
+            continue
+        if node.tag in {"html", "head", "body"}:
+            if node.tag == "html":
+                error_shell = node.attrs.get("id") == "__next_error__"
+            pending.extend(reversed(node.children))
+        elif node.tag == "script":
+            if "src" in node.attrs or node.attrs.get("type") not in (None, "text/javascript"):
+                continue
+            script = "".join(part for part in node.children if isinstance(part, str))
+            match = _NEXT_CHUNK.fullmatch(script.strip())
+            if match:
+                chunks.append(json.loads(match[1]))
+        elif error_page and (node.tag != "title" or node.text() != "Career Site"):
+            # A visible job, interstitial or maintenance notice vetoes the error.
+            return ""
+    if error_page and not error_shell:
+        return ""
+    return "".join(chunks)
+
+
+def _page_job(data: str, host: str) -> dict[str, Any] | None:
+    """The embedded job, with the listing's comma-separated office names."""
+    prefix = f'"currentHost":"{host}","job":'
+    start = data.find(prefix)
+    if start < 0:
+        return None
+    job, _ = json.JSONDecoder().raw_decode(data, start + len(prefix))
+    if not isinstance(job, dict):
+        return None
+    offices = job.get("offices")
+    if isinstance(offices, list):
+        names = [
+            office["name"] for office in offices
+            if isinstance(office, dict) and isinstance(office.get("name"), str)
+        ]
+        job["office"] = ",".join(names) or None
+    return job
 
 
 def _extract_description(html: str) -> str | None:

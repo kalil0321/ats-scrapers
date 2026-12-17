@@ -1,0 +1,6 @@
+{
+  "type": "not_found",
+  "title": "Resource not found.",
+  "details": "Looks like the id you provided doesn't exist.",
+  "meta": []
+}

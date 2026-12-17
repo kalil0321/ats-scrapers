@@ -43,6 +43,14 @@ def transport_error(source: str, url: str, exc: BaseException) -> DetailFetchErr
     return DetailFetchError(f"{source} detail fetch failed: {url}: {exc}", status_code=None, url=url)
 
 
+def is_challenge(response: httpx.Response) -> bool:
+    """A challenge can keep the origin's status and body."""
+    return (
+        response.headers.get("cf-mitigated", "").strip().lower() == "challenge"
+        or response.headers.get("x-amzn-waf-action", "").strip().lower() in {"challenge", "captcha"}
+    )
+
+
 def json_text(response: Any, key: str) -> str | None:
     """A non-empty string field of a JSON error body, such as its error code."""
     try:

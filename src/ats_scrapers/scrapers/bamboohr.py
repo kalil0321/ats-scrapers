@@ -51,10 +51,18 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import urlsplit
 
+import httpx
 from pydantic import HttpUrl
 
-from ats_scrapers.exceptions import ScraperError
+from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._details import (
+    detail_request,
+    is_challenge,
+    response_error,
+    transport_error,
+    with_known,
+)
 from ats_scrapers.scrapers._slug import require_host_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -64,6 +72,18 @@ if TYPE_CHECKING:
 WIDGET_TEMPLATE = "https://{slug}.bamboohr.com/jobs/embed2.php"
 DETAIL_TEMPLATE = "https://{slug}.bamboohr.com/careers/{id}/detail"
 SHARE_URL_TEMPLATE = "https://{slug}.bamboohr.com/careers/{id}"
+_POSTING_PATH = re.compile(r"/careers/([1-9][0-9]*)/?")
+_DETAIL_HEADERS = {"Accept": "application/json", "X-Requested-With": "XMLHttpRequest"}
+_MISSING_ID = "Looks like the id you provided doesn't exist."
+_OPENING_FIELDS = {
+    "departmentLabel": "department",
+    "employmentStatusLabel": "employment_type",
+    "description": "description",
+    "location": "location",
+    "locationType": "is_remote",
+    "compensation": "salary_summary",
+    "datePosted": "posted_at",
+}
 
 MAX_CONCURRENCY = 8
 
@@ -157,6 +177,86 @@ class BambooHRScraper(BaseScraper):
         self.company_slug = require_host_label(
             company_slug, provider="BambooHRScraper"
         )
+
+    def get_details(self, job: Job) -> Job:
+        """Read one opening from the detail API and return a filled copy.
+
+        Raises PostingClosedError when the API says the opening's id does
+        not exist, and DetailFetchError for any other failed read.
+        One request, no redirects or retries.
+        """
+        url = str(job.url)
+        response = None
+        try:
+            page = urlsplit(url)
+            match = _POSTING_PATH.fullmatch(page.path)
+            if (
+                page.scheme != "https"
+                or page.netloc != f"{self.company_slug.lower()}.bamboohr.com"
+                or not match
+                or job.ats_id not in (None, match[1])
+            ):
+                raise DetailFetchError(
+                    f"BambooHR URL does not name this opening: {url}", status_code=None, url=url
+                )
+            job_id = match[1]
+            url = DETAIL_TEMPLATE.format(slug=self.company_slug, id=job_id)
+            response = detail_request(
+                self, url, headers=_DETAIL_HEADERS, follow_redirects=False, preserve_status=True
+            )
+            if response.status_code not in (200, 404) or is_challenge(response):
+                raise response_error("BambooHR", url, response)
+            return self._read_opening(job, job_id, url, response)
+        except (DetailFetchError, PostingClosedError):
+            raise
+        except Exception as exc:
+            if response is None:
+                raise transport_error("BambooHR", url, exc) from exc
+            raise response_error("BambooHR", url, response) from exc
+
+    def _read_opening(
+        self, job: Job, job_id: str, url: str, response: httpx.Response,
+    ) -> Job:
+        data = response.json()
+        if response.status_code == 404:
+            code = data.get("type") if isinstance(data, dict) else None
+            if (
+                code == "not_found"
+                and data.get("details") == _MISSING_ID
+                and data.get("title", "Resource not found.") == "Resource not found."
+                and not data.get("meta")
+                and data.keys() <= {"type", "details", "title", "meta"}
+            ):
+                raise PostingClosedError(f"BambooHR opening {url} does not exist")
+            raise response_error("BambooHR", url, response, error_code=code if isinstance(code, str) else None)
+        opening = _job_opening(data)
+        title = opening.get("jobOpeningName") if opening else None
+        if (
+            not opening
+            or opening.get("jobOpeningShareUrl") != SHARE_URL_TEMPLATE.format(
+                slug=self.company_slug.lower(), id=job_id
+            )
+            or opening.get("jobOpeningStatus") != "Open"
+            or not isinstance(title, str)
+            or not title.strip()
+        ):
+            raise response_error("BambooHR", url, response, reason="an answer without this open posting")
+        department = opening.get("departmentLabel")
+        read = Job(
+            url=job.url,
+            title=_collapse_ws(title),
+            company=job.company,
+            department=_collapse_ws(department) if isinstance(department, str) and department.strip() else None,
+            ats_type=self.ats,
+            ats_id=job_id,
+            fetched_at=datetime.now(UTC),
+        )
+        _apply_opening_to_job(read, opening)
+        attendance = str(opening.get("locationType")).strip().lower()
+        if attendance in ("true", "false"):
+            read.is_remote = attendance == "true"
+        stated = {field for key, field in _OPENING_FIELDS.items() if key in opening}
+        return with_known(read, job, stated=stated)
 
     def get_description(self, job: Job) -> str | None:
         if job.description:
@@ -406,6 +506,12 @@ class BambooHRScraper(BaseScraper):
         if not isinstance(opening, dict) or not opening:
             return
         _apply_opening_to_job(job, opening)
+
+
+def _job_opening(payload: Any) -> dict[str, Any] | None:
+    result = payload.get("result") if isinstance(payload, dict) else None
+    opening = result.get("jobOpening") if isinstance(result, dict) else None
+    return opening if isinstance(opening, dict) else None
 
 
 def _apply_opening_to_job(job: Job, opening: dict) -> None:
