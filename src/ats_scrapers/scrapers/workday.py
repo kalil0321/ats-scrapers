@@ -63,7 +63,14 @@ from urllib.parse import urlsplit
 import httpx
 
 from ats_scrapers.exceptions import CompanyNotFoundError, DetailFetchError, ScraperError
-from ats_scrapers.fetch import Engine, HostPacer, _cloak_available, borrowed_transport
+from ats_scrapers.fetch import (
+    Engine,
+    HostPacer,
+    _cloak_available,
+    borrowed_transport,
+    client_options,
+    cloak_options,
+)
 from ats_scrapers.models import ATSType, Job, JobLocation, WorkplaceType
 from ats_scrapers.scrapers._details import json_text, response_error, transport_error
 from ats_scrapers.scrapers._job_places import (
@@ -465,14 +472,14 @@ class WorkdayScraper(BaseScraper):
                 elif self._uses_cloak(for_details=True):
                     client = _CloakClient(timeout=self.timeout, proxy=self._cloak_proxy(url))
                 else:
+                    limits = httpx.Limits(
+                        max_keepalive_connections=DETAIL_KEEPALIVE_CONNECTIONS,
+                        keepalive_expiry=DETAIL_KEEPALIVE_SECONDS,
+                    )
                     client = httpx.Client(
                         timeout=self.timeout,
                         follow_redirects=True,
-                        proxy=self.proxy,
-                        limits=httpx.Limits(
-                            max_keepalive_connections=DETAIL_KEEPALIVE_CONNECTIONS,
-                            keepalive_expiry=DETAIL_KEEPALIVE_SECONDS,
-                        ),
+                        **client_options(self.proxy, sync=True, limits=limits),
                     )
                 self._detail_finalizer = weakref.finalize(self, client.close)
                 self._detail_http = client
@@ -492,9 +499,8 @@ class WorkdayScraper(BaseScraper):
         return False
 
     def _cloak_proxy(self, url: str) -> str | None:
-        """The proxy httpx would use for ``url``: the given one, else the
-        environment's."""
-        if self.proxy:
+        """The route httpx would use for ``url``, including environment proxies."""
+        if self.proxy is not None:
             return self.proxy
         proxies = urllib.request.getproxies_environment()
         host = urlsplit(url).hostname or ""
@@ -516,8 +522,7 @@ class WorkdayScraper(BaseScraper):
     def _listing_client(
         self, url: str, route: str | None = None
     ) -> httpx.AsyncClient | _AsyncCloakClient:
-        """The listing client through ``route``, a proxy URL or ``""`` for a
-        direct connection; ``None`` is ``proxy`` or the environment's."""
+        """The listing client through ``route``. None selects the scraper's own route."""
         if self.transport is not None:
             return httpx.AsyncClient(
                 timeout=self.timeout,
@@ -527,13 +532,10 @@ class WorkdayScraper(BaseScraper):
         if self._uses_cloak():
             proxy = self._cloak_proxy(url) if route is None else route or None
             return _AsyncCloakClient(_CloakClient(timeout=self.timeout, proxy=proxy))
-        if route is None:
-            return httpx.AsyncClient(timeout=self.timeout, follow_redirects=True, proxy=self.proxy)
         return httpx.AsyncClient(
             timeout=self.timeout,
             follow_redirects=True,
-            proxy=route or None,
-            trust_env=route != "",
+            **client_options(self.proxy if route is None else route),
         )
 
     def close(self) -> None:
@@ -1308,7 +1310,7 @@ class _CloakClient:
         import httpcloak  # type: ignore[import-untyped]
 
         try:
-            self._session = httpcloak.Session(timeout=max(1, math.ceil(timeout)), proxy=proxy)
+            self._session = httpcloak.Session(timeout=max(1, math.ceil(timeout)), **cloak_options(proxy))
         except Exception as exc:
             raise ScraperError(f"Workday: httpcloak could not start a session: {exc}") from exc
         self._lock = threading.Lock()

@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Literal
 import httpx
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
-from ats_scrapers.fetch import MAX_RETRY_AFTER
+from ats_scrapers.fetch import MAX_RETRY_AFTER, client_options, cloak_request
 from ats_scrapers.models import ATSType, Job, JobLocation
 from ats_scrapers.scrapers._company_website import with_company_website
 from ats_scrapers.scrapers._job_places import distinct_places, job_location, workplace_type
@@ -687,14 +687,9 @@ class EightfoldScraper(BaseScraper):
             self._collect(page.get("positions") or [], seen, all_jobs)
 
     def _fetch_page_httpcloak(self, *, start: int) -> dict[str, Any]:
-        import httpcloak  # local import: optional dep
-
-        kwargs: dict[str, Any] = {}
-        if self.proxy:
-            kwargs["proxy"] = self.proxy
         try:
-            response = httpcloak.get(
-                f"{self.base_url}/api/pcsx/search",
+            response = cloak_request(
+                "GET", f"{self.base_url}/api/pcsx/search", self.proxy,
                 params={
                     "domain": self.domain,
                     "query": "",
@@ -707,7 +702,6 @@ class EightfoldScraper(BaseScraper):
                     "Accept": "application/json, text/plain, */*",
                 },
                 timeout=self.timeout,
-                **kwargs,
             )
         except Exception as exc:  # httpcloak may raise misc subclasses
             raise ScraperError(
@@ -1008,12 +1002,8 @@ class _Routes:
         """The current route's client, opened on first use."""
         client = self._clients.get(self._current)
         if client is None:
-            route = self.current
             client = self._clients[self._current] = httpx.AsyncClient(
-                **self._options,
-                proxy=route or None,
-                # A direct route: HTTPS_PROXY and friends must not apply.
-                trust_env=route != "",
+                **client_options(self.current, **self._options),
             )
         return client
 

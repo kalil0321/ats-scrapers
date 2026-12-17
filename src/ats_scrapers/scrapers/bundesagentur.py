@@ -68,7 +68,7 @@ import httpx
 from pydantic import HttpUrl
 
 from ats_scrapers.exceptions import DetailFetchError, ScraperError
-from ats_scrapers.fetch import MAX_RETRY_AFTER, HostPacer
+from ats_scrapers.fetch import MAX_RETRY_AFTER, HostPacer, client_options, transport_options
 from ats_scrapers.models import (
     ATSType,
     EducationRequirement,
@@ -357,7 +357,7 @@ class _Routes(httpx.AsyncBaseTransport):
         per_route: int = MAX_CONCURRENCY,
     ) -> None:
         self._transports = [
-            httpx.AsyncHTTPTransport(proxy=proxy) for proxy in proxies
+            httpx.AsyncHTTPTransport(**transport_options(route)) for route in proxies
         ]
         self._resting_until = (
             resting_until
@@ -445,7 +445,7 @@ class _Failover(httpx.AsyncClient):
         if client is None:
             route = self._routes[index]
             client = self._clients[index] = httpx.AsyncClient(
-                timeout=self.timeout, proxy=route or None, trust_env=route is None
+                timeout=self.timeout, **client_options(route, trust_env=route is None)
             )
         return client
 
@@ -742,17 +742,12 @@ class BundesagenturScraper(BaseScraper):
             client = self._detail_clients.get(index)
             if client is None:
                 limits = httpx.Limits(keepalive_expiry=DETAIL_KEEPALIVE_SECONDS)
-                if self.proxies == [None] and index == 0:
-                    client = httpx.Client(timeout=self.timeout, limits=limits)
-                else:
-                    # An explicit transport: a direct route stays direct
-                    # whatever proxy the environment sets.
-                    client = httpx.Client(
-                        timeout=self.timeout,
-                        transport=httpx.HTTPTransport(
-                            proxy=self._routes()[index] or None, limits=limits
-                        ),
-                    )
+                route = self._routes()[index]
+                if route is None and len(self.proxies) > 1:
+                    route = ""
+                client = httpx.Client(
+                    timeout=self.timeout, **client_options(route, sync=True, limits=limits),
+                )
                 self._detail_finalizers.append(weakref.finalize(self, client.close))
                 self._detail_clients[index] = client
             return client
@@ -765,6 +760,7 @@ class BundesagenturScraper(BaseScraper):
             return httpx.AsyncClient(timeout=self.timeout)
         return httpx.AsyncClient(
             timeout=self.timeout,
+            trust_env=False,
             transport=_Routes(
                 self.proxies, self._resting_until, per_route=MAX_CONCURRENCY
             ),

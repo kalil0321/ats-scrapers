@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from ats_scrapers.exceptions import DetailFetchError
-from ats_scrapers.fetch import borrowed_transport, proxy_url_from_env
+from ats_scrapers.fetch import borrowed_transport, client_options, proxy_url_from_env
 
 if TYPE_CHECKING:
     from ats_scrapers.models import Job
@@ -112,9 +112,7 @@ def detail_request(
         client = httpx.Client(
             timeout=scraper.timeout,
             follow_redirects=follow_redirects,
-            proxy=proxy or None,
-            # An explicit "" is a direct route: HTTPS_PROXY and friends must not apply.
-            trust_env=proxy != "",
+            **client_options(proxy, sync=True),
         )
     with client:
         return client.request(method, url, headers=merged)

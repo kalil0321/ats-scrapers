@@ -51,6 +51,7 @@ import ssl
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import closing
 from http.cookiejar import CookieJar
 from pathlib import Path
 from types import TracebackType
@@ -155,6 +156,28 @@ def _ssl_context(trust_env: bool) -> ssl.SSLContext:
     return context
 
 
+def local_address(address: str | None) -> str | None:
+    """The source IP of a local route, including any IPv6 colons."""
+    if address is not None and address.startswith("local:"):
+        return address.removeprefix("local:")
+    return None
+
+
+def route_proxy(address: str | None) -> str | None:
+    """The proxy URL of a route, if it has one."""
+    return None if local_address(address) is not None else address or None
+
+
+def uses_proxy(address: str | None) -> bool:
+    """Whether a failed lookup might be for a proxy rather than the target."""
+    if address is not None:
+        return route_proxy(address) is not None
+    return any(
+        os.environ.get(name)
+        for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
+    )
+
+
 def proxy_url_from_env() -> str | None:
     """Resolve the proxy URL from the environment.
 
@@ -168,8 +191,8 @@ def proxy_url_from_env() -> str | None:
     if url:
         return url
     raw = os.getenv("PROXY")
-    if not raw:
-        return None
+    if not raw or local_address(raw) is not None:
+        return raw or None
     rest = raw.replace("http://", "").replace("https://", "")
     parts = rest.split(":")
     if len(parts) != 4:
@@ -188,7 +211,8 @@ _UNSET = _Unset()
 
 class Routes:
     """The addresses a scraper sends through, one at a time: ``own`` first,
-    then ``others`` (proxy URLs, ``""`` for a direct connection). ``own`` is
+    then ``others`` (proxy URLs, ``""`` for a direct connection, or
+    ``local:<ip>`` for a direct connection from that address). ``own`` is
     ``None`` for the address the environment names.
 
     A refused or failed request moves every later request to the next address
@@ -224,9 +248,60 @@ class Routes:
         return True
 
 
-def client_options(address: str | None) -> dict[str, Any]:
-    """httpx client options that send through ``address`` of :class:`Routes`."""
-    return {"proxy": address or None, "trust_env": address != ""}
+def transport_options(address: str | None) -> dict[str, Any]:
+    """Options for an httpx transport that makes its own connections."""
+    local = local_address(address)
+    if local is not None:
+        return {"local_address": local, "trust_env": False, "verify": _ssl_context(False)}
+    return {"proxy": address or None}
+
+
+def client_options(
+    address: str | None, *, sync: bool = False, trust_env: bool = True, **options: Any,
+) -> dict[str, Any]:
+    """Options for an httpx AsyncClient, or Client with ``sync=True``."""
+    options["trust_env"] = trust_env and address != "" and local_address(address) is None
+    if options.get("transport") is not None:
+        return options
+    connection = transport_options(address)
+    if "local_address" in connection:
+        # httpx leaves TLS and connection limits to an explicit transport.
+        for name in ("verify", "limits"):
+            if name in options:
+                connection[name] = options.pop(name)
+        transport = httpx.HTTPTransport if sync else httpx.AsyncHTTPTransport
+        options["transport"] = transport(**connection)
+        options["proxy"] = None
+    else:
+        options.update(connection)
+    return options
+
+
+def cloak_options(address: str | None) -> dict[str, Any]:
+    """Connection options for an httpcloak session."""
+    local = local_address(address)
+    if local is not None:
+        return {"local_address": local}
+    return {"proxy": address} if address else {}
+
+
+def cloak_request(
+    method: Literal["GET", "POST"], url: str, address: str | None, *,
+    follow_redirects: bool = True, **kwargs: Any,
+) -> Any:
+    """Send one request through httpcloak without keeping a session open."""
+    import httpcloak  # type: ignore[import-untyped]
+
+    options = cloak_options(address)
+    if not follow_redirects:
+        options["allow_redirects"] = False
+    # Only Session accepts local_address. Redirects are also a session setting.
+    if "local_address" in options:
+        with closing(httpcloak.Session(**options)) as session:
+            send = session.get if method == "GET" else session.post
+            return send(url, **kwargs)
+    send = httpcloak.get if method == "GET" else httpcloak.post
+    return send(url, **options, **kwargs)
 
 
 class FetchResponse:
@@ -289,11 +364,11 @@ class Fetcher:
         Total attempts and exponential-backoff bounds. ``None`` (the
         default) reads the module-level ``DEFAULT_*`` at request time.
     proxy:
-        Proxy URL for both engines. ``None`` reads
+        Proxy URL or ``local:<ip>`` source address for both engines. ``None`` reads
         ``ATS_SCRAPERS_PROXY`` / legacy ``PROXY`` from the environment;
         ``""`` connects directly whatever those say.
     routes:
-        Other addresses, proxy URLs or ``""`` for a direct connection, or a
+        Other addresses (see :class:`Routes`), or a
         :class:`Routes` shared with other fetchers (its own address then
         stands for ``proxy``). A request refused for the rate limit (429) or
         answered with a server error goes through the next one after the
@@ -374,7 +449,7 @@ class Fetcher:
 
     @property
     def proxy(self) -> str | None:
-        """The proxy URL in use, ``""`` for a direct connection."""
+        """The current route, with an environment proxy resolved if set."""
         address = self._routes.current()[1]
         return self._env_proxy if address is None else address
 
@@ -404,10 +479,7 @@ class Fetcher:
         environment variables, or through a given transport."""
         if isinstance(proxy, _Unset):
             proxy = self.proxy
-        return self.transport is not None or bool(proxy) or any(
-            os.environ.get(name)
-            for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
-        )
+        return self.transport is not None or uses_proxy(proxy)
 
     # --- lifecycle --------------------------------------------------------
 
@@ -445,7 +517,12 @@ class Fetcher:
             proxy = self.proxy
         client = self._clients.get(proxy)
         if client is None:
-            trust_env = proxy != ""
+            options = client_options(
+                proxy,
+                transport=borrowed_transport(self.transport) if self.transport is not None else None,
+            )
+            if options["transport"] is None:
+                options["verify"] = _ssl_context(options["trust_env"])
             client = self._clients[proxy] = httpx.AsyncClient(
                 timeout=(
                     httpx.Timeout(self.timeout, connect=self.connect_timeout)
@@ -453,15 +530,8 @@ class Fetcher:
                     else self.timeout
                 ),
                 follow_redirects=self.follow_redirects,
-                # A given transport makes its own connections: httpx builds no
-                # context for it.
-                verify=_ssl_context(trust_env) if self.transport is None else True,
                 headers=self.headers or None,
-                # httpx sends through a proxy before a given transport.
-                proxy=None if self.transport else proxy or None,
-                # An explicit "" is a direct route: HTTPS_PROXY and friends must not apply.
-                trust_env=trust_env,
-                transport=borrowed_transport(self.transport) if self.transport else None,
+                **options,
             )
             if self._jar is None:
                 self._jar = client.cookies.jar
@@ -725,22 +795,17 @@ class Fetcher:
         then empty."""
         if isinstance(proxy, _Unset):
             proxy = self.proxy
-        import httpcloak  # type: ignore[import-untyped]
-
         merged_headers = {**self.headers, **(headers or {})}
         kwargs: dict[str, Any] = {
             "params": params,
             "headers": merged_headers or None,
             "timeout": self.timeout,
+            "follow_redirects": self.follow_redirects,
         }
-        if proxy:
-            kwargs["proxy"] = proxy
-        if not self.follow_redirects:
-            kwargs["allow_redirects"] = False
         if method.upper() == "GET":
-            response = httpcloak.get(url, **kwargs)
+            response = cloak_request("GET", url, proxy, **kwargs)
         elif method.upper() == "POST":
-            response = httpcloak.post(url, json=json, **kwargs)
+            response = cloak_request("POST", url, proxy, json=json, **kwargs)
         else:
             raise ScraperError(
                 f"{self.label}: cloak engine does not support {method}"

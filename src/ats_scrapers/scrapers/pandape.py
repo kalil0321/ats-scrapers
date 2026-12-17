@@ -343,7 +343,7 @@ class PandapeScraper(BaseScraper):
                     timeout=self.timeout,
                     headers=type(self).default_headers,
                     follow_redirects=True,
-                    **client_options(address),
+                    **client_options(address, sync=True),
                 )
                 if self._client_finalizer is None:
                     self._client_finalizer = weakref.finalize(self, _close_clients, self._clients)

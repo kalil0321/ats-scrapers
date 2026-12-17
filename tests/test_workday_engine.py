@@ -103,6 +103,17 @@ def test_listing_and_descriptions_go_through_httpcloak(
     assert all("User-Agent" not in call[3] for call in gets)
 
 
+def test_a_local_route_binds_the_kept_httpcloak_session(cloak, monkeypatch) -> None:
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.test:8080")
+    fake = cloak(_board)
+    jobs = WorkdayScraper(URL, proxy="local:192.0.2.10").fetch()
+
+    assert len(jobs) == 25
+    (session,) = fake.sessions
+    assert session.kwargs == {"timeout": 30, "local_address": "192.0.2.10"}
+    assert session.closed
+
+
 def test_descriptions_of_a_site_share_one_httpcloak_session(cloak) -> None:
     fake = cloak(_board)
     scraper = WorkdayScraper(URL)

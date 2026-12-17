@@ -61,7 +61,14 @@ from typing import TYPE_CHECKING, ClassVar
 import httpx
 
 from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
-from ats_scrapers.fetch import HostPacer, borrowed_transport, proxy_url_from_env
+from ats_scrapers.fetch import (
+    HostPacer,
+    borrowed_transport,
+    client_options,
+    cloak_options,
+    cloak_request,
+    proxy_url_from_env,
+)
 from ats_scrapers.models import ATSType, Job, normalize_compensation_period, primary_country
 from ats_scrapers.scrapers._details import transport_error
 from ats_scrapers.scrapers._job_places import (
@@ -706,15 +713,11 @@ class BuiltInScraper(BaseScraper):
             import httpcloak
 
             timeout = max(1, math.ceil(self.timeout))
-            return (
-                httpcloak.Session(timeout=timeout, proxy=route) if route
-                else httpcloak.Session(timeout=timeout)
-            )
+            return httpcloak.Session(timeout=timeout, **cloak_options(route))
         proxy = route if route is not None else proxy_url_from_env()
         return httpx.Client(
             timeout=self.timeout,
-            proxy=proxy or None,
-            trust_env=proxy != "",
+            **client_options(proxy, sync=True),
             headers=self.default_headers,
             follow_redirects=True,
         )
@@ -858,13 +861,8 @@ class BuiltInScraper(BaseScraper):
         bare status int otherwise so the async caller can decide
         retry/escalate without raising for transient blocks, 0 when no
         answer came."""
-        import httpcloak
-
-        kwargs: dict[str, str] = {}
-        if route:
-            kwargs["proxy"] = route
         try:
-            r = httpcloak.get(url, timeout=self.timeout, **kwargs)
+            r = cloak_request("GET", url, route, timeout=self.timeout)
         except Exception:  # httpcloak reports every network failure this way
             return 0
         if r.status_code != 200:

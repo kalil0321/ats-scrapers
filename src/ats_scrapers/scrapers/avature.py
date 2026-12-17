@@ -52,7 +52,6 @@ import itertools
 import json
 import logging
 import math
-import os
 import re
 import socket
 import threading
@@ -73,7 +72,13 @@ from ats_scrapers.fetch import (
     HostPacer,
     RetryExhaustedError,
     certificate_error,
+    client_options,
+    cloak_options,
+    cloak_request,
+    local_address,
     retry_after_seconds,
+    route_proxy,
+    uses_proxy,
 )
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._posting_detail import body_text, job_posting
@@ -324,7 +329,7 @@ _BROWSER_PACES_LOCK = threading.Lock()
 def _browser_pace(browser: CloudBrowser) -> _BrowserPace:
     """The pace of every page loaded from ``browser``'s addresses: those of
     its proxy, or of its provider."""
-    key = browser.proxy or type(browser).__name__
+    key = route_proxy(browser.proxy) or type(browser).__name__
     with _BROWSER_PACES_LOCK:
         pace = _BROWSER_PACES.get(key)
         if pace is None:
@@ -419,8 +424,7 @@ class _Board:
 
 @dataclass(eq=False)
 class _Route:
-    """A way out to the site: a proxy, or ``None`` for a direct connection,
-    and the pacer that spaces its requests."""
+    """A route to the site and the pacer that spaces its requests."""
 
     proxy: str | None
     pacer: Any
@@ -441,8 +445,12 @@ class _Route:
         return estimate(url) if estimate is not None else 0.0
 
     @property
+    def address(self) -> str | None:
+        return "" if self.direct else self.proxy
+
+    @property
     def proxied(self) -> bool:
-        return bool(self.proxy) or (not self.direct and _environment_proxy())
+        return uses_proxy(self.address)
 
 
 _BROWSER_HEADERS = {
@@ -529,7 +537,9 @@ class AvatureScraper(BaseScraper):
                     "detail_browsers must hold CloudBrowser instances, "
                     f"not {type(browser).__name__}"
                 )
-        self.detail_browsers = tuple(detail_browsers)
+        self.detail_browsers = tuple(
+            browser for browser in detail_browsers if local_address(browser.proxy) is None
+        )
         # The portal names no employer: without this, jobs take the tenant's
         # address ("Dpdhlgroup").
         self.company_name = (company_name or "").strip() or None
@@ -575,7 +585,7 @@ class AvatureScraper(BaseScraper):
         spares: list[_Route] = []
         if len(own) == 1:
             # An unset proxy is the environment's: ``""`` stays beside it.
-            taken = {"" if own[0].direct else own[0].proxy}
+            taken = {own[0].address}
             for address in addresses or ():
                 if address not in taken:
                     taken.add(address)
@@ -875,8 +885,6 @@ class AvatureScraper(BaseScraper):
     ) -> tuple[str, str]:
         """``(html, final URL)`` of one listing page. ``first`` is the board's
         first request, by default the one at offset 0."""
-        import httpcloak
-
         if first is None:
             first = offset == 0
         target = url or _search_url(base)
@@ -886,12 +894,11 @@ class AvatureScraper(BaseScraper):
             route = self._route_for(target)
             self._pace_sync(target, route)
             try:
-                response = httpcloak.get(
-                    target,
+                response = cloak_request(
+                    "GET", target, route.address,
                     params=None if url else _pagination_params(base, offset),
                     headers=_BROWSER_HEADERS,
                     timeout=self.timeout,
-                    **self._httpcloak_proxy(route),
                 )
             except Exception as exc:
                 if self._refused(route, None, switches):
@@ -978,7 +985,7 @@ class AvatureScraper(BaseScraper):
         with self._detail_lock:
             if route.cloak is None:
                 session = httpcloak.Session(
-                    timeout=max(1, math.ceil(self.timeout)), **self._httpcloak_proxy(route),
+                    timeout=max(1, math.ceil(self.timeout)), **cloak_options(route.address),
                 )
                 self._detail_finalizers.append(weakref.finalize(self, session.close))
                 route.cloak = session
@@ -991,8 +998,7 @@ class AvatureScraper(BaseScraper):
         with self._detail_lock:
             if route.http is None:
                 client = httpx.Client(
-                    timeout=self.timeout, follow_redirects=True, proxy=route.proxy,
-                    trust_env=not route.direct,
+                    timeout=self.timeout, follow_redirects=True, **client_options(route.address, sync=True),
                 )
                 self._detail_finalizers.append(weakref.finalize(self, client.close))
                 route.http = client
@@ -1007,14 +1013,11 @@ class AvatureScraper(BaseScraper):
         return response.text if response.status_code == 200 else None
 
     def _post_json_via_httpcloak_sync(self, url: str, body: dict[str, Any]):
-        import httpcloak
-
         route = self._route_for(url)
         self._pace_sync(url, route)
         try:
-            return httpcloak.post(
-                url, json=body, headers=_OPTIONS_HEADERS, timeout=self.timeout,
-                **self._httpcloak_proxy(route),
+            return cloak_request(
+                "POST", url, route.address, json=body, headers=_OPTIONS_HEADERS, timeout=self.timeout,
             )
         except Exception:
             return None
@@ -1027,10 +1030,6 @@ class AvatureScraper(BaseScraper):
         if route.pacer is not None:
             route.pacer.wait_sync(url)
 
-    @staticmethod
-    def _httpcloak_proxy(route: _Route) -> dict[str, str]:
-        return {"proxy": route.proxy} if route.proxy else {}
-
     async def _fetch_direct(self, base: str, company: str) -> list[Job]:
         async with contextlib.AsyncExitStack() as stack:
             clients: dict[int, httpx.AsyncClient] = {}
@@ -1039,8 +1038,7 @@ class AvatureScraper(BaseScraper):
                 """The listing's client through ``route``, opened on first use."""
                 if id(route) not in clients:
                     client = httpx.AsyncClient(
-                        timeout=self.timeout, follow_redirects=True, proxy=route.proxy,
-                        trust_env=not route.direct,
+                        timeout=self.timeout, follow_redirects=True, **client_options(route.address),
                     )
                     stack.push_async_callback(client.aclose)
                     clients[id(route)] = client
@@ -1224,9 +1222,9 @@ class AvatureScraper(BaseScraper):
     def _route_of(self, browser: CloudBrowser) -> _Route | None:
         """The paced route of the board ``browser``'s pages leave through. A
         spare is paced as the board's own route, not as its address."""
-        if browser.proxy:
+        if proxy := route_proxy(browser.proxy):
             for route in self._routes:
-                if route.proxy == browser.proxy and route.pacer is not None and not route.spare:
+                if route.proxy == proxy and route.pacer is not None and not route.spare:
                     return route
         return None
 
@@ -2496,17 +2494,6 @@ def _shown_date(value: str | None) -> datetime | None:
         except ValueError:
             continue
     return None
-
-
-def _environment_proxy() -> bool:
-    """Whether httpx would go through a proxy set in the environment.
-
-    Behind a proxy, a failed lookup may be the proxy's own name.
-    """
-    return any(
-        os.environ.get(name)
-        for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
-    )
 
 
 def _is_error_page(status: int, text: str) -> bool:

@@ -160,11 +160,10 @@ class ProgramathorScraper(BaseScraper):
             include_descriptions=include_descriptions,
             proxy=proxy,
         )
-        self.proxy_url = (
-            _resolve_proxy_url(proxy_url)
-            or _resolve_proxy_url(proxy)
-            or _resolve_proxy_url(os.environ.get("PROXY"))
-        )
+        address = proxy_url if proxy_url is not None else proxy
+        if address is None:
+            address = os.environ.get("PROXY")
+        self.proxy_url = "" if address == "" else _resolve_proxy_url(address)
         self.max_pages = max_pages
         self._routes: Routes | None = None
 
@@ -179,7 +178,7 @@ class ProgramathorScraper(BaseScraper):
                 "follow_redirects": True,
                 **client_options(address),
             }
-            if address:
+            if client_kwargs["proxy"]:
                 # Some residential-proxy providers terminate TLS with a
                 # CA chain that isn't always in the system trust store;
                 # the requests carry no PII so disabling verify is

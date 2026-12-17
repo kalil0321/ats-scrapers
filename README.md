@@ -100,6 +100,10 @@ Scrapers are async-first. In async code, or for concurrency, use
 `await scraper.afetch()`. The sync `fetch()` also works inside a running event
 loop (Jupyter, FastAPI) by running on a worker thread.
 
+For HTTP requests, use `local:<ip>` in `proxy` or `retry_routes` to connect
+directly from a local IPv4 or IPv6 address (for example, `local:2001:db8::1`).
+Browsers skip these routes.
+
 **Pages that need a browser.** A few Avature boards refuse every HTTP client
 and raise `ScraperError`. To read them, pass a `cloud_browser`. Browserbase,
 Browser Use, Kernel and Notte work out of the box with your own API key

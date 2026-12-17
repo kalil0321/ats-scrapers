@@ -658,7 +658,7 @@ class JobsChScraper(BaseScraper):
                 if route not in clients:
                     clients[route] = httpx.AsyncClient(
                         timeout=self.timeout, follow_redirects=True,
-                        proxy=route or None, trust_env=route != "",
+                        **fetch_layer.client_options(route),
                     )
                     stack.push_async_callback(clients[route].aclose)
                 return clients[route]

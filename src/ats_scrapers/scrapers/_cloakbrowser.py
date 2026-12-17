@@ -34,6 +34,7 @@ import os
 from typing import Any
 
 from ats_scrapers.exceptions import ScraperError
+from ats_scrapers.fetch import local_address
 
 log = logging.getLogger(__name__)
 
@@ -94,7 +95,7 @@ def proxy_from_env() -> dict[str, Any] | None:
     typically unset and cloakbrowser warms up directly.
     """
     raw = os.getenv("PROXY")
-    if not raw:
+    if not raw or local_address(raw) is not None:
         return None
     rest = raw.replace("http://", "").replace("https://", "")
     parts = rest.split(":")

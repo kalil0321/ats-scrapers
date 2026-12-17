@@ -37,6 +37,7 @@ from typing import Any
 
 from ats_scrapers.cloud_browser import CDPCloudBrowser
 from ats_scrapers.exceptions import ScraperError
+from ats_scrapers.fetch import route_proxy
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers import _cloakbrowser as cb
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -139,7 +140,7 @@ class TeslaScraper(BaseScraper):
 
     def _browser_proxy(self) -> str | dict[str, Any] | None:
         # cloakbrowser reads the credentials out of a proxy URL itself.
-        return self.proxy or cb.proxy_from_env()
+        return route_proxy(self.proxy) if self.proxy is not None else cb.proxy_from_env()
 
     async def _fetch_via_cloakbrowser(self) -> list[Job]:
         from cloakbrowser import launch_async
