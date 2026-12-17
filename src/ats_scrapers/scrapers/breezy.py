@@ -27,32 +27,57 @@ This scraper uses only the public unauthenticated endpoint.
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, ClassVar
+from urllib.parse import urlsplit
 
 from ats_scrapers import fetch as fetch_layer
-from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
+from ats_scrapers.exceptions import (
+    CompanyNotFoundError,
+    DetailFetchError,
+    PostingClosedError,
+    ScraperError,
+)
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._company_website import company_website
-from ats_scrapers.scrapers._htmltree import parse_html
+from ats_scrapers.scrapers._details import (
+    detail_request,
+    response_error,
+    stated_pay,
+    transport_error,
+    with_known,
+)
+from ats_scrapers.scrapers._htmltree import parse_html, visible_html
 from ats_scrapers.scrapers._job_places import (
     distinct_places,
     job_location,
     places_text,
     workplace_type,
 )
-from ats_scrapers.scrapers._posting_detail import body_text, job_posting
+from ats_scrapers.scrapers._posting_detail import (
+    body_text,
+    closure_conflict,
+    fill_pay_units,
+    job_posting,
+)
+from ats_scrapers.scrapers._sitemap_postings import fill_posting
 from ats_scrapers.scrapers._slug import require_host_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
     from typing import Any
 
+    import httpx
+
     from ats_scrapers.fetch import Fetcher
-    from ats_scrapers.models import JobLocation, WorkplaceType
+    from ats_scrapers.models import EmploymentType, JobLocation, WorkplaceType
     from ats_scrapers.scrapers._htmltree import Node
 
 API_TEMPLATE = "https://{slug}.breezy.hr/json"
+_POSTING_PATH = re.compile(r"/p/([a-f0-9]{12}(?:[a-f0-9]{2})?)(?:-[^/]+)?/?")
+_POSITION_ID = re.compile(r'\bvar positionId\s*=\s*"([^"]*)"')
+_CLOSED_NOTICE = "Position Closed Sorry, this position is no longer accepting candidates."
 _WEBSITE_LABEL = "%HEADER_COMPANY_WEBSITE%"
 # Per-tenant concurrent detail-page fetches. Tenants are usually
 # small (<50 jobs). Keep this low — Breezy fronts every tenant on a
@@ -74,7 +99,7 @@ _LISTING_HANDLED = _REDIRECT_STATUSES | {403}
 # listing-derived row.
 _DETAIL_HANDLED = frozenset(range(400, 600))
 
-_TYPE_MAP = {
+_TYPE_MAP: dict[str, EmploymentType] = {
     "fullTime": "FULL_TIME",
     "partTime": "PART_TIME",
     "contract": "CONTRACT",
@@ -109,6 +134,36 @@ class BreezyScraper(BaseScraper):
         )
         self.company_slug = require_host_label(company_slug, provider="BreezyScraper")
 
+    def get_details(self, job: Job) -> Job:
+        """Read one position page and return a filled copy of ``job``.
+
+        Raise PostingClosedError for a 404 naming this position with Breezy's
+        "Position Closed" notice. Other failed reads raise DetailFetchError.
+        One request, no retry.
+        """
+        url = str(job.url)
+        response = None
+        try:
+            parts = urlsplit(url)
+            match = _POSTING_PATH.fullmatch(parts.path)
+            if (
+                parts.scheme != "https"
+                or parts.netloc != f"{self.company_slug.lower()}.breezy.hr"
+                or not match
+                or match[1] != job.ats_id
+            ):
+                raise DetailFetchError(
+                    f"Breezy job URL does not identify this position: {url}", status_code=None, url=url,
+                )
+            response = detail_request(self, url, follow_redirects=False, preserve_status=True)
+            return _read_position(job, url, match.group(1), response)
+        except (DetailFetchError, PostingClosedError):
+            raise
+        except Exception as exc:
+            if response is None:
+                raise transport_error("Breezy", url, exc) from exc
+            raise response_error("Breezy", url, response, reason="a malformed position") from exc
+
     def get_description(self, job: Job) -> str | None:
         if job.description:
             return job.description
@@ -139,7 +194,7 @@ class BreezyScraper(BaseScraper):
             if not isinstance(item, dict):
                 continue
             job = self._parse_position(item)
-            if job is None or job.ats_id in seen:
+            if job is None or not job.ats_id or job.ats_id in seen:
                 continue
             seen.add(job.ats_id)
             jobs.append(job)
@@ -171,15 +226,9 @@ class BreezyScraper(BaseScraper):
                 return
         if response.status_code != 200:
             return
-        root = parse_html(response.text)
-        description = _extract_description(response.text, root)
-        if description:
-            job.description = description[:25_000]
-        website = company_website(_website_link(root))
-        if website is not None:
-            job.company_website = website
+        _apply_detail(job, response.text)
 
-    async def _fetch_listing(self, fetch: Fetcher) -> list[dict[str, Any]]:
+    async def _fetch_listing(self, fetch: Fetcher) -> object:
         url = API_TEMPLATE.format(slug=self.company_slug)
         # The Fetcher covers 404/429/5xx and network retries; redirects
         # and the 403-means-rate-limited quirk are handled here. The 403
@@ -239,11 +288,7 @@ class BreezyScraper(BaseScraper):
         employment_type = _TYPE_MAP.get(str(type_id)) if type_id else None
 
         company_info = item.get("company") or {}
-        company_name = (
-            company_info.get("name")
-            if isinstance(company_info, dict) and company_info.get("name")
-            else self.company_slug
-        )
+        company_name = company_info.get("name") if isinstance(company_info, dict) else None
 
         raw: dict[str, Any] = {}
         for k in ("category", "experience", "education", "tags"):
@@ -255,7 +300,7 @@ class BreezyScraper(BaseScraper):
         return Job(
             url=url,
             title=title,
-            company=company_name,
+            company=company_name or self.company_slug,
             ats_type=ATSType.BREEZY,
             ats_id=ats_id,
             location=places_text(_format_location(item.get("location")), places),
@@ -295,6 +340,62 @@ def _breezy_places(item: dict[str, Any]) -> tuple[list[JobLocation] | None, Work
         value = details.get("value") if isinstance(details, dict) else None
         modes.add(workplace_type("remote" if value == "remote-location" else value))
     return distinct_places(locations), modes.pop() if len(modes) == 1 else None
+
+
+def _read_position(job: Job, url: str, reference: str, response: httpx.Response) -> Job:
+    if response.status_code not in (200, 404) or "cf-mitigated" in response.headers:
+        raise response_error("Breezy", url, response)
+    root, scripts = visible_html(response.text)
+    posting = job_posting(response.text)
+    if not _names_position(root, scripts, reference, url):
+        raise response_error("Breezy", url, response, reason="a page without this position")
+    if response.status_code == 404:
+        if not posting and not closure_conflict(root) and any(
+            "application-confirmed" in node.classes and node.text() == _CLOSED_NOTICE
+            for node in root.walk()
+        ):
+            raise PostingClosedError(f"Breezy position {url} is closed")
+        raise response_error("Breezy", url, response)
+    read = Job(
+        url=job.url, ats_id=reference, ats_type=job.ats_type,
+        title=job.title, company=job.company, fetched_at=datetime.now(UTC),
+    )
+    if posting:
+        identifier = posting.get("identifier")
+        if not isinstance(identifier, dict) or identifier.get("value") != reference:
+            raise response_error("Breezy", url, response, reason="a different position")
+        fill_posting(read, posting, job.company)
+        fill_pay_units(read, posting)
+    _apply_detail(read, response.text, root)
+    if not read.description:
+        raise response_error("Breezy", url, response, reason="a position without a description")
+    return with_known(read, job, stated=stated_pay(read))
+
+
+def _names_position(root: Node, scripts: str, reference: str, url: str) -> bool:
+    """The title in a position URL can change. Match the board and id."""
+    if _POSITION_ID.findall(scripts) != [reference]:
+        return False
+    links = [
+        node.attrs.get("href") for node in root.walk()
+        if node.tag == "link" and node.attrs.get("rel") == "canonical"
+    ]
+    if len(links) != 1 or not links[0]:
+        return False
+    parts = urlsplit(links[0])
+    match = _POSTING_PATH.fullmatch(parts.path)
+    return (
+        parts.scheme == "https" and parts.netloc == urlsplit(url).netloc
+        and match is not None and match[1] == reference
+    )
+
+
+def _apply_detail(job: Job, page: str, root: Node | None = None) -> None:
+    root = root or parse_html(page)
+    if description := _extract_description(page, root):
+        job.description = description[:25_000]
+    if website := company_website(_website_link(root)):
+        job.company_website = website
 
 
 def _extract_description(html: str, root: Node | None = None) -> str | None:

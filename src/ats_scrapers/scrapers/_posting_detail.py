@@ -8,12 +8,14 @@ import json
 import re
 from typing import TYPE_CHECKING, Any
 
+from ats_scrapers.models import normalize_compensation_period
 from ats_scrapers.scrapers._htmltree import parse_html
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from ats_scrapers.models import Job
+    from ats_scrapers.scrapers._htmltree import Node
 
 # The type is an attribute value, so its "+" may be written as a character
 # reference (``ld&#x2B;json``).
@@ -21,6 +23,46 @@ _LD_SCRIPT = re.compile(
     r"""<script\b[^>]*\stype\s*=\s*["']application/ld(?:\+|&#x2B;|&#43;|&plus;)json["'][^>]*>(.*?)</script\s*>""",
     re.IGNORECASE | re.DOTALL,
 )
+
+_CONFLICT = re.compile(
+    r"\bon[ -]hold\b|\bpaused\b|maintenance|temporarily unavailable|service unavailable|"
+    r"just a moment|access denied|checking your browser|verify (?:that )?you|"
+    r"captcha|challenge|security check|apply (?:now|for this)|submit application|"
+    r"(?:position|job) is (?:still )?open|(?:now|still) accepting applications",
+    re.IGNORECASE,
+)
+
+
+def closure_conflict(root: Node) -> bool:
+    """A hold, a block or a live application makes a closure notice inconclusive."""
+    if _CONFLICT.search(root.text()):
+        return True
+    for node in root.walk():
+        labels = {node.attrs.get("id", ""), *node.classes}
+        if labels & {"description", "job-description", "job_description", "job-title", "job_title"}:
+            return True
+        if any("challenge" in label or "captcha" in label for label in labels):
+            return True
+        if node.tag == "form" or (node.tag == "h1" and node.text() != "Position Closed"):
+            return True
+        if node.tag == "h2" and "company-name" not in labels:
+            return True
+        if node.tag in {"a", "button"} and node.text().lower().startswith("apply"):
+            return True
+    return False
+
+
+def fill_pay_units(job: Job, posting: dict[str, Any]) -> None:
+    """A posting can state new pay units without giving an amount."""
+    salary = posting.get("baseSalary")
+    if not isinstance(salary, dict):
+        return
+    currency = salary.get("currency")
+    if job.salary_currency is None and isinstance(currency, str) and len(currency.strip()) == 3:
+        job.salary_currency = currency.strip().upper()
+    amount = salary.get("value")
+    if job.salary_period is None and isinstance(amount, dict):
+        job.salary_period = normalize_compensation_period(amount.get("unitText"))
 
 
 def job_posting(page: str) -> dict[str, Any]:
