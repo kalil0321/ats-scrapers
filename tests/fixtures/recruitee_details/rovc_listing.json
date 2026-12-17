@@ -1,0 +1,40 @@
+{
+  "offers": [
+    {
+      "id": 2676819,
+      "careers_url": "https://freelancebijrovc.nl/o/freelance-trainer-nen-3140",
+      "title": "Freelance trainer NEN 3140",
+      "employment_type_code": "freelance"
+    },
+    {
+      "id": 2676464,
+      "careers_url": "https://freelancebijrovc.nl/o/freelance-trainer-nen-3840",
+      "title": "Freelance trainer NEN 3840",
+      "employment_type_code": "freelance"
+    },
+    {
+      "id": 2666305,
+      "careers_url": "https://freelancebijrovc.nl/o/freelance-trainer-klimaattechniek",
+      "title": "Freelance trainer Klimaattechniek",
+      "employment_type_code": "freelance"
+    },
+    {
+      "id": 2651166,
+      "careers_url": "https://freelancebijrovc.nl/o/freelance-trainer-f-gassen",
+      "title": "Freelance trainer F-gassen",
+      "employment_type_code": "freelance",
+      "tags": [
+        "Freelance"
+      ]
+    },
+    {
+      "id": 2046365,
+      "careers_url": "https://freelancebijrovc.nl/o/freelance-trainer-atex-engelstalig",
+      "title": "Freelance trainer Atex (Engelstalig)",
+      "employment_type_code": "freelance",
+      "tags": [
+        "Freelance"
+      ]
+    }
+  ]
+}

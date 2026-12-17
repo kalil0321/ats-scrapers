@@ -168,9 +168,15 @@ def detail_request(
         ) as client:
             return client.request(method, url, headers=merged)
     except Exception as exc:
-        if not received:
+        if not preserve_status:
             raise
-        raise response_error(scraper.ats.value, url, received[-1], reason="an unreadable response") from exc
+        # A transport can raise for status before the response hook runs.
+        failed = getattr(exc, "response", None)
+        if failed is None and received:
+            failed = received[-1]
+        if failed is None:
+            raise
+        raise response_error(scraper.ats.value, url, failed, reason="an unreadable response") from exc
 
 
 def _text(response: Any) -> str | None:

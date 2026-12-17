@@ -100,6 +100,15 @@ def test_an_async_only_transport_is_left_to_its_loop(httpx_mock) -> None:
     assert transport.requests == []
 
 
+def test_detail_request_propagates_httpx_decoding_errors_by_default(httpx_mock) -> None:
+    httpx_mock.add_response(
+        url=URL, status_code=503, headers={"Content-Encoding": "gzip"}, stream=httpx.ByteStream(b"broken")
+    )
+
+    with pytest.raises(httpx.DecodingError):
+        detail_request(_Scraper("acme"), URL)
+
+
 class _RecordingClient:
     """Stands in for ``httpx.Client`` and keeps the arguments it was built with."""
 

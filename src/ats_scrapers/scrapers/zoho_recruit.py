@@ -32,10 +32,21 @@ from urllib.parse import urljoin, urlparse
 
 from pydantic import HttpUrl
 
-from ats_scrapers.exceptions import CompanyNotFoundError, PostingClosedError, ScraperError
+from ats_scrapers.exceptions import (
+    CompanyNotFoundError,
+    DetailFetchError,
+    PostingClosedError,
+    ScraperError,
+)
 from ats_scrapers.models import ATSType, EmploymentType, Job
+from ats_scrapers.scrapers._details import (
+    detail_request,
+    response_error,
+    transport_error,
+    with_known,
+)
 from ats_scrapers.scrapers._engagement import engagement_from_label
-from ats_scrapers.scrapers._htmltree import parse_html
+from ats_scrapers.scrapers._htmltree import Node, parse_html
 from ats_scrapers.scrapers._public_page import REDIRECTS
 from ats_scrapers.scrapers._slug import require_http_url
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -89,6 +100,18 @@ _HTML_TAG_RE = re.compile(r"<[a-zA-Z/][^>]*>")
 # first ``>`` outside quotes.
 _INPUT_TAG_RE = re.compile(r"""<input\b(?:[^>"']|"[^"]*"|'[^']*')*>""")
 _MISSING_PAGE_RE = re.compile(r"<title>\s*Page does not exist\s*</title>", re.IGNORECASE)
+_HIDDEN_STYLE = re.compile(
+    r"display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|content-visibility\s*:\s*hidden",
+    re.I,
+)
+_CONFLICT = re.compile(
+    r"on[ -]hold|paused|temporar|try again|just a moment|captcha|challenge|"
+    r"\bzoho(?: recruit)? is (?:currently )?(?:under|undergoing|performing) (?:scheduled )?maintenance\b|"
+    r"verify (?:that )?you|checking your browser|access denied|apply|applications? (?:are )?open",
+    re.I,
+)
+_MAINTENANCE_STATUS = re.compile(r"(?:scheduled )?maintenance (?:is )?(?:in progress|underway)[.!]?", re.I)
+_CHALLENGE_WIDGET = re.compile(r"captcha|cf-turnstile|cf-chl-|challenge-form", re.I)
 # The notice a job page shows in place of a closed job, in the languages of
 # the sites, as ``_sorry_notice`` reads it.
 _CLOSED_NOTICES = frozenset({
@@ -134,7 +157,7 @@ class ZohoRecruitScraper(BaseScraper):
 
     async def afetch(self) -> list[Job]:
         async with self._fetcher() as fetch:
-            page = await _get_page(fetch, self.portal_url)
+            page, listing_url = await _get_page(fetch, self.portal_url)
             postings = _hidden_json(page, "jobs")
             if not isinstance(postings, list):
                 if _MISSING_PAGE_RE.search(page):
@@ -154,15 +177,66 @@ class ZohoRecruitScraper(BaseScraper):
             company = (
                 self.company_name or _company_name(page) or _tenant(self.portal_url)
             )
+            # Stored jobs may carry only their URL to identify the serving portal.
+            served = urlparse(listing_url)
+            portal_url = f"{served.scheme}://{served.netloc}{served.path.rstrip('/')}"
             jobs = [
                 job
                 for item in postings
                 if isinstance(item, dict)
-                and (job := self._parse_job(item, company)) is not None
+                and (job := self._parse_job(item, company, portal_url)) is not None
             ]
             if self.include_descriptions:
                 jobs = await self._add_missing_descriptions(fetch, jobs)
         return jobs
+
+    def get_details(self, job: Job) -> Job:
+        """Read the posting's own URL once, without following redirects.
+
+        Zoho's unavailable notice is board-relative. Another tenant can
+        show it for a live id. It raises :class:`PostingClosedError`. Other
+        failures raise :class:`DetailFetchError`.
+        """
+        url = str(job.url)
+        response = None
+        try:
+            match = re.fullmatch(rf"{re.escape(self.portal_url)}/([1-9][0-9]*)(?:/[^/?#]+)?/?(?:[?#].*)?", url)
+            if not match or job.ats_id not in (None, match[1]):
+                raise DetailFetchError(
+                    f"Zoho Recruit job URL does not name this posting on {self.portal_url}",
+                    status_code=None,
+                    url=url,
+                )
+            response = detail_request(self, url, follow_redirects=False, preserve_status=True)
+            if response.status_code != 200:
+                raise response_error("Zoho Recruit", url, response)
+            page = response.text
+            if "\ufffd" in page:
+                raise response_error("Zoho Recruit", url, response, reason="an unreadable page")
+            record = _job_page_record(page, single=True)
+            if record is None and not _missing_page(page) and _visible_sorry_notice(page) in _CLOSED_NOTICES:
+                raise PostingClosedError(f"Zoho Recruit job page {url} says the job is no longer available")
+            if (
+                record is None
+                or str(record.get("id")) != match[1]
+                or "error" in record
+                or "errors" in record
+                or ("Publish" in record and record["Publish"] is not True)
+            ):
+                raise response_error("Zoho Recruit", url, response, reason="a page without this posting")
+            read = self._parse_job(record, self.company_name or job.company, self.portal_url)
+            if read is None:
+                raise response_error("Zoho Recruit", url, response, reason="no published posting")
+            if isinstance(record.get("Remote_Job"), bool):
+                read.is_remote = record["Remote_Job"]
+            stated = {"employment_type", "engagement_type", "commitment"} if "Job_Type" in record else set()
+            return with_known(read, job, stated=stated)
+        except (PostingClosedError, DetailFetchError):
+            raise
+        except Exception as exc:
+            if response is None:
+                raise transport_error("Zoho Recruit", url, exc) from exc
+            raise response_error("Zoho Recruit", url, response, reason="an unreadable response") from exc
 
     def get_description(self, job: Job) -> str | None:
         """The text of ``job`` from its page, which also gives ``job`` its
@@ -215,7 +289,8 @@ class ZohoRecruitScraper(BaseScraper):
         await asyncio.gather(*(fill(job) for job in jobs if not job.description))
         return [job for job in jobs if job.ats_id not in closed]
 
-    def _parse_job(self, item: dict[str, Any], company: str) -> Job | None:
+    @staticmethod
+    def _parse_job(item: dict[str, Any], company: str, portal_url: str) -> Job | None:
         ats_id = str(item.get("id") or "").strip()
         title = _text(item.get("Posting_Title")) or _text(item.get("Job_Opening_Name"))
         if not ats_id or not title or item.get("Publish") is False:
@@ -230,7 +305,7 @@ class ZohoRecruitScraper(BaseScraper):
         if industry := _text(item.get("Industry")):
             raw["industry"] = industry
         return Job(
-            url=HttpUrl(f"{self.portal_url}/{ats_id}"),
+            url=HttpUrl(f"{portal_url}/{ats_id}"),
             title=title,
             company=company,
             ats_type=ATSType.ZOHO_RECRUIT,
@@ -282,15 +357,15 @@ def _is_ip(host: str) -> bool:
     return True
 
 
-async def _get_page(fetch: Fetcher, url: str) -> str:
-    """The page at ``url``. A fetcher built without following redirects gets
+async def _get_page(fetch: Fetcher, url: str) -> tuple[str, str]:
+    """The page and its final URL. A fetcher built without following redirects gets
     those that stay on the host followed here; one to another host is a site
     that moved."""
     host = urlparse(url).hostname
     for _ in range(OWN_HOST_REDIRECTS + 1):
         response = await fetch.request("GET", url, handled=REDIRECTS)
         if response.status_code not in REDIRECTS:
-            return response.text
+            return response.text, response.url or url
         location = next((v for k, v in response.headers.items() if k.lower() == "location"), "")
         target = urljoin(url, location)
         parts = urlparse(target)
@@ -319,7 +394,7 @@ def _hidden_json(page: str, element_id: str) -> Any:
 async def _read_job_page(fetch: Fetcher, url: str) -> dict[str, Any] | None:
     """The job behind a job page; a page that is gone is not found, and one
     that says the job is no longer available is closed."""
-    page = await _get_page(fetch, url)
+    page, _ = await _get_page(fetch, url)
     record = _job_page_record(page)
     if record is not None:
         return record
@@ -334,20 +409,98 @@ async def _read_job_page(fetch: Fetcher, url: str) -> dict[str, Any] | None:
 
 
 def _sorry_notice(page: str) -> str | None:
-    """The notice a page shows in place of its content (the heading under
-    the apology of its ``sorry-block``), or ``None``."""
+    """Listing and description reads use the first apology heading regardless of CSS."""
     if "sorry-block" not in page:
         return None
     block = next(
         (node for node in parse_html(page).walk() if "sorry-block" in node.classes), None
     )
     notice = block.find("h4") if block is not None else None
-    if notice is None:
+    return _notice_text(notice) if notice is not None else None
+
+
+def _notice_text(heading: Node) -> str:
+    return " ".join(heading.text().replace("\u2019", "'").split()).casefold()
+
+
+def _hidden(node: Node) -> bool:
+    return (
+        node.tag in {"script", "template", "noscript"}
+        or (node.tag == "input" and node.attrs.get("type", "").lower() == "hidden")
+        or (node.tag == "dialog" and "open" not in node.attrs)
+        or "hidden" in node.attrs
+        or "inert" in node.attrs
+        or "hidden" in node.classes
+        or "d-none" in node.classes
+        or node.attrs.get("aria-hidden", "").strip().lower() == "true"
+        or bool(_HIDDEN_STYLE.search(node.attrs.get("style", "")))
+    )
+
+
+def _missing_page(page: str) -> bool:
+    if "page does not exist" not in page.lower():
+        return False
+    root = parse_html(page)
+    for tag in ("html", "head"):
+        root = next((n for n in root.children if isinstance(n, Node) and n.tag == tag), root)
+        if _hidden(root):
+            return False
+    return any(
+        isinstance(node, Node) and node.tag == "title" and not _hidden(node)
+        and node.text().casefold() == "page does not exist"
+        for node in root.children
+    )
+
+
+def _visible_sorry_notice(page: str) -> str | None:
+    """Only get_details requires an unambiguous, visible apology page."""
+    if "sorry-block" not in page:
         return None
-    return " ".join(notice.text().replace("\u2019", "'").split()).casefold()
+    root = parse_html(page)
+    blocks = []
+    for node in root.walk():
+        if _hidden(node):
+            node.children.clear()
+        elif node.tag == "style":
+            # Without a CSS cascade, a rule hiding the notice is ambiguous.
+            css = "".join(text for text in node.children if isinstance(text, str))
+            if _HIDDEN_STYLE.search(css):
+                return None
+        elif node.tag == "title":
+            if node.text().casefold().rstrip(".") == "just a moment":
+                return None
+            node.children.clear()
+        elif (
+            node.tag in {"form", "button", "iframe", "h1"}
+            or node.attrs.get("property") == "og:url"
+            or _CHALLENGE_WIDGET.search(node.attrs.get("id", ""))
+            or _CHALLENGE_WIDGET.search(node.attrs.get("class", ""))
+        ):
+            return None
+        elif "sorry-block" in node.classes:
+            blocks.append(node)
+    if len(blocks) != 1:
+        return None
+    block = blocks[0]
+    headings = [node for node in block.walk() if node.tag == "h4"]
+    if len(headings) != 1:
+        return None
+    notice = _notice_text(headings[0])
+    if notice in _CLOSED_NOTICES:
+        if head := root.find("head"):
+            head.children.clear()
+        text = root.text()
+        if any(
+            node.attrs.get("role") in {"alert", "status"} and _MAINTENANCE_STATUS.fullmatch(node.text())
+            for node in block.walk()
+        ):
+            return None
+        if text != block.text() or _CONFLICT.search(text):
+            return None
+    return notice
 
 
-def _job_page_record(page: str) -> dict[str, Any] | None:
+def _job_page_record(page: str, *, single: bool = False) -> dict[str, Any] | None:
     """The job a job page was rendered from, or ``None``.
 
     The page holds it as ``JSON.parse('[{...}]')``, a JavaScript string.
@@ -360,7 +513,7 @@ def _job_page_record(page: str) -> dict[str, Any] | None:
         except ValueError:
             continue
         if isinstance(records, list) and records and isinstance(records[0], dict):
-            return records[0]
+            return records[0] if not single or len(records) == 1 else None
     return None
 
 
