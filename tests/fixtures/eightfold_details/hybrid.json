@@ -1,0 +1,17 @@
+{
+  "status": 200,
+  "error": {
+    "message": ""
+  },
+  "data": {
+    "id": 1125899907745893,
+    "name": "Customer Fulfillment Specialist - 12 Months Term",
+    "workLocationOption": "hybrid",
+    "displayJobId": "3658",
+    "positionUrl": "/careers/job/1125899907745893",
+    "atsJobId": "3658",
+    "standardizedLocations": [
+      "Calgary, AB, CA"
+    ]
+  }
+}

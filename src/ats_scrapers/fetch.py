@@ -295,8 +295,10 @@ def cloak_request(
     options = cloak_options(address)
     if not follow_redirects:
         options["allow_redirects"] = False
-    # Only Session accepts local_address. Redirects are also a session setting.
+    # Only Session accepts local_address. Redirects and retries are session settings.
     if "local_address" in options:
+        if "retry" in kwargs:
+            options["retry"] = kwargs.pop("retry")
         with closing(httpcloak.Session(**options)) as session:
             send = session.get if method == "GET" else session.post
             return send(url, **kwargs)

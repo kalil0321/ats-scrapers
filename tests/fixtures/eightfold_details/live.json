@@ -1,0 +1,20 @@
+{
+  "status": 200,
+  "error": {
+    "message": ""
+  },
+  "data": {
+    "id": 1125899907745731,
+    "displayJobId": "3643",
+    "name": "Director, Structuring & Execution",
+    "standardizedLocations": [
+      "Calgary, AB, CA"
+    ],
+    "postedTs": 1797456070,
+    "department": "Capital Markets",
+    "workLocationOption": "onsite",
+    "atsJobId": "3643",
+    "jobDescription": "<p dir=\"ltr\">At ATB, we exist to make it possible for our clients, team members and communities.</p>",
+    "positionUrl": "/careers/job/1125899907745731"
+  }
+}

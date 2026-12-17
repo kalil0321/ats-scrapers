@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import copy
-from contextlib import closing
 from typing import TYPE_CHECKING, Any
 
 import httpx
 
 from ats_scrapers.exceptions import DetailFetchError
-from ats_scrapers.fetch import borrowed_transport, client_options, cloak_options, proxy_url_from_env
+from ats_scrapers.fetch import borrowed_transport, client_options, proxy_url_from_env
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Callable, Collection
 
     from ats_scrapers.models import Job
     from ats_scrapers.scrapers.base import BaseScraper
@@ -110,47 +109,26 @@ def detail_request(
     follow_redirects: bool = True,
     connect_timeout: float | None = None,
     preserve_status: bool = False,
-    use_httpcloak: bool = False,
+    send: Callable[[httpx.Request, str | None, bool], httpx.Response] | None = None,
 ) -> httpx.Response:
-    """Send one detail request on ``scraper``'s route: its transport, else its
-    address, else the address the environment names (``""`` is a direct route).
+    """Send one detail request using the synchronous transport or configured route.
     Request headers override ``default_headers`` regardless of case.
 
     With ``preserve_status``, a failure reading a response raises
     ``DetailFetchError`` with its status. Transport errors propagate.
 
-    An async-only transport belongs to the event loop it was made for (see
-    ``BaseScraper.transport``), so this synchronous read never drives it: it
-    uses the configured route instead. A scraper pinned to httpcloak sends
-    through that client on its route.
+    An explicit ``send`` handles the request, route and redirect policy.
+    Async-only transports stay on the event loop that owns them.
     """
     merged = httpx.Headers(type(scraper).default_headers or {})
     merged.update(headers or {})
-    if use_httpcloak:
-        import httpcloak  # type: ignore[import-untyped]
-
-        proxy = scraper.proxy if scraper.proxy is not None else proxy_url_from_env()
-        route = cloak_options(proxy)
-        route.update(allow_redirects=follow_redirects, retry=0)
-        if "local_address" in route:
-            with closing(httpcloak.Session(**route)) as session:
-                answer = session.request(method, url, headers=dict(merged), timeout=scraper.timeout)
-        else:
-            answer = httpcloak.request(method, url, headers=dict(merged), timeout=scraper.timeout, **route)
-        try:
-            response = httpx.Response(answer.status_code, text=answer.text)
-            for name, value in (getattr(answer, "headers", None) or {}).items():
-                response.headers[name] = value if isinstance(value, str) else ", ".join(value)
-            response.encoding = "utf-8"
-            return response
-        except Exception as exc:
-            raise response_error(scraper.ats.value, url, answer, reason="an unreadable response") from exc
-
     transport = scraper.transport
-    if isinstance(transport, httpx.BaseTransport):
+    if send is None and isinstance(transport, httpx.BaseTransport):
         options: dict[str, Any] = {"transport": borrowed_transport(transport)}
     else:
         proxy = scraper.proxy if scraper.proxy is not None else proxy_url_from_env()
+        if send is not None:
+            return send(httpx.Request(method, url, headers=merged), proxy, follow_redirects)
         options = client_options(proxy, sync=True)
 
     timeout: float | httpx.Timeout = scraper.timeout
@@ -159,7 +137,10 @@ def detail_request(
     received: list[httpx.Response] = []
     if preserve_status:
         # HTTPX parses Location even with redirects off. Each hop has its own status.
-        options["event_hooks"] = {"request": [lambda _: received.clear()], "response": [received.append]}
+        options["event_hooks"] = {
+            "request": [lambda _: received.clear()],
+            "response": [received.append],
+        }
     try:
         with httpx.Client(
             timeout=timeout,
@@ -177,6 +158,26 @@ def detail_request(
         if failed is None:
             raise
         raise response_error(scraper.ats.value, url, failed, reason="an unreadable response") from exc
+
+
+def httpcloak_response(
+    source: str, request: httpx.Request, answer: Any, *, binary: bool = False,
+) -> httpx.Response:
+    """Keep the original bytes for JSON and the client's decoded text for HTML."""
+    try:
+        if binary:
+            content = getattr(answer, "content", None)
+            return httpx.Response(
+                answer.status_code, request=request,
+                content=content if isinstance(content, bytes) else answer.text,
+            )
+        response = httpx.Response(answer.status_code, request=request, text=answer.text)
+        for name, value in (getattr(answer, "headers", None) or {}).items():
+            response.headers[name] = value if isinstance(value, str) else ", ".join(value)
+        response.encoding = "utf-8"
+        return response
+    except Exception as exc:
+        raise response_error(source, str(request.url), answer, reason="an unreadable response") from exc
 
 
 def _text(response: Any) -> str | None:

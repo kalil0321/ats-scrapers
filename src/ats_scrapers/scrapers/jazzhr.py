@@ -53,7 +53,7 @@ from ats_scrapers.exceptions import (
     PostingClosedError,
     ScraperError,
 )
-from ats_scrapers.fetch import client_options, cloak_request
+from ats_scrapers.fetch import client_options, cloak_options, cloak_request
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._company_website import (
     jsonld_organization_url,
@@ -61,6 +61,7 @@ from ats_scrapers.scrapers._company_website import (
 )
 from ats_scrapers.scrapers._details import (
     detail_request,
+    httpcloak_response,
     response_error,
     stated_pay,
     transport_error,
@@ -202,7 +203,7 @@ class JazzHRScraper(BaseScraper):
             url = CAREER_URL_TEMPLATE.format(host=parts.netloc, id=match[1])
             response = detail_request(
                 self, url, follow_redirects=False, preserve_status=True,
-                use_httpcloak=self.client_kind == "httpcloak",
+                send=self._cloak_detail if self.client_kind == "httpcloak" else None,
             )
             return _read_posting(job, url, response)
         except (DetailFetchError, PostingClosedError):
@@ -342,6 +343,21 @@ class JazzHRScraper(BaseScraper):
                 f"{response.status_code}"
             )
         return str(response.text), getattr(response, "url", None)
+
+    def _cloak_detail(
+        self, request: httpx.Request, proxy: str | None, follow_redirects: bool,
+    ) -> httpx.Response:
+        import httpcloak
+
+        route = cloak_options(proxy)
+        route.update(allow_redirects=follow_redirects, retry=0)
+        url, headers = str(request.url), dict(request.headers)
+        if "local_address" in route:
+            with contextlib.closing(httpcloak.Session(**route)) as session:
+                response = session.request(request.method, url, headers=headers, timeout=self.timeout)
+        else:
+            response = httpcloak.request(request.method, url, headers=headers, timeout=self.timeout, **route)
+        return httpcloak_response("JazzHR", request, response)
 
     # --- parsing --------------------------------------------------------
 

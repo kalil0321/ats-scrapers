@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import httpx
@@ -12,7 +13,7 @@ import pytest
 from ats_scrapers.exceptions import DetailFetchError
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers import _details
-from ats_scrapers.scrapers._details import detail_request, with_known
+from ats_scrapers.scrapers._details import detail_request, httpcloak_response, with_known
 from ats_scrapers.scrapers.base import BaseScraper
 
 URL = "https://jobs.example.com/job/1"
@@ -107,6 +108,38 @@ def test_detail_request_propagates_httpx_decoding_errors_by_default(httpx_mock) 
 
     with pytest.raises(httpx.DecodingError):
         detail_request(_Scraper("acme"), URL)
+
+
+def test_a_transport_status_error_propagates_by_default() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, request=request, text="Slow down").raise_for_status()
+
+    scraper = _Scraper("acme", transport=httpx.MockTransport(handler))
+    with pytest.raises(httpx.HTTPStatusError) as caught:
+        detail_request(scraper, URL)
+
+    assert caught.value.response.text == "Slow down"
+
+
+def test_httpcloak_keeps_decoded_text_and_challenge_headers() -> None:
+    answer = SimpleNamespace(
+        status_code=410, text="Zürich", content=b"Z\xfcrich",
+        headers={"Content-Type": "text/html; charset=latin-1", "cf-mitigated": ["challenge"]},
+    )
+    response = httpcloak_response("JazzHR", httpx.Request("GET", URL), answer)
+
+    assert response.status_code == 410
+    assert response.text == "Zürich"
+    assert response.headers["cf-mitigated"] == "challenge"
+
+
+def test_httpcloak_preserves_json_bytes_and_request_url() -> None:
+    answer = SimpleNamespace(status_code=200, content=b'{"id":"\xff"}', text='{"id":"replacement"}')
+    response = httpcloak_response("Eightfold", httpx.Request("GET", URL), answer, binary=True)
+
+    assert str(response.url) == URL
+    with pytest.raises(UnicodeDecodeError):
+        response.json()
 
 
 class _RecordingClient:
