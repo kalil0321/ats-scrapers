@@ -223,6 +223,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 - EURES can now read more than 10,000 changed vacancies in a single region.
   It checks the coverage of narrower queries, varies the page size for
   large batches with one timestamp and retries a failed page after a pause.
+  If a batch moves during these checks, the scraper rereads just that
+  part of the search before reporting an incomplete update.
 
 - ReachMee: a Norwegian open application (`Åpen søknad`) is left out, as a
   Swedish one is.

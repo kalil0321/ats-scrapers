@@ -744,6 +744,7 @@ class EuresScraper(BaseScraper):
         base: dict[str, Any],
         since: int,
         absorb: Callable[[list[dict[str, Any]]], Awaitable[None]],
+        rechecks: int = _LOST_ROUNDS,
     ) -> None:
         """Pull the vacancies of ``base`` modified at or after ``since``
         (epoch ms), reading its pages in order until one reaches an older
@@ -780,10 +781,31 @@ class EuresScraper(BaseScraper):
                 rows += _slim(items)
                 await absorb([item for item in items if _modified(item) >= since])
                 done = not _all_changed(items, since) or page * PAGE_SIZE >= total
-                await self._settle_ties(
+                unresolved = await self._settle_ties(
                     fetcher, sem, base=base, rows=rows, since=since, settled=settled,
                     known=len(rows) if done else len(rows) - 1, absorb=absorb,
                 )
+                if unresolved is not None:
+                    first, last = unresolved
+                    if rechecks:
+                        # A new listing may have moved the whole batch. Start
+                        # just this slice over with fresh positions. The sink
+                        # deduplicates against every page already delivered.
+                        log.info(
+                            "EURES rereading %s after a tie at positions %d-%d",
+                            _describe(base), first, last,
+                        )
+                        del rows, items, payload, facets
+                        await self._read_changed(
+                            fetcher, sem, base=base, since=since, absorb=absorb,
+                            rechecks=rechecks - 1,
+                        )
+                        return
+                    self.changes_complete = False
+                    log.warning(
+                        "EURES slice %s: %d tied changes at positions %d-%d still unresolved",
+                        _describe(base), last - first + 1, first, last,
+                    )
                 if done:
                     return
                 if page == PAGE_LIMIT:
@@ -804,7 +826,7 @@ class EuresScraper(BaseScraper):
             *(
                 self._read_changed(
                     fetcher, sem, base={**base, split.dimension.field: list(child.values)},
-                    since=since, absorb=absorb,
+                    since=since, absorb=absorb, rechecks=rechecks,
                 )
                 for child in split.children
             ),
@@ -828,13 +850,14 @@ class EuresScraper(BaseScraper):
         settled: set[tuple[Any, int]],
         known: int,
         absorb: Callable[[list[dict[str, Any]]], Awaitable[None]],
-    ) -> None:
+    ) -> tuple[int, int] | None:
         """Read again, each in one window, the runs of changes sharing a
         ``lastModificationDate`` across a page boundary of ``rows``, once
         their end is known (before position ``known``): the order inside a
         run changes between requests, so the pages on either side can
         repeat one of its vacancies and skip another. Read at once, before
-        later changes shift it. Longer runs need several pages."""
+        later changes shift it. Return the first batch that still cannot
+        be accounted for after checking different page boundaries."""
         stamps = [row.get("lastModificationDate") for row in rows]
         for boundary in range(PAGE_SIZE, len(rows), PAGE_SIZE):
             stamp = stamps[boundary]
@@ -862,11 +885,8 @@ class EuresScraper(BaseScraper):
                     fetcher, sem, base=base, rows=rows, first=first, last=last, absorb=absorb,
                 )
             if not held:
-                self.changes_complete = False
-                log.warning(
-                    "EURES slice %s: %d tied changes at positions %d-%d still unresolved",
-                    _describe(base), last - first + 1, first, last,
-                )
+                return first, last
+        return None
 
     async def _read_tied_pages(
         self,
