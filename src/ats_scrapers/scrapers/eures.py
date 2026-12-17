@@ -691,6 +691,51 @@ class EuresScraper(BaseScraper):
             tasks.append(read_capped())
         await _gather_tolerant(tasks, label=dimension.name)
 
+    async def _change_page(
+        self,
+        fetcher: Fetcher,
+        sem: asyncio.Semaphore,
+        *,
+        base: dict[str, Any],
+        page: int,
+        size: int | None = None,
+    ) -> dict[str, Any]:
+        """Give a transient failure one more chance after a rest. Unlike a
+        full crawl, a changes read has no later round for lost slices."""
+        try:
+            return await self._search(fetcher, sem, base=base, page=page, size=size)
+        except fetch_mod.RetryExhaustedError as exc:
+            log.info("EURES will retry %s page %d: %s", _describe(base), page, exc)
+            await asyncio.sleep(fetch_mod.DEFAULT_MAX_RETRY_DELAY)
+            return await self._search(fetcher, sem, base=base, page=page, size=size)
+
+    async def _checked_split(
+        self,
+        fetcher: Fetcher,
+        sem: asyncio.Semaphore,
+        *,
+        base: dict[str, Any],
+        facets: dict[str, Any],
+        total: int,
+    ) -> _Split | None:
+        """Use a facet or occupation split only if a query combining all
+        its values reaches the whole slice. A vacancy may match several
+        values, or have no occupation at all."""
+        split = _plan_split(facets, base, total)
+        if split is None:
+            return None
+        try:
+            union = await self._change_page(
+                fetcher, sem, base={**base, split.dimension.field: split.union_values()},
+                page=1, size=1,
+            )
+        except ScraperError as exc:
+            log.warning("EURES could not check the split of %s: %s", _describe(base), exc)
+            return None
+        if int(union.get("numberRecords") or 0) != total:
+            return None
+        return split
+
     async def _read_changed(
         self,
         fetcher: Fetcher,
@@ -703,7 +748,9 @@ class EuresScraper(BaseScraper):
         """Pull the vacancies of ``base`` modified at or after ``since``
         (epoch ms), reading its pages in order until one reaches an older
         vacancy. A slice with more than ``_CHANGED_PAGES_IN_A_ROW`` pages of
-        changes, or than the cap, is split by place (``_changes_split``).
+        changes is split by place. A region can itself have more than
+        10,000 changes. Check its last reachable page before reading the
+        intervening pages, then split further by a verified filter.
 
         A vacancy modified after its slice's page 1 was read is left to the
         next read, which starts from before this one. One that leaves the
@@ -711,15 +758,18 @@ class EuresScraper(BaseScraper):
         a page boundary. A slice that fails fails the read, so that the next
         one starts from the same time.
         """
-        payload = await self._search(fetcher, sem, base=base, page=1)
+        payload = await self._change_page(fetcher, sem, base=base, page=1)
         total = int(payload.get("numberRecords") or 0)
         facets = payload.get("facets") or {}
         split: _Split | None = None
-        deep = min(_CHANGED_PAGES_IN_A_ROW, PAGE_LIMIT)
+        place = _changes_split(facets, base, total)
+        deep = min(_CHANGED_PAGES_IN_A_ROW, PAGE_LIMIT) if place else PAGE_LIMIT
         if total > deep * PAGE_SIZE and _all_changed(payload.get("jvs") or [], since):
-            probe = await self._search(fetcher, sem, base=base, page=deep)
+            probe = await self._change_page(fetcher, sem, base=base, page=deep)
             if _all_changed(probe.get("jvs") or [], since):
-                split = _changes_split(facets, base, total)
+                split = place or await self._checked_split(
+                    fetcher, sem, base=base, facets=facets, total=total,
+                )
             del probe
         if split is None:
             rows: list[dict[str, Any]] = []
@@ -739,8 +789,8 @@ class EuresScraper(BaseScraper):
                 if page == PAGE_LIMIT:
                     break
                 page += 1
-                payload = await self._search(fetcher, sem, base=base, page=page)
-            split = _changes_split(facets, base, total)
+                payload = await self._change_page(fetcher, sem, base=base, page=page)
+            split = place
         del payload, facets
         if split is None:
             log.warning(
@@ -784,8 +834,7 @@ class EuresScraper(BaseScraper):
         their end is known (before position ``known``): the order inside a
         run changes between requests, so the pages on either side can
         repeat one of its vacancies and skip another. Read at once, before
-        later changes shift it. A run no window holds whole leaves the read
-        incomplete."""
+        later changes shift it. Longer runs need several pages."""
         stamps = [row.get("lastModificationDate") for row in rows]
         for boundary in range(PAGE_SIZE, len(rows), PAGE_SIZE):
             stamp = stamps[boundary]
@@ -804,16 +853,73 @@ class EuresScraper(BaseScraper):
             if window is not None:
                 page, size = window
                 vacancies = len({str(row.get("id")) for row in rows[first:last + 1]})
-                payload = await self._search(fetcher, sem, base=base, page=page, size=size)
+                payload = await self._change_page(fetcher, sem, base=base, page=page, size=size)
                 items = payload.get("jvs") or []
                 await absorb([item for item in items if _modified(item) >= since])
                 held = _Reread(page, size, stamp, vacancies, first, last).holds_run(items)
             if not held:
+                held = await self._read_tied_pages(
+                    fetcher, sem, base=base, rows=rows, first=first, last=last, absorb=absorb,
+                )
+            if not held:
                 self.changes_complete = False
                 log.warning(
-                    "EURES slice %s: %d tied changes at positions %d-%d not read in one window",
+                    "EURES slice %s: %d tied changes at positions %d-%d still unresolved",
                     _describe(base), last - first + 1, first, last,
                 )
+
+    async def _read_tied_pages(
+        self,
+        fetcher: Fetcher,
+        sem: asyncio.Semaphore,
+        *,
+        base: dict[str, Any],
+        rows: list[dict[str, Any]],
+        first: int,
+        last: int,
+        absorb: Callable[[list[dict[str, Any]]], Awaitable[None]],
+    ) -> bool:
+        """Check a batch that did not fit in one window. Identical page
+        requests can repeat the same subset forever. Move the boundaries
+        and require both edges and one distinct id per position."""
+        stamp = rows[first]["lastModificationDate"]
+        seen = {row["id"] for row in rows[first:last + 1] if row["id"] not in ("", "None")}
+        # Include the row on either side, unless the batch touches the
+        # start or end of the slice. Use 43, 37, 31, then 25 rows per page.
+        left = max(0, first - 1)
+        right = min(len(rows), last + 2)
+        for eighths in (7, 6, 5, 4):
+            size = PAGE_SIZE * eighths // 8
+            if not size:
+                break
+            start = left // size
+            stop = (right + size - 1) // size
+            if stop * size > PAGINATION_CAP:
+                continue
+            positions: list[int] = []
+            for index in range(start, stop):
+                payload = await self._change_page(
+                    fetcher, sem, base=base, page=index + 1, size=size,
+                )
+                items = payload.get("jvs") or []
+                if last + 1 == len(rows) and payload.get("numberRecords") != len(rows):
+                    return False
+                if len(items) < min(size, right - index * size):
+                    return False
+                tied = []
+                for offset, item in enumerate(items):
+                    if item.get("lastModificationDate") == stamp:
+                        if not item.get("id"):
+                            return False
+                        positions.append(index * size + offset)
+                        seen.add(str(item["id"]))
+                        tied.append(item)
+                await absorb(tied)
+            if positions != list(range(first, last + 1)):
+                return False
+            if len(seen) == last - first + 1:
+                return True
+        return False
 
     async def _read_capped(
         self,
@@ -991,12 +1097,12 @@ class EuresScraper(BaseScraper):
                         f"EURES rejected the query {_describe(base)} page={page}"
                     )
                 if attempt == retries:
-                    raise ScraperError(
+                    raise fetch_mod.RetryExhaustedError(
                         f"EURES answered 400 {retries} times to "
                         f"{_describe(base)} page={page}"
                     )
             if r.status_code == 307 and attempt == retries:
-                raise ScraperError(
+                raise fetch_mod.RetryExhaustedError(
                     f"EURES returned 307 after "
                     f"{retries} retries for {base} page={page}"
                 )
@@ -1308,9 +1414,8 @@ async def _gather_tolerant(
 
 def _changes_split(facets: dict[str, Any], base: dict[str, Any], total: int) -> _Split | None:
     """The split of a slice by place: countries, then a country's regions.
-    Every vacancy has a place, unknown included; the other filters and the
-    occupation tree may leave some out, which a whole crawl checks and a
-    read of the changes does not."""
+    Every vacancy has a place, unknown included. A split beyond that
+    needs its own coverage check (``_checked_split``)."""
     counted = _location_children(facets, base.get("locationCodes"))
     counts = [count for _, count in counted]
     if len(counts) < 2 or max(counts) >= total:

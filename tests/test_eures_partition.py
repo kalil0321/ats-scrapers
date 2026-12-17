@@ -1126,3 +1126,142 @@ def test_changes_past_the_cap_of_a_slice_that_cannot_split_are_reported(
     assert _ids(jobs) == {"v5", "v4", "v3", "v2"}
     assert scraper.changes_complete is False
     assert any("the others are not read" in r.getMessage() for r in caplog.records)
+
+
+def test_changes_past_a_regions_cap_are_read_by_a_checked_facet(
+    httpx_mock, small_pages,
+) -> None:
+    vacancies = [
+        _Vacancy(f"v{i}", "de", "de7", contract="directhire" if i % 2 else "temporary",
+                 modified=i * 1000)
+        for i in range(1, 8)
+    ]
+    portal = _FakePortal(vacancies, max_results=4)
+    _serve(httpx_mock, portal)
+    scraper = EuresScraper("eures", changed_since=_at(2000))
+
+    jobs = scraper.fetch()
+
+    assert _ids(jobs) == {f"v{i}" for i in range(2, 8)}
+    assert len(jobs) == 6
+    assert scraper.changes_complete
+    assert any(len(b["positionOfferingCodes"]) == 2 and b["resultsPerPage"] == 1
+               for b in portal.bodies)
+    assert all(b["page"] * b["resultsPerPage"] <= 4 for b in portal.bodies)
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_a_region_with_one_sector_can_split_by_occupation_only_if_all_are_covered(
+    httpx_mock, small_pages, missing,
+) -> None:
+    vacancies = [
+        _Vacancy(f"v{i}", "de", "dea", modified=i * 1000,
+                 occupations=() if missing and i == 1 else ("71",) if i % 2 else ("31",))
+        for i in range(1, 7)
+    ]
+    portal = _FakePortal(vacancies, max_results=4)
+    _serve(httpx_mock, portal)
+    scraper = EuresScraper("eures", changed_since=_at(0))
+
+    jobs = scraper.fetch()
+
+    assert scraper.changes_complete == (not missing)
+    assert _ids(jobs) == {f"v{i}" for i in range(3 if missing else 1, 7)}
+    assert any(len(b["occupationUris"]) == 10 for b in portal.bodies)
+
+
+@pytest.mark.parametrize("refused", [True, False])
+def test_changes_keep_the_checkpoint_when_a_facet_cannot_prove_coverage(
+    httpx_mock, small_pages, one_attempt, refused,
+) -> None:
+    # Six schedule entries for six vacancies, but v0 is counted twice and
+    # v5 has no schedule. The union query is the only way to see the gap.
+    schedules = [("fulltime", "parttime"), ("fulltime",), ("fulltime",),
+                 ("parttime",), ("parttime",), ()]
+    portal = _FakePortal(
+        [_Vacancy(f"v{i}", "de", "de7", schedules=values, modified=(i + 1) * 1000)
+         for i, values in enumerate(schedules)],
+        max_results=4,
+        failing_unions="positionScheduleCodes" if refused else None,
+    )
+    _serve(httpx_mock, portal)
+    scraper = EuresScraper("eures", changed_since=_at(0))
+
+    assert _ids(scraper.fetch()) == {"v5", "v4", "v3", "v2"}
+    assert not scraper.changes_complete
+    assert any(len(b["positionScheduleCodes"]) == 2 for b in portal.bodies)
+    assert not any(len(b["positionScheduleCodes"]) == 1 for b in portal.bodies)
+
+
+def test_a_large_tied_batch_is_read_with_different_page_boundaries(
+    httpx_mock, six_per_page,
+) -> None:
+    vacancies = [_Vacancy(f"v{i}", "lu", "lu0", modified=5000) for i in range(10)]
+    portal = _FakePortal(vacancies, max_results=18, shuffle_ties=True)
+    _serve(httpx_mock, portal)
+    scraper = EuresScraper("eures", changed_since=_at(5000))
+
+    jobs = scraper.fetch()
+
+    assert _ids(jobs) == {v.id for v in vacancies}
+    assert len(jobs) == len(vacancies)
+    assert scraper.changes_complete
+    assert any(b["resultsPerPage"] < 6 for b in portal.bodies)
+
+
+def test_an_unresolved_tie_keeps_the_checkpoint(httpx_mock, six_per_page) -> None:
+    vacancies = [_Vacancy(f"v{i % 9}", "lu", "lu0", modified=5000) for i in range(10)]
+    portal = _FakePortal(vacancies, max_results=18)
+    _serve(httpx_mock, portal)
+    scraper = EuresScraper("eures", changed_since=_at(5000))
+
+    assert len(scraper.fetch()) == 9
+    assert not scraper.changes_complete
+
+
+def test_a_tied_batch_that_moves_during_rereads_keeps_the_checkpoint(
+    httpx_mock, six_per_page,
+) -> None:
+    vacancies = [_Vacancy(f"v{i}", "lu", "lu0", modified=5000) for i in range(8)]
+    vacancies.append(_Vacancy("older", "lu", "lu0", modified=1000))
+    portal = _FakePortal(
+        vacancies, max_results=18, arriving=[_Vacancy("new", "lu", "lu0", modified=6000)],
+    )
+    _serve(httpx_mock, portal)
+    scraper = EuresScraper("eures", changed_since=_at(5000))
+
+    assert _ids(scraper.fetch()) == {f"v{i}" for i in range(8)}
+    assert not scraper.changes_complete
+
+
+@pytest.mark.parametrize("status", [400, 503])
+def test_a_change_page_gets_another_chance_after_exhausting_its_retries(
+    httpx_mock, small_pages, status,
+) -> None:
+    vacancies = [_Vacancy(f"v{i}", "de", "deb", modified=i * 1000) for i in range(1, 5)]
+    portal = _FakePortal(vacancies, max_results=4)
+    fail = _first(eures.fetch_mod.DEFAULT_RETRIES, lambda b: b["page"] == 2)
+    if status == 400:
+        portal.refusing = fail
+    else:
+        portal.failing = fail
+    _serve(httpx_mock, portal)
+    scraper = EuresScraper("eures", changed_since=_at(0))
+
+    assert _ids(scraper.fetch()) == {v.id for v in vacancies}
+    assert scraper.changes_complete
+    assert sum(b["page"] == 1 for b in portal.bodies) == 1
+    assert sum(b["page"] == 2 for b in portal.bodies) == eures.fetch_mod.DEFAULT_RETRIES + 1
+
+
+def test_a_persistent_refusal_still_fails_the_changes_read(
+    httpx_mock, small_pages, one_attempt,
+) -> None:
+    portal = _FakePortal(
+        [_Vacancy(f"v{i}", "de", "deb", modified=i * 1000) for i in range(1, 5)],
+        max_results=4, refusing=lambda b: b["page"] == 2,
+    )
+    _serve(httpx_mock, portal)
+    with pytest.raises(ScraperError, match="answered 400"):
+        EuresScraper("eures", changed_since=_at(0)).fetch()
+    assert [b["page"] for b in portal.bodies] == [1, 2, 2]
