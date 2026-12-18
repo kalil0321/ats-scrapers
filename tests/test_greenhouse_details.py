@@ -204,3 +204,23 @@ def test_a_not_modified_answer_keeps_its_status_and_body(httpx_mock) -> None:
 
     assert caught.value.status_code == 304
     assert caught.value.body == "not modified"
+
+
+def test_description_uses_the_configured_proxy_after_a_listing_route_change(httpx_mock) -> None:
+    original = "http://original.test:8080"
+    fallback = "http://fallback.test:8080"
+    scraper = GreenhouseScraper("anthropic", proxy=original)
+    scraper.retry_routes = [fallback]
+    assert scraper.shared_routes().move_on(0, LISTING, "429")
+    assert scraper.shared_routes().current() == (1, fallback)
+    httpx_mock.add_response(
+        url=DETAIL.format(LIVE_ID), proxy_url=f"{original}/", status_code=429,
+        text=_fixture("throttled_429.txt"), is_optional=True,
+    )
+    httpx_mock.add_response(
+        url=DETAIL.format(LIVE_ID), proxy_url=f"{fallback}/", json=_live_item(), is_optional=True,
+    )
+
+    assert scraper.get_description(_job()) is None
+    assert len(httpx_mock.get_requests()) == 1
+    assert len(httpx_mock.get_requests(proxy_url=f"{original}/")) == 1
