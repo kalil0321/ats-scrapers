@@ -786,6 +786,18 @@ def _add_live_list(httpx_mock) -> None:
     _add_live_page_2(httpx_mock, 1, [X])
 
 
+def _add_job_page(httpx_mock, post_id: str, *, closed: bool = False) -> None:
+    httpx_mock.add_response(
+        method="POST",
+        url=f"{DETAIL_URL}?postId={post_id}&recruitType=1&_=123",
+        json=(
+            {"msg": "closed", "state": "1017", "type": "warning"}
+            if closed
+            else _payload({"workContent": "负责后端开发", "serviceCondition": ""})
+        ),
+    )
+
+
 def test_a_first_page_cached_from_another_search_is_read_past(
     httpx_mock, caplog, listing_waits
 ) -> None:
@@ -797,8 +809,9 @@ def test_a_first_page_cached_from_another_search_is_read_past(
     )
     # Live, the list is A, X, B, C, D: page 2 of 3 rows holds C and D,
     # of 2 rows B and C, of 1 row X. Row 1, A, is the job of the cached
-    # page that no live page lists.
+    # page that no live page lists, open on its own page.
     _add_live_list(httpx_mock)
+    _add_job_page(httpx_mock, A)
     httpx_mock.add_response(
         method="POST", url=_list_url("2"), json=_page([_item(other)])
     )
@@ -820,6 +833,24 @@ def test_a_cached_first_page_without_the_first_row_fails_closed(
         httpx_mock, "1", 1, [B, C], total=3, total_pages=2, page_size=2
     )
     _add_live_list(httpx_mock)
+
+    with pytest.raises(ScraperError, match="read 4 of 5 jobs past its cached page 1"):
+        WinTalentScraper(PORTAL, include_descriptions=False).fetch()
+
+    assert listing_waits == []
+
+
+def test_a_job_of_a_cached_first_page_closed_since_is_not_row_1(
+    httpx_mock, listing_waits
+) -> None:
+    old = "67b2a2c11eb80555b7a39fb9"
+    httpx_mock.add_response(url=CONFIG_URL, json=_config("1"))
+    # Cached before A was posted, with a job closed since.
+    _add_list_page(
+        httpx_mock, "1", 1, [old, B], total=3, total_pages=2, page_size=2
+    )
+    _add_live_list(httpx_mock)
+    _add_job_page(httpx_mock, old, closed=True)
 
     with pytest.raises(ScraperError, match="read 4 of 5 jobs past its cached page 1"):
         WinTalentScraper(PORTAL, include_descriptions=False).fetch()

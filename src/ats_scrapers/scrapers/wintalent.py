@@ -496,7 +496,7 @@ class WinTalentScraper(BaseScraper):
         ``LISTING_PASSES``). The later pages are live and keep the page size
         asked for: pages 2 on give rows ``size + 1`` on, page 2 at halved
         page sizes rows 2 to ``size``, and row 1 is the one job of the cached
-        page 1 that no live page lists."""
+        page 1 that no live page lists, once its own page shows it open."""
         listed = _Listed(self, recruit_type)
         live = await self._modern_page(
             fetch, recruit_type, 2, MODERN_PAGE_SIZE, cache_bust
@@ -548,7 +548,13 @@ class WinTalentScraper(BaseScraper):
             if str((job := self._parse_modern_job(item, recruit_type)).ats_id)
             not in listed.ids
         ]
-        if len(unlisted) == 1 and len(listed.ids) == total - 1:
+        # The cached page may hold a job closed since, in place of the
+        # live row 1: only an open job missing from rows 2 on is row 1.
+        if (
+            len(unlisted) == 1
+            and len(listed.ids) == total - 1
+            and await self._posting_open(fetch, unlisted[0])
+        ):
             listed.add(unlisted[0], 1)
         if len(listed.ids) != total:
             raise _ListingMovedError(
@@ -556,6 +562,19 @@ class WinTalentScraper(BaseScraper):
                 f"read {len(listed.ids)} of {total} jobs past its cached page 1"
             )
         return listed.jobs()
+
+    async def _posting_open(self, fetch: Fetcher, job: Job) -> bool:
+        """Whether the job's own page shows the posting open."""
+        if (
+            _clean_text(job.raw.get("suite")) is None
+            or _clean_text(job.raw.get("recruit_type")) is None
+        ):
+            return False
+        try:
+            await self._fetch_modern_description(fetch, job)
+        except (_PostingClosedError, ScraperError, ValueError):
+            return False
+        return True
 
     async def _modern_page(
         self,
