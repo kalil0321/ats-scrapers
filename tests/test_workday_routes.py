@@ -1,5 +1,7 @@
 """A Workday request refused or failed on one address goes again at once
-through the next of ``retry_routes``, and the board's later requests stay there."""
+through the next of ``retry_routes``, and the board's later requests stay there.
+A board spread over ``proxies`` sends each request through the route whose
+pacer starts it first."""
 
 from __future__ import annotations
 
@@ -259,3 +261,118 @@ def test_a_direct_retry_route_stays_beside_an_unset_proxy() -> None:
     scraper.retry_routes = ["", "http://b.test:1"]
 
     assert scraper._listing_routes() == [None, "", "http://b.test:1"]
+
+
+C = "http://c.test:1"
+
+
+class _Pacer:
+    """Logs each start it gives; ``held`` seconds plus a second for each
+    start already given is how long it would hold the next request."""
+
+    def __init__(self, name: str, events: list[tuple[str, str]], held: float = 0.0) -> None:
+        self.name, self.events, self.held, self.starts = name, events, held, 0
+
+    def expected_wait(self, url: str) -> float:
+        return self.held + self.starts
+
+    async def wait(self, url: str, *, timeout: float | None = None) -> None:
+        self.starts += 1
+        self.events.append(("paced", self.name))
+
+    def wait_sync(self, url: str, *, timeout: float | None = None) -> None:
+        self.starts += 1
+        self.events.append(("paced", self.name))
+
+
+class _LoggedRoute(_Route):
+    def __init__(self, name: str, events: list[tuple[str, str]], answer: Any) -> None:
+        super().__init__(answer)
+        self.name, self.events = name, events
+
+    async def post(self, url: str, *, json: Any = None, headers: Any = None) -> httpx.Response:
+        self.events.append(("sent", self.name))
+        return await super().post(url, json=json, headers=headers)
+
+
+def _spread(
+    monkeypatch: pytest.MonkeyPatch, answers: dict[str, Any], held: dict[str, float] | None = None,
+) -> tuple[WorkdayScraper, dict[str, _LoggedRoute], list[tuple[str, str]]]:
+    """A board of 45 jobs spread over A, B and C, each route with its own pacer."""
+    events: list[tuple[str, str]] = []
+    names = {A: "A", B: "B", C: "C"}
+    pacers = [_Pacer(names[route], events, (held or {}).get(route, 0.0)) for route in (A, B, C)]
+    clients = {
+        route: _LoggedRoute(name, events, answers.get(route, lambda method, what: _page(what, 45)))
+        for route, name in names.items()
+    }
+    scraper = WorkdayScraper(URL, proxies=[A, B, C], pacers=pacers, include_descriptions=False)
+    scraper.retry_routes = [""]
+    monkeypatch.setattr(scraper, "_listing_client", lambda url, route=None: clients[route])
+    return scraper, clients, events
+
+
+def test_a_spread_board_sends_each_search_through_the_route_whose_pacer_starts_it_first(
+    monkeypatch: pytest.MonkeyPatch, sleeps: list[float]
+) -> None:
+    scraper, clients, events = _spread(monkeypatch, {}, held={A: 30.0})
+
+    assert len(scraper.fetch()) == 45
+
+    # A, busy with other boards, is passed over; B and C share the searches.
+    assert clients[A].sent == []
+    assert clients[B].sent and clients[C].sent
+    assert sorted(clients[B].sent + clients[C].sent) == [0, 20, 40]
+    # Each search waits for the pacer of the route it goes through.
+    sent = [index for index, event in enumerate(events) if event[0] == "sent"]
+    assert all(events[index - 1] == ("paced", events[index][1]) for index in sent)
+    assert sleeps == []
+
+
+def test_a_spread_board_rests_a_refused_route_and_sends_again_at_once_through_another(
+    monkeypatch: pytest.MonkeyPatch, sleeps: list[float]
+) -> None:
+    refused = lambda method, what: httpx.Response(429)  # noqa: E731
+    scraper, clients, _ = _spread(monkeypatch, {A: refused})
+
+    assert len(scraper.fetch()) == 45
+
+    assert clients[A].sent == [0]
+    assert sorted(clients[B].sent + clients[C].sent) == [0, 20, 40]
+    assert sleeps == []
+
+
+def test_a_spread_board_refused_on_every_route_ends_without_waiting(
+    monkeypatch: pytest.MonkeyPatch, sleeps: list[float]
+) -> None:
+    challenged = lambda method, what: httpx.Response(429, headers=CHALLENGE)  # noqa: E731
+    scraper, clients, _ = _spread(monkeypatch, {A: challenged, B: challenged, C: challenged})
+
+    with pytest.raises(ScraperError, match=r"offset=0: HTTP 429, a bot challenge$"):
+        scraper.fetch()
+
+    assert [clients[route].sent for route in (A, B, C)] == [[0], [0], [0]]
+    assert sleeps == []
+
+
+def test_a_spread_board_reads_job_pages_through_its_first_route() -> None:
+    first, other = _Pacer("first", []), _Pacer("other", [])
+    scraper = WorkdayScraper(URL, proxies=[None, B], pacers=[first, other])
+    scraper.retry_routes = [A]
+
+    # A direct route leaves the environment's proxy aside.
+    assert scraper.proxy == ""
+    assert scraper.pacer is first
+    assert scraper._listing_routes() == ["", B]
+    assert scraper._listing_pacers(["", B]) == [first, other]
+
+
+def test_routes_without_pacers_are_all_paced_by_pacer() -> None:
+    pacer = _Pacer("shared", [])
+
+    scraper = WorkdayScraper(URL, proxies=[A, B], pacer=pacer)
+
+    assert scraper.proxy == A
+    assert scraper._listing_pacers([A, B]) == [pacer, pacer]
+    with pytest.raises(ValueError, match="one pacer for each route"):
+        WorkdayScraper(URL, proxies=[A, B], pacers=[pacer])

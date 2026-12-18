@@ -7,6 +7,12 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- `WorkdayScraper(proxies=..., pacers=...)` spreads one board's requests over
+  several routes, each paced by the pacer at the same place in `pacers` (or by
+  `pacer`): a request goes through the route whose pacer would start it first.
+  A route refused or failed rests for 30 s while another is free, and the
+  request goes again at once through another. `get_description` and
+  `get_details` read through the first route.
 - Emply career sites (`emply`), on `{tenant}.career.emply.com`: every published
   job with its text, department, place and dates, read page by page from the
   site's own list call once its robots.txt allows it. Open applications and the
