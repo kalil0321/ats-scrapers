@@ -16,6 +16,7 @@ import pytest
 from ats_scrapers.exceptions import DETAIL_BODY_LIMIT, DetailFetchError, PostingClosedError
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers import PhenomScraper
+from ats_scrapers.scrapers.phenom import NO_JOB
 
 FIXTURES = Path(__file__).parent / "fixtures" / "phenom_details"
 
@@ -155,6 +156,19 @@ def test_a_410_at_a_link_built_from_the_scrapers_site_path_is_not_taken_for_clos
         scraper.get_details(listed)
 
     assert excinfo.value.status_code == 410
+    assert excinfo.value.error_code == NO_JOB
+
+
+def test_a_redirected_410_with_no_job_carries_no_code(httpx_mock) -> None:
+    moved = f"{UPS}/gb/en/job/{CLOSED_ID}"
+    httpx_mock.add_response(url=CLOSED_PAGE, status_code=301, headers={"Location": moved})
+    httpx_mock.add_response(url=moved, status_code=410, text=_fixture("ups_removed_410.html"))
+
+    with pytest.raises(DetailFetchError) as excinfo:
+        PhenomScraper(UPS).get_details(_job(url=CLOSED_PAGE, ats_id=CLOSED_ID))
+
+    assert excinfo.value.status_code == 410
+    assert excinfo.value.error_code is None
 
 
 @pytest.mark.parametrize("own_link", [f"/ca/en/job/{CLOSED_ID}", f"/us/en/job/{LIVE_ID}", "/job/R24036417"])
@@ -180,6 +194,7 @@ def test_a_410_under_the_scrapers_own_path_is_not_taken_for_closed(httpx_mock) -
 
     assert excinfo.value.status_code == 410
     assert excinfo.value.url == f"{UPS}/ca/en/job/{CLOSED_ID}"
+    assert excinfo.value.error_code is None
 
 
 @pytest.mark.parametrize(
@@ -194,6 +209,7 @@ def test_a_410_whose_page_holds_no_empty_job_detail_is_a_failure(httpx_mock, pag
         PhenomScraper(UPS).get_details(_job(url=CLOSED_PAGE, ats_id=CLOSED_ID, own_link=CLOSED_PAGE))
 
     assert excinfo.value.status_code == 410
+    assert excinfo.value.error_code is None
 
 
 def test_a_closed_posting_status_is_a_closed_posting(httpx_mock) -> None:
