@@ -40,6 +40,11 @@ and the board's later requests, descriptions included, stay there. Without
 another route, the search is sent again after a backoff, and a bot challenge
 ends the read. A description refused (429, a bot challenge) or cut moves on
 the same way; without another route it is not sent again.
+
+``proxies`` spreads a board's requests over several routes, each paced by its
+own pacer: a request goes through the route that can start it first. One
+refused or failed rests its route a while and goes again at once through
+another.
 """
 
 from __future__ import annotations
@@ -84,7 +89,7 @@ from ats_scrapers.scrapers._posting_detail import body_text
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable
+    from collections.abc import Awaitable, Callable, Iterable, Sequence
     from typing import Any, Self, TypeVar
 
     T = TypeVar("T")
@@ -144,6 +149,9 @@ RETRY_BACKOFF = 1.5
 RATE_LIMIT_BACKOFF = 5.0
 # A longer Retry-After ends the board: a sooner retry would be refused again.
 MAX_RETRY_DELAY = 30.0
+# Seconds a board spread over ``proxies`` passes over a route refused or
+# failed, while another route is free.
+ROUTE_REST_SECONDS = MAX_RETRY_DELAY
 # Another 401 means a CSRF-protected tenant, which needs a handshake this scraper lacks.
 # Workday answers 500 now and then to a search that answers when sent again:
 # one such answer must not end a board read over an hour.
@@ -226,6 +234,8 @@ class WorkdayScraper(BaseScraper):
         transport: httpx.AsyncBaseTransport | None = None,
         pacer: HostPacer | None = None,
         changed_since: datetime | None = None,
+        proxies: Sequence[str | None] | None = None,
+        pacers: Sequence[HostPacer | None] | None = None,
     ) -> None:
         """``transport`` sends every request in place of httpcloak, a direct
         connection or ``proxy``. :meth:`get_description` needs it to be an
@@ -238,14 +248,26 @@ class WorkdayScraper(BaseScraper):
         ``pacer`` spaces the requests to each host, shared with any other
         scraper given the same pacer.
 
+        ``proxies`` lists routes (``None`` is a direct connection) that the
+        board's listing and description requests take turns over, each
+        spaced by the pacer at the same place in ``pacers``, or by ``pacer``.
+        A request goes through the route whose pacer would start it first.
+        :meth:`get_description` and :meth:`get_details` read through the
+        first route, with its pacer. ``retry_routes`` serve a board with one
+        route only.
+
         ``seconds_per_job`` extends ``max_fetch_seconds`` by that much for
         each job the board announces, so a large board read through a
         shared pacer gets the time its pages take."""
+        routes = list(proxies) if proxies else [proxy]
+        if pacers is not None and len(pacers) != len(routes):
+            raise ValueError("pacers needs one pacer for each route in proxies")
         super().__init__(
             company_slug,
             timeout=timeout,
             include_descriptions=include_descriptions,
-            proxy=proxy,
+            # ``""``: a direct connection, without the environment's proxy.
+            proxy="" if proxies and routes[0] is None else routes[0],
             transport=transport,
         )
         if changed_since is not None and changed_since.utcoffset() is None:
@@ -253,7 +275,12 @@ class WorkdayScraper(BaseScraper):
         self.changed_since = changed_since
         self.max_fetch_seconds = max_fetch_seconds
         self.seconds_per_job = max(0.0, seconds_per_job)
-        self.pacer = pacer
+        self.pacer = pacers[0] if pacers else pacer
+        # Routes a board spreads its requests over, with the pacer of each.
+        self._spread: list[tuple[str | None, HostPacer | None]] | None = (
+            [(route, pacers[place] if pacers else pacer) for place, route in enumerate(routes)]
+            if len(routes) > 1 else None
+        )
         self.company_name = (
             company_name.strip()
             if company_name and company_name.strip()
@@ -278,7 +305,7 @@ class WorkdayScraper(BaseScraper):
         constructor (``company_slug`` *is* the URL), and ``kwargs`` are
         forwarded unchanged (``timeout``, ``max_fetch_seconds``,
         ``company_name``, ``include_descriptions``, ``proxy``, ``transport``,
-        ``pacer``).
+        ``pacer``, ``proxies``, ``pacers``).
         """
         return cls(url, **kwargs)
 
@@ -510,14 +537,24 @@ class WorkdayScraper(BaseScraper):
 
     def _listing_routes(self) -> list[str | None]:
         """``None`` for the scraper's own route, then the other addresses of
-        ``retry_routes``. A transport carries every request alone."""
+        ``retry_routes``; for a board spread over ``proxies``, those, ``""``
+        for a direct one. A transport carries every request alone."""
         if self.transport is not None:
             return [None]
+        if self._spread is not None:
+            return ["" if route is None else route for route, _ in self._spread]
         # ``""`` stays beside a ``None`` proxy: the environment may name one.
         return [
             None,
             *(route for route in dict.fromkeys(self.retry_routes or ()) if route != self.proxy),
         ]
+
+    def _listing_pacers(self, routes: list[str | None]) -> list[HostPacer | None]:
+        """The pacer of each of ``routes``. A board with one route paces its
+        requests moved to ``retry_routes`` by its own pacer too."""
+        if self._spread is not None and len(routes) == len(self._spread):
+            return [pacer for _, pacer in self._spread]
+        return [self.pacer] * len(routes)
 
     def _listing_client(
         self, url: str, route: str | None = None
@@ -557,10 +594,13 @@ class WorkdayScraper(BaseScraper):
         display_company: str,
         detail_prefix: str,
     ) -> list[Job]:
+        listing_routes = self._listing_routes()
         routes = _ListingRoutes(
             f"Workday ({self.company_slug})",
-            self._listing_routes(),
+            listing_routes,
             lambda route: self._listing_client(api, route),
+            pacers=self._listing_pacers(listing_routes),
+            spread=self._spread is not None,
         )
         async with routes as client:
             sem = asyncio.Semaphore(MAX_CONCURRENCY)
@@ -665,15 +705,13 @@ class WorkdayScraper(BaseScraper):
         for attempt in range(MAX_RETRIES):
             if refused:
                 return None
-            if self.pacer is not None:
-                try:
-                    await self.pacer.wait(url, timeout=self._remaining())
-                except TimeoutError:
-                    return None
-                # Another description may have been refused meanwhile.
-                if refused:
-                    return None
-            route, sender = _sender(client)
+            try:
+                route, sender = await self._turn(client, url)
+            except TimeoutError:
+                return None
+            # Another description may have been refused meanwhile.
+            if refused:
+                return None
             try:
                 response = await sender.get(url, headers=DETAIL_HEADERS)
             except httpx.HTTPError as exc:
@@ -1020,12 +1058,10 @@ class WorkdayScraper(BaseScraper):
                 await self._wait_to_retry(delay, last_error)
             self._check_deadline()
             async with sem:
-                if self.pacer is not None:
-                    try:
-                        await self.pacer.wait(api, timeout=self._remaining())
-                    except TimeoutError:
-                        raise self._deadline_error() from None
-                route, sender = _sender(client)
+                try:
+                    route, sender = await self._turn(client, api)
+                except TimeoutError:
+                    raise self._deadline_error() from None
                 try:
                     response = await sender.post(api, json=body, headers=LISTING_HEADERS)
                 except httpx.HTTPError as exc:
@@ -1104,6 +1140,34 @@ class WorkdayScraper(BaseScraper):
         raise ScraperError(
             f"Workday gave up after {MAX_RETRIES} retries at offset={offset}: {last_error}"
         )
+
+    async def _turn(
+        self, client: _ListingRoutes | httpx.AsyncClient | _AsyncCloakClient, url: str,
+    ) -> tuple[int, httpx.AsyncClient | _AsyncCloakClient]:
+        """Wait for the pacer of the route the next request for ``url`` takes;
+        that route and its client, route 0 for a lone client. ``TimeoutError``
+        when no start comes before the deadline."""
+        if not isinstance(client, _ListingRoutes):
+            if self.pacer is not None:
+                await self.pacer.wait(url, timeout=self._remaining())
+            return 0, client
+        route = client.pick(url)
+        for _ in range(client.size):
+            pacer = client.pacer(route)
+            if pacer is not None:
+                await pacer.wait(url, timeout=self._remaining())
+            if not client.spread:
+                # A move made while the request waited holds for it too.
+                return client.current, client.client(client.current)
+            # A route rested while the request waited: another that is free
+            # takes it, at the turn of its own pacer.
+            if not client.resting(route):
+                break
+            other = client.pick(url)
+            if client.resting(other):
+                break
+            route = other
+        return route, client.client(route)
 
     async def _wait_to_retry(self, delay: float, last_error: str) -> None:
         if self._deadline is not None and time.monotonic() + delay >= self._deadline:
@@ -1233,15 +1297,6 @@ def _jittered(delay: float) -> float:
     """Between half and all of ``delay``, so a site's requests do not retry
     in step."""
     return delay * random.uniform(0.5, 1.0)
-
-
-def _sender(
-    client: _ListingRoutes | httpx.AsyncClient | _AsyncCloakClient,
-) -> tuple[int, httpx.AsyncClient | _AsyncCloakClient]:
-    """The route a request goes through and its client; a lone client is route 0."""
-    if isinstance(client, _ListingRoutes):
-        return client.current, client.client(client.current)
-    return 0, client
 
 
 def _move_on(routes: _ListingRoutes | None, route: int, attempt: int, failure: str) -> bool:
@@ -1381,21 +1436,56 @@ class _AsyncCloakClient:
 
 
 class _ListingRoutes:
-    """A board read's client for each route, opened on first use. Requests go
-    through the current route; one refused or failed there moves the current
-    route on to the next, so the requests after it go there too."""
+    """A board read's client for each route, opened on first use, and the
+    pacer of each route.
+
+    Requests go through the current route; one refused or failed there moves
+    the current route on to the next, so the requests after it go there too.
+    With ``spread``, each request goes through the route whose pacer would
+    start it first instead, and a route refused or failed is passed over for
+    ``ROUTE_REST_SECONDS`` while another is free."""
 
     def __init__(
         self,
         label: str,
         routes: list[str | None],
         open_client: Callable[[str | None], httpx.AsyncClient | _AsyncCloakClient],
+        *,
+        pacers: Sequence[Any] | None = None,
+        spread: bool = False,
     ) -> None:
         self._label = label
         self._routes = routes
         self._open = open_client
         self._clients: dict[int, httpx.AsyncClient | _AsyncCloakClient] = {}
+        self._pacers = list(pacers) if pacers is not None else [None] * len(routes)
+        self.spread = spread and len(routes) > 1
+        self._rested_until = [0.0] * len(routes)
+        self._turns = itertools.count()
         self.current = 0
+
+    @property
+    def size(self) -> int:
+        return len(self._routes)
+
+    def pacer(self, route: int) -> Any:
+        return self._pacers[route]
+
+    def resting(self, route: int) -> bool:
+        return self._rested_until[route] > time.monotonic()
+
+    def pick(self, url: str) -> int:
+        """The route the next request for ``url`` goes through: the current
+        one, or with ``spread`` the route whose pacer would start it first, a
+        resting one only when all rest; ties take turns."""
+        if not self.spread:
+            return self.current
+        now = time.monotonic()
+        start = next(self._turns) % len(self._routes)
+        order = [(start + step) % len(self._routes) for step in range(len(self._routes))]
+        return min(order, key=lambda route: (
+            self._rested_until[route] > now, _expected_wait(self._pacers[route], url),
+        ))
 
     async def __aenter__(self) -> Self:
         # A session that cannot start ends the read before its first request.
@@ -1416,13 +1506,28 @@ class _ListingRoutes:
     def move_on(self, route: int, failure: str) -> bool:
         """Move the current route past ``route`` unless a request that failed
         there already did; whether there is another route. Requests refused
-        together move it one step only."""
+        together move it one step only. With ``spread``, rest ``route``;
+        whether another route is free."""
         if len(self._routes) < 2:
             return False
+        if self.spread:
+            now = time.monotonic()
+            self._rested_until[route] = now + ROUTE_REST_SECONDS
+            free = any(until <= now for until in self._rested_until)
+            if free:
+                logger.info("%s: %s, sent again through another address", self._label, failure)
+            return free
         if self.current == route:
             self.current = (route + 1) % len(self._routes)
             logger.info("%s: %s, sent again through another address", self._label, failure)
         return True
+
+
+def _expected_wait(pacer: Any, url: str) -> float:
+    """Seconds ``pacer`` would hold a request for ``url`` asking now; 0 for a
+    pacer that cannot tell."""
+    estimate = getattr(pacer, "expected_wait", None)
+    return estimate(url) if estimate is not None else 0.0
 
 
 def _listing_posted_day(label: object, now: datetime) -> datetime | None:
