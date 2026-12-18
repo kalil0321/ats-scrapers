@@ -72,6 +72,8 @@ RESULT_WINDOW = 9_900
 # A site whose posting widget gives no text this many times in a row gives none
 # for any job: the rest keep their teasers without a request each.
 MAX_POSTING_REFUSALS = 5
+# The error code of a 410 page with no job under a link the scraper built.
+NO_JOB = "no_job"
 # Facets that split a search larger than the window, in order of preference.
 # ``city`` is last: its aggregation lists at most 1,000 values.
 PARTITION_FIELDS = ("category", "state", "country", "city")
@@ -269,15 +271,17 @@ class PhenomScraper(BaseScraper):
         except httpx.HTTPError as exc:
             raise transport_error("Phenom", url, exc) from exc
         if response.status_code != 200:
-            if (
-                response.status_code == 410
-                and match is not None
-                and _own_link_is(job, site_path, job_id)
-                and _no_job(response.text)
-            ):
-                raise PostingClosedError(
-                    f"Phenom posting {url} is removed: its page answers 410 with no job"
-                )
+            if response.status_code == 410 and match is not None and _no_job(response.text):
+                if _own_link_is(job, site_path, job_id):
+                    raise PostingClosedError(
+                        f"Phenom posting {url} is removed: its page answers 410 with no job"
+                    )
+                if str(response.url) == url:
+                    # Under a link the scraper built, this page can be a live posting
+                    # published elsewhere: the caller weighs it with other evidence.
+                    raise response_error(
+                        "Phenom", url, response, reason="410 with no job", error_code=NO_JOB
+                    )
             raise response_error("Phenom", url, response)
         posting = _posting_of(_page_job_detail(response.text), job_id)
         # The posting's own status says it is closed, with or without its title.
