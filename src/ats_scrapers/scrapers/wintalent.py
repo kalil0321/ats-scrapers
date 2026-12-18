@@ -14,7 +14,7 @@ import math
 import re
 import time
 from datetime import UTC, datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple
 from urllib.parse import parse_qs, quote, urljoin, urlparse
 
 from ats_scrapers.exceptions import ScraperError
@@ -29,12 +29,14 @@ logger = logging.getLogger(__name__)
 
 MODERN_PAGE_SIZE = 50
 # Page 1 of a modern listing is served from a cache the portal keeps for about
-# five minutes, filled by whichever request comes first: the page size and
-# cache-buster of a later request are ignored. The later pages are read live,
-# so while the list changes, page 1's count, page size and rows can disagree
-# with them. A recruit type whose pages disagree is read again at once through
-# the next of ``retry_routes``, never after waiting out that cache: with no
-# other address, the board fails and is read again later.
+# five minutes, filled by whichever request comes first, a visitor's search
+# included: the page size, filters and cache-buster of a later request are
+# ignored. The later pages are read live and keep the page size asked for, so
+# a read whose page 2 disagrees with page 1 takes every row it can from live
+# pages (``_read_past_first_page``). A recruit type whose pages still disagree
+# is read again at once through the next of ``retry_routes``, never after
+# waiting out that cache: with no other address, the board fails and is read
+# again later.
 LISTING_PASSES = 3
 # The answer of a job page whose posting is closed while the list still
 # shows it: "该职位招聘已经关闭，请关注其他职位，谢谢!".
@@ -147,6 +149,52 @@ class _PostingClosedError(Exception):
 
 class _ListingMovedError(ScraperError):
     """The pages of one read of a listing do not add up to one list."""
+
+
+class _ModernPage(NamedTuple):
+    """One page of a modern listing, as the portal reports it."""
+
+    total: int
+    pages: int
+    page_size: int
+    items: list[dict[str, Any]]
+
+
+class _Listed:
+    """The jobs of one recruit type, each once, by its row in the listing."""
+
+    def __init__(self, scraper: WinTalentScraper, recruit_type: str) -> None:
+        self.scraper = scraper
+        self.recruit_type = recruit_type
+        self.ids: set[str] = set()
+        self._rows: list[tuple[int, Job]] = []
+
+    def add(self, job: Job, row: int) -> bool:
+        job_id = str(job.ats_id)
+        if job_id in self.ids:
+            return False
+        self.ids.add(job_id)
+        self._rows.append((row, job))
+        return True
+
+    def take(self, form: _ModernPage, page: int) -> int:
+        """Adds the jobs of ``form``, page ``page``; returns how many were new."""
+        first_row = (page - 1) * form.page_size + 1
+        return sum(
+            self.add(self.scraper._parse_modern_job(item, self.recruit_type), first_row + index)
+            for index, item in enumerate(form.items)
+        )
+
+    def complete(self, total: int) -> list[Job]:
+        if len(self.ids) != total:
+            raise _ListingMovedError(
+                f"WinTalent ({self.scraper.portal_url}) expected "
+                f"{total} jobs, received {len(self.ids)} distinct ones"
+            )
+        return self.jobs()
+
+    def jobs(self) -> list[Job]:
+        return [job for _, job in sorted(self._rows, key=lambda row: row[0])]
 
 
 @ScraperRegistry.register(ATSType.WINTALENT)
@@ -368,161 +416,253 @@ class WinTalentScraper(BaseScraper):
         fetch: Fetcher,
         recruit_type: str,
     ) -> list[Job]:
-        assert self.suite is not None
-        endpoint = (
-            f"{self.base_url}/wecruit/positionInfo/"
-            f"listPosition/{self.suite}"
-        )
-        expected_total: int | None = None
-        total_pages: int | None = None
-        effective_page_size: int | None = None
-        type_jobs: list[Job] = []
-        type_ids: set[str] = set()
         # Its own cache-buster, so no cache on the way replays an earlier read.
         cache_bust = _new_cache_bust()
-        for page in range(1, MAX_PAGES + 1):
-            requested_page_size = (
-                effective_page_size or MODERN_PAGE_SIZE
+        first = await self._modern_page(
+            fetch, recruit_type, 1, MODERN_PAGE_SIZE, cache_bust
+        )
+        if first.total and first.pages != (
+            computed := math.ceil(first.total / first.page_size)
+        ):
+            raise ScraperError(
+                f"WinTalent ({self.portal_url}) reports "
+                f"totalPage={first.pages}, expected {computed} "
+                f"for dataCount={first.total} and "
+                f"pageSize={first.page_size}"
             )
-            response = await fetch.request(
-                "POST",
-                endpoint,
-                params={
-                    "recruitType": recruit_type,
-                    "currentPage": page,
-                    "pageSize": requested_page_size,
-                    "_": f"{cache_bust}-{recruit_type}-{page}",
-                },
-                headers={
-                    "Accept": "application/json",
-                    "Referer": (
-                        f"{self.portal_url}/mc/position/society"
-                    ),
-                },
+        listed = _Listed(self, recruit_type)
+        listed.take(first, 1)
+        # Page 1 empty, or at another page size than asked, may be another
+        # request's answer, such as a visitor's search: page 2 confirms its
+        # count even when page 1 holds every job.
+        if first.total and first.pages <= 1 and first.page_size == MODERN_PAGE_SIZE:
+            return listed.complete(first.total)
+        size = first.page_size or MODERN_PAGE_SIZE
+        page = 2
+        while True:
+            form = await self._modern_page(
+                fetch, recruit_type, page, size, cache_bust
             )
-            payload = response.json()
-            data = _modern_data(
-                payload,
-                provider=(
-                    f"WinTalent ({self.portal_url}) recruit_type="
-                    f"{recruit_type} page={page}"
-                ),
-            )
-            page_form = data.get("pageForm")
-            if not isinstance(page_form, dict):
+            if form.total and form.page_size != size:
                 raise ScraperError(
-                    f"WinTalent ({self.portal_url}) page {page} is "
-                    "missing pageForm"
+                    f"WinTalent ({self.portal_url}) page size changed "
+                    f"from {size} to {form.page_size} while fetching"
                 )
-            items = page_form.get("pageData")
-            if not isinstance(items, list):
-                raise ScraperError(
-                    f"WinTalent ({self.portal_url}) page {page} is "
-                    "missing pageData"
+            if (form.total, form.pages) != (first.total, first.pages):
+                message = (
+                    f"WinTalent ({self.portal_url}) pagination "
+                    f"metadata changed while fetching: page 1 reported "
+                    f"{first.total} jobs on {first.pages} pages, "
+                    f"page {page} {form.total} on {form.pages}"
                 )
-            page_total = _required_nonnegative_int(
-                page_form.get("dataCount"),
-                field="dataCount",
-                portal=self.portal_url,
-            )
-            page_count = _required_nonnegative_int(
-                page_form.get("totalPage"),
-                field="totalPage",
-                portal=self.portal_url,
-            )
-            if expected_total is None and page_total == 0:
-                if items or page_count != 0:
-                    raise ScraperError(
-                        f"WinTalent ({self.portal_url}) returned "
-                        "inconsistent empty pagination metadata"
-                    )
-                return []
-            reported_page = _coerce_int(page_form.get("currentPage"))
-            if reported_page is not None and reported_page != page:
-                raise ScraperError(
-                    f"WinTalent ({self.portal_url}) requested page {page}, "
-                    f"received page {reported_page}"
+                if page > 2:
+                    raise _ListingMovedError(message)
+                logger.warning("%s: reading past page 1", message)
+                return await self._read_past_first_page(
+                    fetch, recruit_type, first.items, cache_bust
                 )
-            reported_page_size = _required_positive_int(
-                page_form.get("pageSize"),
-                field="pageSize",
-                portal=self.portal_url,
-            )
-            if len(items) > reported_page_size:
-                raise ScraperError(
-                    f"WinTalent ({self.portal_url}) page {page} returned "
-                    f"{len(items)} rows for pageSize={reported_page_size}"
-                )
-            if expected_total is None:
-                expected_total = page_total
-                total_pages = page_count
-                effective_page_size = reported_page_size
-                computed_pages = math.ceil(
-                    expected_total / effective_page_size
-                )
-                if total_pages != computed_pages:
-                    raise ScraperError(
-                        f"WinTalent ({self.portal_url}) reports "
-                        f"totalPage={total_pages}, expected {computed_pages} "
-                        f"for dataCount={expected_total} and "
-                        f"pageSize={effective_page_size}"
-                    )
-                if total_pages == 0:
-                    raise ScraperError(
-                        f"WinTalent ({self.portal_url}) reports "
-                        f"{expected_total} jobs but zero pages"
-                    )
-            else:
-                if reported_page_size != effective_page_size:
-                    raise ScraperError(
-                        f"WinTalent ({self.portal_url}) page size changed "
-                        f"from {effective_page_size} to "
-                        f"{reported_page_size} while fetching"
-                    )
-                if page_total != expected_total or page_count != total_pages:
-                    raise _ListingMovedError(
-                        f"WinTalent ({self.portal_url}) pagination "
-                        f"metadata changed while fetching: page 1 reported "
-                        f"{expected_total} jobs on {total_pages} pages, "
-                        f"page {page} {page_total} on {page_count}"
-                    )
-            if not items:
+            if page > first.pages:
+                # Page 1 held every job: page 2 is empty.
+                return listed.complete(first.total)
+            if not form.items:
                 raise _ListingMovedError(
                     f"WinTalent ({self.portal_url}) pagination stopped "
-                    f"at {len(type_ids)} of {expected_total} jobs"
+                    f"at {len(listed.ids)} of {first.total} jobs"
                 )
-
-            new_in_type = 0
-            for item in items:
-                if not isinstance(item, dict):
-                    raise ScraperError(
-                        f"WinTalent ({self.portal_url}) page {page} "
-                        "returned a malformed job"
-                    )
-                job = self._parse_modern_job(item, recruit_type)
-                job_id = str(job.ats_id)
-                if job_id in type_ids:
-                    continue
-                type_ids.add(job_id)
-                new_in_type += 1
-                type_jobs.append(job)
-            if new_in_type == 0:
+            if listed.take(form, page) == 0:
                 raise _ListingMovedError(
                     f"WinTalent ({self.portal_url}) repeated page {page} "
                     "without new job IDs"
                 )
-            if total_pages is not None and page >= total_pages:
-                if len(type_ids) != expected_total:
-                    raise _ListingMovedError(
-                        f"WinTalent ({self.portal_url}) expected "
-                        f"{expected_total} jobs, received "
-                        f"{len(type_ids)} distinct ones"
-                    )
-                return type_jobs
-        raise ScraperError(
-            f"WinTalent ({self.portal_url}) reached the {MAX_PAGES}-page "
-            "safety cap"
+            if page >= first.pages:
+                return listed.complete(first.total)
+            if page >= MAX_PAGES:
+                raise ScraperError(
+                    f"WinTalent ({self.portal_url}) reached the {MAX_PAGES}-page "
+                    "safety cap"
+                )
+            page += 1
+
+    async def _read_past_first_page(
+        self,
+        fetch: Fetcher,
+        recruit_type: str,
+        first_items: list[dict[str, Any]],
+        cache_bust: str,
+    ) -> list[Job]:
+        """The jobs of a recruit type whose page 1 disagrees with page 2.
+
+        Page 1 may hold another request's answer for minutes (see
+        ``LISTING_PASSES``). The later pages are live and keep the page size
+        asked for: pages 2 on give rows ``size + 1`` on, page 2 at halved
+        page sizes rows 2 to ``size``, and row 1 is the one job of the cached
+        page 1 that no live page lists, once its own page shows it open."""
+        listed = _Listed(self, recruit_type)
+        live = await self._modern_page(
+            fetch, recruit_type, 2, MODERN_PAGE_SIZE, cache_bust
         )
+        total, size = live.total, live.page_size
+        if total == 0:
+            return []
+        pages = math.ceil(total / size)
+        if live.pages != pages:
+            raise ScraperError(
+                f"WinTalent ({self.portal_url}) reports totalPage={live.pages}, "
+                f"expected {pages} for dataCount={total} and pageSize={size}"
+            )
+        if pages > MAX_PAGES:
+            raise ScraperError(
+                f"WinTalent ({self.portal_url}) reached the {MAX_PAGES}-page "
+                "safety cap"
+            )
+        listed.take(live, 2)
+        reads = [(page, size) for page in range(3, pages + 1)]
+        # Page 2 of ``step`` rows holds rows ``step + 1`` to ``2 * step``.
+        step = min(size, total)
+        while step > 1:
+            step = (step + 1) // 2
+            reads.append((2, step))
+        for page, page_size in reads:
+            form = await self._modern_page(
+                fetch, recruit_type, page, page_size, cache_bust
+            )
+            if form.page_size != page_size:
+                raise ScraperError(
+                    f"WinTalent ({self.portal_url}) served {form.page_size} "
+                    f"rows a page for pageSize={page_size}"
+                )
+            if form.total != total:
+                raise _ListingMovedError(
+                    f"WinTalent ({self.portal_url}) recruit_type={recruit_type} "
+                    f"counted {total} jobs on page 2, then {form.total}"
+                )
+            if page > 2 and not form.items:
+                raise _ListingMovedError(
+                    f"WinTalent ({self.portal_url}) pagination stopped "
+                    f"at page {page} of {pages}"
+                )
+            listed.take(form, page)
+        unlisted = [
+            job
+            for item in first_items
+            if str((job := self._parse_modern_job(item, recruit_type)).ats_id)
+            not in listed.ids
+        ]
+        # The cached page may hold a job closed since, in place of the
+        # live row 1: only an open job missing from rows 2 on is row 1.
+        if (
+            len(unlisted) == 1
+            and len(listed.ids) == total - 1
+            and await self._posting_open(fetch, unlisted[0])
+        ):
+            listed.add(unlisted[0], 1)
+        if len(listed.ids) != total:
+            raise _ListingMovedError(
+                f"WinTalent ({self.portal_url}) recruit_type={recruit_type} "
+                f"read {len(listed.ids)} of {total} jobs past its cached page 1"
+            )
+        return listed.jobs()
+
+    async def _posting_open(self, fetch: Fetcher, job: Job) -> bool:
+        """Whether the job's own page shows the posting open."""
+        if (
+            _clean_text(job.raw.get("suite")) is None
+            or _clean_text(job.raw.get("recruit_type")) is None
+        ):
+            return False
+        try:
+            await self._fetch_modern_description(fetch, job)
+        except (_PostingClosedError, ScraperError, ValueError):
+            return False
+        return True
+
+    async def _modern_page(
+        self,
+        fetch: Fetcher,
+        recruit_type: str,
+        page: int,
+        page_size: int,
+        cache_bust: str,
+    ) -> _ModernPage:
+        assert self.suite is not None
+        response = await fetch.request(
+            "POST",
+            f"{self.base_url}/wecruit/positionInfo/listPosition/{self.suite}",
+            params={
+                "recruitType": recruit_type,
+                "currentPage": page,
+                "pageSize": page_size,
+                "_": f"{cache_bust}-{recruit_type}-{page}",
+            },
+            headers={
+                "Accept": "application/json",
+                "Referer": f"{self.portal_url}/mc/position/society",
+            },
+        )
+        data = _modern_data(
+            response.json(),
+            provider=(
+                f"WinTalent ({self.portal_url}) recruit_type="
+                f"{recruit_type} page={page}"
+            ),
+        )
+        page_form = data.get("pageForm")
+        if not isinstance(page_form, dict):
+            raise ScraperError(
+                f"WinTalent ({self.portal_url}) page {page} is "
+                "missing pageForm"
+            )
+        items = page_form.get("pageData")
+        if not isinstance(items, list):
+            raise ScraperError(
+                f"WinTalent ({self.portal_url}) page {page} is "
+                "missing pageData"
+            )
+        total = _required_nonnegative_int(
+            page_form.get("dataCount"),
+            field="dataCount",
+            portal=self.portal_url,
+        )
+        pages = _required_nonnegative_int(
+            page_form.get("totalPage"),
+            field="totalPage",
+            portal=self.portal_url,
+        )
+        if total == 0:
+            # An empty listing reports page 0 of size 0.
+            if items or pages != 0:
+                raise ScraperError(
+                    f"WinTalent ({self.portal_url}) returned "
+                    "inconsistent empty pagination metadata"
+                )
+            return _ModernPage(0, 0, 0, [])
+        reported_page = _coerce_int(page_form.get("currentPage"))
+        if reported_page is not None and reported_page != page:
+            raise ScraperError(
+                f"WinTalent ({self.portal_url}) requested page {page}, "
+                f"received page {reported_page}"
+            )
+        form = _ModernPage(
+            total=total,
+            pages=pages,
+            page_size=_required_positive_int(
+                page_form.get("pageSize"),
+                field="pageSize",
+                portal=self.portal_url,
+            ),
+            items=items,
+        )
+        if len(items) > form.page_size:
+            raise ScraperError(
+                f"WinTalent ({self.portal_url}) page {page} returned "
+                f"{len(items)} rows for pageSize={form.page_size}"
+            )
+        if not all(isinstance(item, dict) for item in items):
+            raise ScraperError(
+                f"WinTalent ({self.portal_url}) page {page} "
+                "returned a malformed job"
+            )
+        return form
 
     def _parse_modern_job(
         self,
