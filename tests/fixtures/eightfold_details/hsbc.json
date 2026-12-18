@@ -1,0 +1,27 @@
+{
+  "listing": {
+    "positions": [
+      {
+        "id": 563774612821466,
+        "name": "Strategic Delivery Lead - Fixed Term Contract 11 months",
+        "display_job_id": "70908",
+        "ats_job_id": "70908",
+        "canonicalPositionUrl": "https://portal.careers.hsbc.com/careers/job/563774612821466",
+        "job_description": "",
+        "business_unit": "Intl Wealth & Premier Banking",
+        "work_location_option": "onsite"
+      }
+    ]
+  },
+  "detail": {
+    "status": 200,
+    "data": {
+      "id": 563774612821466,
+      "name": "Strategic Delivery Lead - Fixed Term Contract 11 months",
+      "displayJobId": "70908",
+      "atsJobId": "70908",
+      "positionUrl": "/careers/job/563774612821466",
+      "jobDescription": "<p><strong>The opportunity:</strong></p>"
+    }
+  }
+}

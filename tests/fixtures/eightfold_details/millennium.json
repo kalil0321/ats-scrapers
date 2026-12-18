@@ -1,0 +1,27 @@
+{
+  "listing": {
+    "positions": [
+      {
+        "id": 755960345505,
+        "name": "Executive Assistant",
+        "display_job_id": "REQ-32338",
+        "ats_job_id": "REQ-32338",
+        "canonicalPositionUrl": "https://mlp.eightfold.ai/careers/job/755960345505",
+        "job_description": "",
+        "business_unit": "Equities",
+        "work_location_option": "onsite"
+      }
+    ]
+  },
+  "detail": {
+    "status": 200,
+    "data": {
+      "id": 755960345505,
+      "name": "Executive Assistant",
+      "displayJobId": "REQ-32338",
+      "atsJobId": "REQ-32338",
+      "positionUrl": "/careers/job/755960345505",
+      "jobDescription": "Executive Assistant<p></p>"
+    }
+  }
+}

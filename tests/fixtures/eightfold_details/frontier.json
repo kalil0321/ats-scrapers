@@ -1,0 +1,27 @@
+{
+  "listing": {
+    "positions": [
+      {
+        "id": 45993054,
+        "name": "Vehicle Maintenance Technician",
+        "display_job_id": "VEHIC014323",
+        "ats_job_id": "a5e7c3a2-db57-4d7b-92db-8f82439cbb6b",
+        "canonicalPositionUrl": "https://careers.frontier.com/careers/job/45993054",
+        "job_description": "",
+        "business_unit": "Union",
+        "work_location_option": "onsite"
+      }
+    ]
+  },
+  "detail": {
+    "status": 200,
+    "data": {
+      "id": 45993054,
+      "name": "Vehicle Maintenance Technician",
+      "displayJobId": "VEHIC014323",
+      "atsJobId": "a5e7c3a2-db57-4d7b-92db-8f82439cbb6b",
+      "positionUrl": "/careers/job/45993054",
+      "jobDescription": "<p><strong>Vehicle Maintenance Technician</strong></p>"
+    }
+  }
+}

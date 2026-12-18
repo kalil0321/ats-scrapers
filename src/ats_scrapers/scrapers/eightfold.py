@@ -29,13 +29,26 @@ import html as html_mod
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
 
-from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
+from ats_scrapers.exceptions import (
+    CompanyNotFoundError,
+    DetailFetchError,
+    PostingClosedError,
+    ScraperError,
+)
 from ats_scrapers.fetch import MAX_RETRY_AFTER, client_options, cloak_request
 from ats_scrapers.models import ATSType, Job, JobLocation
 from ats_scrapers.scrapers._company_website import with_company_website
+from ats_scrapers.scrapers._details import (
+    detail_request,
+    httpcloak_response,
+    response_error,
+    transport_error,
+    with_known,
+)
 from ats_scrapers.scrapers._job_places import distinct_places, job_location, workplace_type
 from ats_scrapers.scrapers._slug import require_host_label, require_http_url
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -81,6 +94,7 @@ MAX_RATE_LIMITED_INTERVAL = 4.0
 _GROUP_NOT_FOUND = "Group ID not found"
 
 _TAG_RE_EF = re.compile(r"<[^>]+>")
+_DETAIL_HEADERS = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
 
 ClientKind = Literal["auto", "httpx", "httpcloak"]
 
@@ -127,14 +141,137 @@ class EightfoldScraper(BaseScraper):
             base_url = require_http_url(base_url, provider="EightfoldScraper")
         self.base_url = (base_url or f"https://{company_slug}.eightfold.ai").rstrip("/")
         self.domain = domain or f"{company_slug}.com"
+        self._has_explicit_company_name = bool(company_name)
         self.company_name = company_name or company_slug.replace("-", " ").title()
         # Some tenants (notably Microsoft) serve the API on one host but
         # render job URLs on a different one. Default to the API host.
         self.job_url_host = (job_url_host or self.base_url).rstrip("/")
+        self._listing_token = object()
         self.client_kind: ClientKind = client_kind
         # Set when position_details answers 403/405 so the remaining per-job
         # detail calls are skipped instead of hammering a blocking tenant.
         self._detail_blocked: bool = False
+
+    def get_details(self, job: Job) -> Job:
+        """Read one position and return a filled copy of ``job``. One request, no retry.
+
+        Eightfold's "Position not found" answer is board-relative. It raises
+        :class:`PostingClosedError` on the posting's own board. An unverified
+        address or any other failed read raises :class:`DetailFetchError`.
+        """
+        url = self.base_url
+        response = None
+        try:
+            url = str(job.url)
+            position_id = self._position_id(job)
+            if not position_id:
+                raise DetailFetchError(
+                    f"Eightfold cannot verify the position on {self.base_url}: {url}",
+                    status_code=None, url=url,
+                )
+            url = self._detail_url(position_id)
+            use_cloak = self.client_kind == "httpcloak" and not isinstance(
+                self.transport, httpx.BaseTransport
+            )
+            response = detail_request(
+                self, url, headers=_DETAIL_HEADERS, follow_redirects=False, preserve_status=True,
+                send=self._cloak_detail if use_cloak else None,
+            )
+            data = _position_data(response)
+            if not self._matches_position(data, job, position_id):
+                raise response_error("Eightfold", url, response, reason="an answer without this posting")
+            title = data.get("name")
+            if not isinstance(title, str) or not title.strip():
+                raise response_error("Eightfold", url, response, reason="a posting without a title")
+            read = self._parse_job({**data, "canonicalPositionUrl": str(job.url)}, source_url=url)
+            if not self._has_explicit_company_name:
+                read.company = job.company
+            if job.ats_id:
+                read.ats_id = job.ats_id
+                read.global_id = job.global_id
+            if job.requisition_id and not (data.get("atsJobId") or data.get("ats_job_id")):
+                read.requisition_id = job.requisition_id
+            if read.posted_at and read.posted_at.tzinfo is None:
+                read.posted_at = read.posted_at.replace(tzinfo=UTC)
+            read.description = _html_unescape_for_desc(data.get("jobDescription")) or read.description
+            self._with_website([read])
+            return _with_known(read, job)
+        except (DetailFetchError, PostingClosedError):
+            raise
+        except Exception as exc:
+            if response is None:
+                raise transport_error("Eightfold", url, exc) from exc
+            raise response_error("Eightfold", url, response, reason="a malformed posting") from exc
+
+    def _cloak_detail(
+        self, request: httpx.Request, proxy: str | None, follow_redirects: bool,
+    ) -> httpx.Response:
+        response = cloak_request(
+            "GET", str(request.url), proxy, headers=dict(request.headers), timeout=self.timeout,
+            follow_redirects=follow_redirects, retry=0,
+        )
+        return httpcloak_response("Eightfold", request, response, binary=True)
+
+    def _job_hosts(self, job: Job) -> tuple[str, ...]:
+        # A different public host needs evidence from this scraper's listing,
+        # never from a stored row or caller-supplied raw fields.
+        listing = getattr(job, "_eightfold_listing", None)
+        if not isinstance(listing, dict) or listing.get("_source") is not self._listing_token:
+            return (self.job_url_host,) if self.job_url_host == self.base_url else ()
+        if "id" in listing and listing.get("canonicalPositionUrl") == str(job.url):
+            page = urlsplit(str(job.url))
+            if page.scheme == "https" and page.netloc == page.hostname:
+                return self.job_url_host, f"https://{page.netloc}"
+        return (self.job_url_host,)
+
+    def _position_id(self, job: Job) -> str | None:
+        raw = _listing_info(job)
+        if raw.get("base_url", self.job_url_host) != self.base_url or raw.get("domain", self.domain) != self.domain:
+            return None
+        hosts = self._job_hosts(job)
+        position_id = _detail_id_from_url(job.url, *hosts)
+        if not position_id:
+            return None
+        for key in ("canonicalPositionUrl", "positionUrl"):
+            if key in raw and _detail_id_from_url(
+                raw[key], *hosts, self.base_url, relative=True
+            ) != position_id:
+                return None
+        if "id" in raw:
+            return position_id if str(raw["id"]) == position_id else None
+        # The only synthesized path is /careers/job/{ats_id}. A stored row
+        # without the native id needs a distinct, intact listing identifier.
+        if not job.ats_id:
+            return None
+        for identifier in (job.ats_id, job.requisition_id):
+            if identifier and (identifier == position_id or not re.fullmatch(r"[\w.-]+", identifier)):
+                return None
+        return position_id
+
+    def _detail_url(self, position_id: str) -> str:
+        query = urlencode({"position_id": position_id, "domain": self.domain, "hl": "en"})
+        return f"{self.base_url}/api/pcsx/position_details?{query}"
+
+    def _matches_position(self, data: dict[str, Any], job: Job, position_id: str) -> bool:
+        if str(data.get("id")) != position_id:
+            return False
+        hosts = self._job_hosts(job)
+        for key in ("positionUrl", "canonicalPositionUrl"):
+            if data.get(key) and _detail_id_from_url(
+                data[key], *hosts, self.base_url, relative=True
+            ) != position_id:
+                return False
+        # Both job fields have fallbacks. Only compare identifiers of the same kind.
+        raw = _listing_info(job)
+        display = raw.get("displayJobId")
+        if not display and job.ats_id != position_id and "atsJobId" not in raw:
+            display = job.ats_id
+        upstream = raw.get("atsJobId")
+        if not upstream and job.requisition_id != job.ats_id:
+            upstream = job.requisition_id
+        if display and data.get("displayJobId") and str(data["displayJobId"]) != str(display):
+            return False
+        return not upstream or not data.get("atsJobId") or str(data["atsJobId"]) == str(upstream)
 
     def get_description(self, job: Job) -> str | None:
         if job.description:
@@ -206,7 +343,7 @@ class EightfoldScraper(BaseScraper):
             ),
         ) as routes:
             first = await self._fetch_page_httpx(routes, start=0)
-            self._collect(first.get("positions") or [], seen, all_jobs)
+            self._collect(first, seen, all_jobs)
             count = int(first.get("count") or 0)
             if count <= PAGE_SIZE:
                 return
@@ -217,7 +354,7 @@ class EightfoldScraper(BaseScraper):
             async def task(offset: int) -> None:
                 async with sem:
                     page = await self._fetch_page_httpx(routes, start=offset, pace=pace)
-                    self._collect(page.get("positions") or [], seen, all_jobs)
+                    self._collect(page, seen, all_jobs)
 
             # ``asyncio.gather`` leaves sibling tasks running when one raises
             # (e.g. a late ``_SmartApplyRequired`` 403 on a fanned-out page).
@@ -248,7 +385,7 @@ class EightfoldScraper(BaseScraper):
             ),
         ) as routes:
             first = await self._fetch_page_smartapply_httpx(routes, start=0)
-            self._collect(first.get("positions") or [], seen, all_jobs)
+            self._collect(first, seen, all_jobs)
             count = int(first.get("count") or 0)
             if count <= PAGE_SIZE:
                 return
@@ -261,7 +398,7 @@ class EightfoldScraper(BaseScraper):
                     page = await self._fetch_page_smartapply_httpx(
                         routes, start=offset, pace=pace
                     )
-                    self._collect(page.get("positions") or [], seen, all_jobs)
+                    self._collect(page, seen, all_jobs)
 
             await _gather_cancel_on_error(*(task(o) for o in offsets))
 
@@ -516,7 +653,7 @@ class EightfoldScraper(BaseScraper):
             if response.status_code == 200:
                 if pace is not None:
                     pace.note_served(generation)
-                return response.json().get("data") or {}
+                return _listing_page(response, response.json().get("data") or {})
             if response.status_code == 403:
                 if _is_pcsx_unavailable(response):
                     raise _SmartApplyRequired(self.company_name)
@@ -609,10 +746,7 @@ class EightfoldScraper(BaseScraper):
                     ) from exc
                 if pace is not None:
                     pace.note_served(generation)
-                return {
-                    "positions": payload.get("positions") or [],
-                    "count": payload.get("count") or 0,
-                }
+                return _listing_page(response, payload)
             if response.status_code == 429 and pace is not None:
                 raise _RateLimited(generation, _retry_after_header(response), sent_on)
             if response.status_code in (429, 500, 502, 503, 504):
@@ -675,7 +809,7 @@ class EightfoldScraper(BaseScraper):
             ) from exc
 
         first = self._fetch_page_httpcloak(start=0)
-        self._collect(first.get("positions") or [], seen, all_jobs)
+        self._collect(first, seen, all_jobs)
         count = int(first.get("count") or 0)
         if count <= PAGE_SIZE:
             return
@@ -684,7 +818,7 @@ class EightfoldScraper(BaseScraper):
         # the WAF-blocked path is by definition the slow path.
         for offset in range(PAGE_SIZE, count, PAGE_SIZE):
             page = self._fetch_page_httpcloak(start=offset)
-            self._collect(page.get("positions") or [], seen, all_jobs)
+            self._collect(page, seen, all_jobs)
 
     def _fetch_page_httpcloak(self, *, start: int) -> dict[str, Any]:
         try:
@@ -712,7 +846,7 @@ class EightfoldScraper(BaseScraper):
             raise ScraperError(
                 f"Eightfold ({self.company_name}) httpcloak returned {response.status_code} at start={start}"
             )
-        return response.json().get("data") or {}
+        return _listing_page(response, response.json().get("data") or {})
 
     # --- shared helpers -------------------------------------------------
 
@@ -726,18 +860,18 @@ class EightfoldScraper(BaseScraper):
 
     def _collect(
         self,
-        positions: list[dict[str, Any]],
+        page: dict[str, Any],
         seen: set[str],
         all_jobs: list[Job],
     ) -> None:
-        for item in positions:
-            job = self._parse_job(item)
+        for item in page["positions"]:
+            job = self._parse_job(item, source_url=page["url"])
             if job.ats_id in seen:
                 continue
             seen.add(job.ats_id)
             all_jobs.append(job)
 
-    def _parse_job(self, item: dict[str, Any]) -> Job:
+    def _parse_job(self, item: dict[str, Any], *, source_url: str | None = None) -> Job:
         ats_id = str(
             item.get("displayJobId")
             or item.get("display_job_id")
@@ -746,13 +880,9 @@ class EightfoldScraper(BaseScraper):
             or item.get("ats_job_id")
             or ""
         )
-        position = (
-            item.get("canonicalPositionUrl")
-            or item.get("canonical_position_url")
-            or item.get("positionUrl")
-            or item.get("position_url")
-            or ""
-        )
+        canonical = item.get("canonicalPositionUrl") or item.get("canonical_position_url")
+        link = item.get("positionUrl") or item.get("position_url")
+        position = canonical or link or ""
         if position.startswith("/"):
             url = f"{self.job_url_host}{position}"
         elif position:
@@ -780,7 +910,7 @@ class EightfoldScraper(BaseScraper):
             if v:
                 raw[k] = v
 
-        return Job(
+        job = Job(
             url=url,
             title=(
                 item.get("name")
@@ -807,6 +937,26 @@ class EightfoldScraper(BaseScraper):
             fetched_at=datetime.now(UTC),
             raw=raw or None,
         )
+        # Keep the source evidence on this job without exporting it in Job.raw.
+        info: dict[str, Any] = {
+            "base_url": self.base_url if self.base_url == self.job_url_host else None,
+            "domain": self.domain,
+        }
+        if source_url is not None:
+            source = urlsplit(source_url)
+            info["_source"] = self._listing_token
+            info["base_url"] = f"{source.scheme}://{source.netloc}"
+            domains = parse_qs(source.query, keep_blank_values=True).get("domain", [])
+            info["domain"] = domains[0] if len(domains) == 1 else None
+        if canonical:
+            info["canonicalPositionUrl"] = canonical
+        if link:
+            info["positionUrl"] = link
+        for key in ("id", "displayJobId", "atsJobId"):
+            if item.get(key) is not None:
+                info[key] = item[key]
+        job._eightfold_listing = info  # type: ignore[attr-defined]
+        return job
 
 
 async def _gather_cancel_on_error(*coros: Any) -> None:
@@ -1090,6 +1240,74 @@ def _detail_retry_delay(response: httpx.Response, attempt: int) -> float:
     if response.status_code == 429:
         return _retry_after_seconds(response, attempt)
     return float(RETRY_BASE_DELAY * attempt)
+
+
+def _listing_info(job: Job) -> dict[str, object]:
+    info = getattr(job, "_eightfold_listing", None)
+    return info if isinstance(info, dict) else job.raw or {}
+
+
+def _with_known(read: Job, job: Job) -> Job:
+    # primaryLocation can name the same city in a different state or country.
+    if (
+        (read.country_iso and job.country_iso and read.country_iso != job.country_iso)
+        or (read.locations and job.locations and read.locations != job.locations)
+    ):
+        job = job.model_copy(update=dict.fromkeys(
+            ("country_iso", "region", "locations", "lat", "lon", "is_remote", "workplace_type")
+        ))
+    return with_known(read, job)
+
+
+def _listing_page(response: Any, data: dict[str, Any]) -> dict[str, Any]:
+    """Keep the final URL with its page, including when requests run concurrently."""
+    return {
+        "positions": data.get("positions") or [],
+        "count": data.get("count") or 0,
+        "url": str(getattr(response, "url", "")),
+    }
+
+
+def _position_data(response: httpx.Response) -> dict[str, Any]:
+    url = str(response.url)
+    if response.status_code not in (200, 404):
+        raise response_error("Eightfold", url, response)
+    payload = response.json()
+    if not isinstance(payload, dict):
+        raise response_error("Eightfold", url, response, reason="a malformed answer")
+    data = payload.get("data")
+    error = payload.get("error")
+    if response.status_code == 404:
+        # A missing company group and a wrong domain can also answer 404.
+        if (
+            payload.keys() <= {"status", "error", "data", "metadata"}
+            and payload.get("status") == 404
+            and error == {"message": "Position not found"}
+            and data == {}
+            and payload.get("metadata") is None
+        ):
+            raise PostingClosedError(f"Eightfold posting {url} was not found")
+        raise response_error("Eightfold", url, response)
+    if error and (not isinstance(error, dict) or any(error.values())):
+        raise response_error("Eightfold", url, response, reason="an error in the position answer")
+    if payload.get("status", 200) != 200 or not isinstance(data, dict):
+        raise response_error("Eightfold", url, response, reason="a response without a posting")
+    return data
+
+
+def _detail_id_from_url(url: object, *boards: str, relative: bool = False) -> str | None:
+    """A numeric position id from a job link on this board."""
+    try:
+        page = urlsplit(str(url))
+    except ValueError:
+        return None
+    if page.scheme or page.netloc:
+        if not any(f"{page.scheme}://{page.netloc}".casefold() == board.casefold() for board in boards):
+            return None
+    elif not relative:
+        return None
+    match = re.fullmatch(r"/careers/job/([0-9]+)/?", page.path)
+    return match[1] if match else None
 
 
 def _position_id_from_url(url: object) -> str | None:
