@@ -1152,12 +1152,21 @@ class WorkdayScraper(BaseScraper):
                 await self.pacer.wait(url, timeout=self._remaining())
             return 0, client
         route = client.pick(url)
-        pacer = client.pacer(route)
-        if pacer is not None:
-            await pacer.wait(url, timeout=self._remaining())
-        if not client.spread:
-            # A move made while the request waited holds for it too.
-            route = client.current
+        for _ in range(client.size):
+            pacer = client.pacer(route)
+            if pacer is not None:
+                await pacer.wait(url, timeout=self._remaining())
+            if not client.spread:
+                # A move made while the request waited holds for it too.
+                return client.current, client.client(client.current)
+            # A route rested while the request waited: another that is free
+            # takes it, at the turn of its own pacer.
+            if not client.resting(route):
+                break
+            other = client.pick(url)
+            if client.resting(other):
+                break
+            route = other
         return route, client.client(route)
 
     async def _wait_to_retry(self, delay: float, last_error: str) -> None:
@@ -1455,8 +1464,15 @@ class _ListingRoutes:
         self._turns = itertools.count()
         self.current = 0
 
+    @property
+    def size(self) -> int:
+        return len(self._routes)
+
     def pacer(self, route: int) -> Any:
         return self._pacers[route]
+
+    def resting(self, route: int) -> bool:
+        return self._rested_until[route] > time.monotonic()
 
     def pick(self, url: str) -> int:
         """The route the next request for ``url`` goes through: the current

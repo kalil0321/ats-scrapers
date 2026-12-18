@@ -355,6 +355,28 @@ def test_a_spread_board_refused_on_every_route_ends_without_waiting(
     assert sleeps == []
 
 
+def test_a_spread_request_leaves_a_route_rested_while_it_waited_for_its_pacer() -> None:
+    events: list[tuple[str, str]] = []
+    clients = {A: object(), B: object()}
+
+    class _RefusedMeanwhile(_Pacer):
+        async def wait(self, url: str, *, timeout: float | None = None) -> None:
+            await super().wait(url, timeout=timeout)
+            # Another request was refused on this route during the wait.
+            routes.move_on(0, "HTTP 429")
+
+    pacers = [_RefusedMeanwhile("A", events), _Pacer("B", events, held=1.0)]
+    routes = workday._ListingRoutes(
+        "Workday (acme)", [A, B], lambda route: clients[route], pacers=pacers, spread=True,
+    )
+    scraper = WorkdayScraper(URL, proxies=[A, B], pacers=pacers)
+
+    route, client = asyncio.run(scraper._turn(routes, URL))
+
+    assert (route, client) == (1, clients[B])
+    assert events == [("paced", "A"), ("paced", "B")]
+
+
 def test_a_spread_board_reads_job_pages_through_its_first_route() -> None:
     first, other = _Pacer("first", []), _Pacer("other", [])
     scraper = WorkdayScraper(URL, proxies=[None, B], pacers=[first, other])
