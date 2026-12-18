@@ -274,17 +274,10 @@ def test_fetches_all_recruit_types_and_deduplicates_ids(httpx_mock) -> None:
 def test_skips_configured_empty_recruit_type(httpx_mock) -> None:
     job = _item("67b2a2c11eb80555b7a39fb9")
     httpx_mock.add_response(url=CONFIG_URL, json=_config("1", "2"))
-    httpx_mock.add_response(
-        method="POST",
-        url=_list_url("1"),
-        json=_page(
-            [],
-            page=0,
-            total=0,
-            total_pages=0,
-            page_size=10,
-        ),
-    )
+    empty = _page([], page=0, total=0, total_pages=0, page_size=0)
+    httpx_mock.add_response(method="POST", url=_list_url("1"), json=empty)
+    # Page 1 may be another request's answer: live page 2 confirms it.
+    httpx_mock.add_response(method="POST", url=_list_url("1", 2), json=empty)
     httpx_mock.add_response(
         method="POST",
         url=_list_url("2"),
@@ -691,29 +684,28 @@ def test_modern_total_mismatch_fails_closed(httpx_mock) -> None:
 def test_modern_metadata_change_fails_closed(
     httpx_mock, listing_waits
 ) -> None:
-    first = _item("67b2a2c11eb80555b7a39fb9")
-    second = _item("6a3cd0971d4c30777af06d79")
+    layout = {"total": 3, "total_pages": 3, "page_size": 1}
     httpx_mock.add_response(url=CONFIG_URL, json=_config("2"))
     httpx_mock.add_response(
         method="POST",
         url=_list_url("2", 1),
-        json=_page(
-            [first],
-            page=1,
-            total=2,
-            total_pages=2,
-            page_size=1,
-        ),
+        json=_page([_item("67b2a2c11eb80555b7a39fb9")], page=1, **layout),
         is_reusable=True,
     )
     httpx_mock.add_response(
         method="POST",
         url=_list_url("2", 2, page_size=1),
+        json=_page([_item("6a3cd0971d4c30777af06d79")], page=2, **layout),
+        is_reusable=True,
+    )
+    httpx_mock.add_response(
+        method="POST",
+        url=_list_url("2", 3, page_size=1),
         json=_page(
-            [second],
-            page=2,
-            total=3,
-            total_pages=3,
+            [_item("6af2c1651a94d530979396c6")],
+            page=3,
+            total=4,
+            total_pages=4,
             page_size=1,
         ),
         is_reusable=True,
@@ -725,8 +717,8 @@ def test_modern_metadata_change_fails_closed(
     with pytest.raises(
         ScraperError,
         match=(
-            r"metadata changed while fetching: page 1 reported 2 jobs on 2 "
-            rf"pages, page 2 3 on 3 \(read {LISTING_PASSES} times\)"
+            r"metadata changed while fetching: page 1 reported 3 jobs on 3 "
+            rf"pages, page 3 4 on 4 \(read {LISTING_PASSES} times\)"
         ),
     ):
         scraper.fetch()
@@ -761,45 +753,109 @@ def _add_list_page(
     )
 
 
-def test_stale_first_page_is_read_again_through_another_address(
-    httpx_mock, caplog, listing_waits
-) -> None:
-    a, b, c, d, e = (
-        "6afbc5af80d178ea73ae261d",
-        "6af4296380d178ea73a8b975",
-        "6af2c1651a94d530979396c6",
-        "6aec252dd280e980fa99d12c",
-        "6aebfbb0e520070c28cc4831",
-    )
-    other = "67b2a2c11eb80555b7a39fb9"
-    layout = {"total": 5, "total_pages": 3, "page_size": 2}
-    httpx_mock.add_response(url=CONFIG_URL, json=_config("1", "2"))
-    # Page 1 comes from the portal's cache and still counts 3 jobs; page 2,
-    # read live, counts 5.
-    _add_list_page(
-        httpx_mock, "1", 1, [a, b], total=3, total_pages=2, page_size=2
-    )
-    _add_list_page(httpx_mock, "1", 2, [c, d], **layout)
-    # Read again, every page agrees.
-    _add_list_page(httpx_mock, "1", 1, [a, b], **layout)
-    _add_list_page(httpx_mock, "1", 2, [c, d], **layout)
-    _add_list_page(httpx_mock, "1", 3, [e], **layout)
+A, X, B, C, D = (
+    "6afbc5af80d178ea73ae261d",
+    "6b0e296b5879509132995145",
+    "6af4296380d178ea73a8b975",
+    "6af2c1651a94d530979396c6",
+    "6aec252dd280e980fa99d12c",
+)
+
+
+def _add_live_page_2(httpx_mock, page_size: int, post_ids: list[str], **kwargs) -> None:
+    """Page 2 of recruit type 1 at ``page_size`` rows, in a live list of
+    jobs A, X, B, C, D."""
     httpx_mock.add_response(
         method="POST",
-        url=_list_url("2"),
-        json=_page([_item(other), _item(a)]),
+        url=_list_url("1", 2, page_size=page_size),
+        json=_page(
+            [_item(post_id) for post_id in post_ids],
+            page=2,
+            total=5,
+            total_pages=-(-5 // page_size),
+            page_size=page_size,
+        ),
+        **kwargs,
     )
 
-    scraper = WinTalentScraper(PORTAL, include_descriptions=False)
-    scraper.retry_routes = ROUTES
+
+def _add_live_list(httpx_mock) -> None:
+    _add_live_page_2(httpx_mock, 2, [B, C], is_reusable=True)
+    _add_live_page_2(httpx_mock, 50, [])
+    _add_live_page_2(httpx_mock, 3, [C, D])
+    _add_live_page_2(httpx_mock, 1, [X])
+
+
+def test_a_first_page_cached_from_another_search_is_read_past(
+    httpx_mock, caplog, listing_waits
+) -> None:
+    other = "67b2a2c11eb80555b7a39fb9"
+    httpx_mock.add_response(url=CONFIG_URL, json=_config("1", "2"))
+    # Page 1 is a visitor's search the portal cached: 3 jobs, 2 a page.
+    _add_list_page(
+        httpx_mock, "1", 1, [A, B], total=3, total_pages=2, page_size=2
+    )
+    # Live, the list is A, X, B, C, D: page 2 of 3 rows holds C and D,
+    # of 2 rows B and C, of 1 row X. Row 1, A, is the job of the cached
+    # page that no live page lists.
+    _add_live_list(httpx_mock)
+    httpx_mock.add_response(
+        method="POST", url=_list_url("2"), json=_page([_item(other)])
+    )
 
     with caplog.at_level("WARNING", logger="ats_scrapers.scrapers.wintalent"):
-        jobs = scraper.fetch()
+        jobs = WinTalentScraper(PORTAL, include_descriptions=False).fetch()
 
-    assert [job.ats_id for job in jobs] == [a, b, c, d, e, other]
-    assert "recruit_type=1 read again" in caplog.text
-    assert "page 1 reported 3 jobs on 2 pages, page 2 5 on 3" in caplog.text
+    assert [job.ats_id for job in jobs] == [A, X, B, C, D, other]
+    assert "page 1 reported 3 jobs on 2 pages, page 2 5 on 3: reading past page 1" in caplog.text
     assert listing_waits == []
+
+
+def test_a_cached_first_page_without_the_first_row_fails_closed(
+    httpx_mock, listing_waits
+) -> None:
+    httpx_mock.add_response(url=CONFIG_URL, json=_config("1"))
+    # The search left out row 1: no live page can give it.
+    _add_list_page(
+        httpx_mock, "1", 1, [B, C], total=3, total_pages=2, page_size=2
+    )
+    _add_live_list(httpx_mock)
+
+    with pytest.raises(ScraperError, match="read 4 of 5 jobs past its cached page 1"):
+        WinTalentScraper(PORTAL, include_descriptions=False).fetch()
+
+    assert listing_waits == []
+
+
+def test_one_page_at_another_page_size_is_confirmed_by_page_2(httpx_mock) -> None:
+    httpx_mock.add_response(url=CONFIG_URL, json=_config("1"))
+    _add_list_page(httpx_mock, "1", 1, [A, B], total=2, total_pages=1, page_size=12)
+    httpx_mock.add_response(
+        method="POST",
+        url=_list_url("1", 2, page_size=12),
+        json=_page([], page=2, total=2, total_pages=1, page_size=12),
+    )
+
+    jobs = WinTalentScraper(PORTAL, include_descriptions=False).fetch()
+
+    assert [job.ats_id for job in jobs] == [A, B]
+
+
+def test_an_empty_first_page_live_pages_contradict_fails_closed(httpx_mock) -> None:
+    httpx_mock.add_response(url=CONFIG_URL, json=_config("1"))
+    # A search that found nothing, cached as page 1.
+    httpx_mock.add_response(
+        method="POST",
+        url=_list_url("1"),
+        json=_page([], page=0, total=0, total_pages=0, page_size=0),
+    )
+    _add_live_page_2(httpx_mock, 50, [], is_reusable=True)
+    _add_live_page_2(httpx_mock, 3, [C, D])
+    _add_live_page_2(httpx_mock, 2, [B, C])
+    _add_live_page_2(httpx_mock, 1, [X])
+
+    with pytest.raises(ScraperError, match="read 4 of 5 jobs past its cached page 1"):
+        WinTalentScraper(PORTAL, include_descriptions=False).fetch()
 
 
 def test_rows_shifted_during_a_read_are_read_again(httpx_mock) -> None:
