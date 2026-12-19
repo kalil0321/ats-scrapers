@@ -5,7 +5,7 @@ from pathlib import Path
 
 from ats_scrapers.scrapers import ManatalScraper
 
-EXPECTED_ROWS = 1563
+EXPECTED_ROWS = 1689
 
 
 def test_manatal_catalogue_is_well_formed() -> None:
