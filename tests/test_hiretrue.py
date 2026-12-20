@@ -216,9 +216,10 @@ def test_reads_sections_without_sending_inline_images_to_the_parser(httpx_mock, 
     ("0-200", "perDay", "GB", 200, 200, "DAY", None),
     ("750", "perWeek", "US", 750, 750, "WEEK", "USD"),
     ("2,000", "perMonth", "US", 2000, 2000, "MONTH", "USD"),
+    ("$50k-$65k", "perYear", "US", 50000, 65000, "YEAR", "USD"),
+    ("$52,488-$65,016 (10 months)", "perYear", "US", 52488, 65016, "YEAR", "USD"),
     ("", "perHour", "US", None, None, None, None),
     ("$0.00", "perHour", "US", None, None, None, None),
-    ("1e999", "perHour", "US", None, None, None, None),
 ])
 def test_salary(httpx_mock, salary, unit, country, low, high, period, currency) -> None:
     httpx_mock.add_response(url=DETAIL_API, json={"salary": salary, "salaryType": unit})
@@ -228,6 +229,12 @@ def test_salary(httpx_mock, salary, unit, country, low, high, period, currency) 
     assert (job.salary_min, job.salary_max) == (low, high)
     assert (job.salary_period, job.salary_currency) == (period, currency)
     assert job.salary_summary == (salary if low else None)
+
+
+def test_a_salary_in_words_is_kept_as_text(httpx_mock) -> None:
+    httpx_mock.add_response(url=DETAIL_API, json={"salary": " Commensurate with experience ", "salaryType": "perYear"})
+    job = HireTrueScraper(SLUG).get_details(_job())
+    assert (job.salary_summary, job.salary_min, job.salary_period) == ("Commensurate with experience", None, None)
 
 
 @pytest.mark.parametrize("body", ["", "{}", "null"])

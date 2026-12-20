@@ -9,6 +9,7 @@ place ("** County School System").
 
 from __future__ import annotations
 
+import math
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -16,6 +17,7 @@ from urllib.parse import urlparse
 
 from pydantic import HttpUrl
 
+from ats_scrapers.enrichment.derived import parse_salary_range
 from ats_scrapers.exceptions import (
     CompanyNotFoundError,
     DetailFetchError,
@@ -41,7 +43,6 @@ _DATA_IMAGE = re.compile(
     r"""<img\b(?:[^"'<>]|"[^"]*"|'[^']*')*?\ssrc\s*=\s*["']?\s*data:[^>]*>""",
     re.IGNORECASE,
 )
-_AMOUNT = re.compile(r"\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
 _PERIODS: dict[str, SalaryPeriod] = {
     "perHour": "HOUR", "perDay": "DAY", "perWeek": "WEEK", "perMonth": "MONTH", "perYear": "YEAR",
 }
@@ -240,15 +241,14 @@ class HireTrueScraper(BaseScraper):
             job.description = "\n".join(lines)[:25_000]
 
         salary = _text(data.get("salary"))
-        amounts = [
-            amount for token in _AMOUNT.findall(salary.replace("$", "").replace(",", ""))
-            if (amount := finite_number(token)) is not None and amount > 0
-        ]
-        if amounts:
-            job.salary_min = min(amounts)
-            job.salary_max = max(amounts)
+        bounds = [v for v in parse_salary_range(salary) if v is not None and math.isfinite(v) and v > 0]
+        if bounds:
+            job.salary_min = min(bounds)
+            job.salary_max = max(bounds)
             job.salary_period = _PERIODS.get(_text(data.get("salaryType")))
             job.salary_currency = "USD" if "$" in salary or job.country_iso == "US" else None
+        # A text without numbers ("Commensurate with experience") still says something; "$0.00" does not.
+        if bounds or (salary and not any(c.isdigit() for c in salary)):
             job.salary_summary = salary
 
 
