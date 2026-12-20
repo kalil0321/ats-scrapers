@@ -73,6 +73,8 @@ def _job_page(country: str = "US", **fields: object) -> str:
         },
         **fields,
     }
+    if posting["hiringOrganization"] is None:
+        del posting["hiringOrganization"]
     return f'<script type="application/ld+json">{json.dumps(posting)}</script>'
 
 
@@ -264,6 +266,23 @@ def test_job_page_fills_the_listing(httpx_mock, country: str) -> None:
     assert job.employment_type == "FULL_TIME"
     assert job.department == "Enrollment"
     assert job.salary_summary == "$40,000 - $50,000"
+
+
+@pytest.mark.parametrize(("organization", "expected"), [
+    (None, "College - Arts & Sciences"),
+    ({}, "College - Arts & Sciences"),
+    ({"name": None}, "College - Arts & Sciences"),
+    ({"name": "   "}, "College - Arts & Sciences"),
+    ({"name": "  College of Music  "}, "College of Music"),
+])
+def test_job_page_uses_the_detail_employer_or_the_listing(httpx_mock, organization, expected) -> None:
+    _listing(httpx_mock, _board(_row()))
+    httpx_mock.add_response(url=DETAIL, text=_job_page(hiringOrganization=organization))
+
+    job = ApplicantStackScraper("kckcc").fetch()[0]
+
+    assert job.company == expected
+    assert job.description == "About the job\nHelp students."
 
 
 def test_a_job_page_with_missing_fields_keeps_the_listing(httpx_mock) -> None:

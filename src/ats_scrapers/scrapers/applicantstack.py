@@ -202,7 +202,10 @@ class ApplicantStackScraper(BaseScraper):
         if not isinstance(title, str) or not clean(title):
             posting["title"] = job.title
         listed = job.model_copy()
-        fill_posting(job, posting, self.company_name)
+        organization = posting.get("hiringOrganization")
+        name = organization.get("name") if isinstance(organization, dict) else None
+        detail_company = clean(name) if isinstance(name, str) else None
+        fill_posting(job, posting, self.company_name or detail_company or listed.company)
         job.employment_type = job.employment_type or listed.employment_type
         job.department = job.department or listed.department
         job.salary_summary = job.salary_summary or listed.salary_summary
