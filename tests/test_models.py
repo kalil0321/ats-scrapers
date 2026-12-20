@@ -31,7 +31,7 @@ def test_ats_type_includes_every_supported_platform() -> None:
         "homerun", "comeet", "brassring", "dvinci", "emply",
         "bizneo",
         "jobtoolz",
-        "paradox",
+        "paradox", "paradox_olivia",
         "career_site",
         # Big-tech custom careers systems
         "amazon", "apple", "bending_spoons", "bytedance", "google", "jd", "magnit", "meta",

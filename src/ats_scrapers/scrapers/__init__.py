@@ -85,6 +85,7 @@ from ats_scrapers.scrapers.oracle import OracleScraper
 from ats_scrapers.scrapers.pageup import PageUpScraper
 from ats_scrapers.scrapers.pandape import PandapeScraper
 from ats_scrapers.scrapers.paradox import ParadoxScraper
+from ats_scrapers.scrapers.paradox_olivia import ParadoxOliviaScraper
 from ats_scrapers.scrapers.paycom import PaycomScraper
 from ats_scrapers.scrapers.paylocity import PaylocityScraper
 from ats_scrapers.scrapers.peopleadmin import PeopleAdminScraper
@@ -207,6 +208,7 @@ __all__ = [
     "OracleScraper",
     "PageUpScraper",
     "PandapeScraper",
+    "ParadoxOliviaScraper",
     "ParadoxScraper",
     "PaycomScraper",
     "PaylocityScraper",

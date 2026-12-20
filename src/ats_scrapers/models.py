@@ -113,6 +113,8 @@ class ATSType(StrEnum):
     PAGEUP = "pageup"
     # Paradox career sites, on employers' own hosts (careers.example.com).
     PARADOX = "paradox"
+    # Paradox job lists on olivia.paradox.ai/co/{slug}/jobs.
+    PARADOX_OLIVIA = "paradox_olivia"
     # Pandapé career pages ({company}.pandape.infojobs.com.br).
     PANDAPE = "pandape"
     PAYCOM = "paycom"

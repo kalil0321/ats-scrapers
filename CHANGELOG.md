@@ -7,6 +7,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- Paradox Olivia job lists (`paradox_olivia`) on
+  `olivia.paradox.ai/co/{slug}/jobs`. Each job takes its employer name from
+  the catalogue row or `company_name`. The reader skips disabled applications
+  and leaves descriptions empty because the list gives only a preview.
 - `WorkdayScraper(proxies=..., pacers=...)` spreads one board's requests over
   several routes, each paced by the pacer at the same place in `pacers` (or by
   `pacer`): a request goes through the route whose pacer would start it first.

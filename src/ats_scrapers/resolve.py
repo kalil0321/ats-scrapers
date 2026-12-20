@@ -54,6 +54,7 @@ _HOTJOB_HOST_RE = re.compile(r"(?:[a-z0-9-]+\.)*hotjob\.cn", re.IGNORECASE)
 _REACHMEE_HOST_RE = re.compile(r"web\d{1,4}\.reachmee\.com")
 _REACHMEE_PATH_RE = re.compile(r"/ext/(I\d{1,5})/(\d{1,7})(?:/(?:main|job|apply))?/?")
 _BRASSRING_ID_RE = re.compile(r"\d{1,9}")
+_PARADOX_OLIVIA_PATH = re.compile(r"/co/([a-z0-9_-]+)(?:/jobs?)?/?", re.ASCII | re.IGNORECASE)
 # One tenant label on a d.vinci domain; the platform's own sites are not tenants.
 _DVINCI_HOST_RE = re.compile(r"(?!www\.|static\.|api\.)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:dvinci-hr\.com|dvinci\.de)")
 _HOTJOB_SUITE_RE = re.compile(r"SU[a-f0-9]{24}", re.IGNORECASE)
@@ -231,6 +232,15 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
         return None
     if host.startswith("www."):
         host = host.removeprefix("www.")
+
+    if input_host == "olivia.paradox.ai":
+        if parsed.scheme != "https" or parsed.netloc.lower() != input_host or parsed.params:
+            return None
+        # Parsing strips tabs and line breaks from a slug.
+        if any(c in url for c in "\t\r\n"):
+            return None
+        match = _PARADOX_OLIVIA_PATH.fullmatch(parsed.path)
+        return ResolvedCareersUrl(ATSType.PARADOX_OLIVIA, match.group(1)) if match else None
 
     if host == "sjobs.brassring.com":
         query = {key.casefold(): values[0] for key, values in parse_qs(parsed.query).items()}
