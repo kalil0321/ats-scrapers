@@ -33,6 +33,8 @@ from ats_scrapers.scrapers import (
 )
 
 RESOLVES = [
+    ("apply-jobs.apploi.com", ATSType.APPLOI, "apploi"),
+    ("https://apply-jobs.apploi.com/job/1100479", ATSType.APPLOI, "apploi"),
     # Path-based tenants
     (
         "https://www.applitrack.com/leander/onlineapp/"
@@ -512,6 +514,9 @@ def test_icims_nonstandard_prefix_keeps_full_url() -> None:
         "https://www.applitrack.com/bad_tenant/onlineapp/",
         "https://www.applitrack.com/leander/jobs/",
         "https://foo.bar.applitrack.com/leander/onlineapp/",
+        "https://apply-jobs.apploi.com/internal",
+        "https://apply-jobs.apploi.com/job/abc",
+        "https://apploi.com/job/1100479",
         "https://jobs.ashbyhq.com",               # no slug in path
         "https://jobs.jobvite.com/search",
         "https://jobs.jobvite.com/jobs",
