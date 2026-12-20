@@ -80,6 +80,7 @@ _NAMED = frozenset(
         "oracle",
         "pageup",
         "paradox",
+        "paradox_olivia",
         "paycom",
         "paylocity",
         "peopleadmin",
