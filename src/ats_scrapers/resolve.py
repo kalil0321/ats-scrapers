@@ -271,6 +271,13 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
         match = _PARADOX_OLIVIA_PATH.fullmatch(parsed.path)
         return ResolvedCareersUrl(ATSType.PARADOX_OLIVIA, match.group(1)) if match else None
 
+    if (
+        parsed.scheme == "https" and parsed.netloc.lower() == "apply-jobs.apploi.com"
+        and re.fullmatch(r"(?:/job/[0-9]+)?/?", parsed.path)
+        and not (parsed.params or parsed.query or parsed.fragment)
+    ):
+        return ResolvedCareersUrl(ATSType.APPLOI, "apploi")
+
     if host == "sjobs.brassring.com":
         query = {key.casefold(): values[0] for key, values in parse_qs(parsed.query).items()}
         partner, site = query.get("partnerid", ""), query.get("siteid", "")

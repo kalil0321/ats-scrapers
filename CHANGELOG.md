@@ -15,6 +15,11 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 - HireTrue job boards (`hiretrue`).
 - ApplicantStack job boards (`applicantstack`) with the crawl delay set by each board's robots.txt.
 - Recruiterflow careers pages (`recruiterflow`).
+- Apploi (`apploi`) lists every employer's open postings in the sitemap of
+  `apply-jobs.apploi.com`. Each posting's page gives its employer, place,
+  dates, pay and text in schema.org data.
+- Sitemap readers such as `ApploiScraper` can spread posting pages over
+  several routes with `proxies=` and pace each route with `pacers=`.
 - `WorkdayScraper(proxies=..., pacers=...)` spreads one board's requests over
   several routes, each paced by the pacer at the same place in `pacers` (or by
   `pacer`): a request goes through the route whose pacer would start it first.
@@ -237,6 +242,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Fixed
 
+- Sitemap readers pick up a pay range given on `baseSalary` when its nested
+  `value` gives only the pay period.
 - EURES can now read more than 10,000 changed vacancies in a single region.
   It checks the coverage of narrower queries, varies the page size for
   large batches with one timestamp and retries a failed page after a pause.

@@ -50,6 +50,8 @@ class ATSType(StrEnum):
     # ApplicantStack job boards ({tenant}.applicantstack.com/x/openings).
     APPLICANTSTACK = "applicantstack"
     APPLITRACK = "applitrack"
+    # Apploi postings for all employers (apply-jobs.apploi.com/job/{id}).
+    APPLOI = "apploi"
     ASHBY = "ashby"
     AVATURE = "avature"
     BEISEN = "beisen"

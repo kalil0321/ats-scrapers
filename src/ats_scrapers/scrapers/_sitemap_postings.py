@@ -19,10 +19,11 @@ sitemap or page it keeps closed fails the read, and so does a robots.txt that
 answers a server error. Its ``Crawl-delay`` spaces every later request to the
 host, each try included, on top of ``pacer``.
 
-``pacer`` spaces each request, every try included, shared with any other
-scraper given the same pacer. A 429's ``Retry-After`` holds the whole pacer.
-With ``retry_routes``, a refused or failed try is made again at once through
-the next address instead, and the pacer is neither held nor slowed.
+``pacer`` spaces every try and honours a 429's ``Retry-After`` unless
+``retry_routes`` gives another address to try at once. Readers that accept
+``proxies`` spread posting pages over those routes instead, each paced by
+its entry in ``pacers`` or by ``pacer``, and rest a refused or failed route
+for two minutes while another is available.
 A site that answers 403 refuses the reader (a bot wall answers so): the read
 fails and is not tried another way.
 """
@@ -34,6 +35,9 @@ import html
 import ipaddress
 import logging
 import re
+import time
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import urljoin, urlsplit
@@ -71,13 +75,14 @@ from ats_scrapers.scrapers._source_timestamp import source_timestamp
 from ats_scrapers.scrapers.base import BaseScraper
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, MutableMapping
+    from collections.abc import AsyncIterator, Mapping, MutableMapping, Sequence
 
     from ats_scrapers.fetch import Fetcher, FetchResponse
 
 logger = logging.getLogger(__name__)
 
 DETAIL_CONCURRENCY = 2
+ROUTE_REST_SECONDS = 120.0
 # Tries at a request when a pacer is given, each one paced.
 PACED_ATTEMPTS = 3
 # Seconds a site that refuses a request (429) without a Retry-After is left
@@ -133,6 +138,77 @@ class LeftOutError(Exception):
     """A posting page whose posting the scraper leaves out; the message says why."""
 
 
+@dataclass(eq=False)
+class _Route:
+    fetch: Fetcher
+    pacer: HostPacer | None
+    active: int = 0
+    resting_until: float = 0.0
+
+    def expected_wait(self, url: str) -> float:
+        estimate = getattr(self.pacer, "expected_wait", None)
+        return estimate(url) if estimate is not None else 0.0
+
+
+class _Routes:
+    """Clients for one read, in turn order for equally paced requests."""
+
+    def __init__(self, routes: list[_Route]) -> None:
+        self.first = routes[0].fetch
+        self.size = len(routes)
+        self._order = routes
+        self._available = asyncio.Event()
+
+    def _ready(self) -> list[_Route]:
+        now = time.monotonic()
+        return [route for route in self._order if route.resting_until <= now] or self._order
+
+    @asynccontextmanager
+    async def turn(self, url: str, delays: HostPacer | None) -> AsyncIterator[_Route]:
+        if self.size == 1:
+            route = self._order[0]
+            if delays is not None:
+                await delays.wait(url)
+            if route.pacer is not None:
+                await route.pacer.wait(url)
+            yield route
+            return
+
+        while True:
+            free = [route for route in self._ready() if route.active < DETAIL_CONCURRENCY]
+            if not free:
+                self._available.clear()
+                await self._available.wait()
+                continue
+            # A shared pacer's estimate shrinks between calls, even for a tie.
+            route = free[0]
+            if any(other.pacer is not route.pacer for other in free):
+                route = min(free, key=lambda candidate: candidate.expected_wait(url))
+            self._order.remove(route)
+            self._order.append(route)
+            route.active += 1
+            try:
+                if route.pacer is not None:
+                    await route.pacer.wait(url)
+                if delays is not None:
+                    await delays.wait(url)
+                # Another page may have rested this route during either wait.
+                if route not in self._ready():
+                    continue
+                yield route
+                return
+            finally:
+                route.active -= 1
+                self._available.set()
+
+    def move_on(self, route: _Route, url: str, failure: str, used: int) -> bool:
+        if self.size == 1:
+            return route.fetch.rotate(url, failure, used)
+        now = time.monotonic()
+        route.resting_until = now + ROUTE_REST_SECONDS
+        return any(other.resting_until <= now for other in self._order)
+
+
 class SitemapPostingScraper(BaseScraper):
     """Subclasses list the postings (:meth:`_postings`), say which URLs are
     posting pages (:meth:`_posting_id`) and may fill more (:meth:`_fill`)."""
@@ -157,11 +233,19 @@ class SitemapPostingScraper(BaseScraper):
         include_descriptions: bool = True,
         proxy: str | None = None,
         pacer: HostPacer | None = None,
+        proxies: Sequence[str | None] | None = None,
+        pacers: Sequence[HostPacer | None] | None = None,
         known: MutableMapping[str, Job] | None = None,
     ) -> None:
-        super().__init__(site, timeout=timeout, include_descriptions=include_descriptions, proxy=proxy)
+        addresses = [address or "" for address in proxies] if proxies else [proxy]
+        if pacers is None:
+            pacers = [pacer] * len(addresses)
+        if len(pacers) != len(addresses):
+            raise ValueError("pacers needs one pacer for each route in proxies")
+        super().__init__(site, timeout=timeout, include_descriptions=include_descriptions, proxy=addresses[0])
         self.company_name = " ".join((company_name or "").split()) or None
-        self.pacer = pacer
+        self.pacer = pacers[0]
+        self._spread = list(zip(addresses, pacers, strict=True)) if len(addresses) > 1 else []
         self.known = known
         self._robots: dict[str, list[Rule]] = {}
         # Per host, apart from ``pacer``: one that groups every host (a pacer per
@@ -188,12 +272,22 @@ class SitemapPostingScraper(BaseScraper):
         return not (job.raw or {}).get("left_out")
 
     async def afetch(self) -> list[Job]:
-        # With a pacer, each try is made in ``_send`` so that the pacer counts it.
-        retries = {"retries": 1} if self.pacer is not None else {}
-        async with self.make_fetcher(follow_redirects=False, missing_host_not_found=True, **retries) as fetch:
-            if self.pacer is None:
-                fetch.pacer = self._delays
-            postings = await self._postings(fetch)
+        async with AsyncExitStack() as stack:
+            async def open_route(**options: Any) -> Fetcher:
+                fetcher = self.make_fetcher(follow_redirects=False, missing_host_not_found=True, **options)
+                return await stack.enter_async_context(fetcher)
+
+            if self._spread:
+                pages = _Routes([
+                    _Route(await open_route(proxy=address, routes=None, retries=1), pacer)
+                    for address, pacer in self._spread
+                ])
+            else:
+                fetch = await open_route(retries=1 if self.pacer is not None else None)
+                if self.pacer is None:
+                    fetch.pacer = self._delays
+                pages = _Routes([_Route(fetch, self.pacer)])
+            postings = await self._postings(pages.first)
             read: dict[str, Job | None] = {}
             unreadable: list[str] = []
             pending = iter(postings.items())
@@ -201,11 +295,12 @@ class SitemapPostingScraper(BaseScraper):
             async def worker() -> None:
                 for url, (posting_id, changed) in pending:
                     try:
-                        read[url] = await self._posting(fetch, url, posting_id, changed)
+                        read[url] = await self._posting(pages, url, posting_id, changed)
                     except UnreadableError:
                         unreadable.append(url)
 
-            workers = [asyncio.ensure_future(worker()) for _ in range(min(DETAIL_CONCURRENCY, len(postings)))]
+            limit = DETAIL_CONCURRENCY * pages.size
+            workers = [asyncio.ensure_future(worker()) for _ in range(min(limit, len(postings)))]
             try:
                 await asyncio.gather(*workers)
             finally:
@@ -306,11 +401,12 @@ class SitemapPostingScraper(BaseScraper):
     async def _robots_allow(self, fetch: Fetcher, url: str) -> bool:
         origin = _origin(url)
         if origin not in self._robots:
+            routes = _Routes([_Route(fetch, self.pacer)])
             location = f"{origin}/robots.txt"
             found = CLOSED
             for _ in range(ROBOTS_REDIRECTS + 1):
                 try:
-                    response = await self._request(fetch, location, REDIRECTS | frozenset(range(400, 500)))
+                    response = await self._request(routes, location, REDIRECTS | frozenset(range(400, 500)))
                 except RetryExhaustedError:
                     break
                 if response.status_code in REDIRECTS and (target := _redirect(location, response.headers)):
@@ -332,7 +428,7 @@ class SitemapPostingScraper(BaseScraper):
             self._delays = HostPacer(DELAY_PACER_PER_SECOND)
         self._delays.space(url, seconds)
         self._delays.hold(url, seconds)
-        if self.pacer is None and fetch is not None:
+        if self.pacer is None and not self._spread and fetch is not None:
             # The fetcher's own tries wait for it too.
             fetch.pacer = self._delays
 
@@ -340,7 +436,7 @@ class SitemapPostingScraper(BaseScraper):
         """The sitemap at ``url`` and its root (``sitemapindex`` or ``urlset``),
         which must be ``root`` when given; a sitemap that is cut or not one
         fails the read."""
-        response = await self._send(fetch, url, REDIRECTS)
+        response = await self._send(_Routes([_Route(fetch, self.pacer)]), url, REDIRECTS)
         if response.status_code in REDIRECTS:
             raise CompanyNotFoundError(f"{self.source} site {self.company_slug}: {url} redirects elsewhere")
         text = response.text
@@ -353,7 +449,7 @@ class SitemapPostingScraper(BaseScraper):
                 return found, text
         raise ScraperError(f"{self.source} site {self.company_slug}: {url} is not a complete sitemap")
 
-    async def _posting(self, fetch: Fetcher, url: str, posting_id: str, changed: datetime | None) -> Job | None:
+    async def _posting(self, pages: _Routes, url: str, posting_id: str, changed: datetime | None) -> Job | None:
         """The posting as a job: the one in ``known`` when the sitemap says it
         has not changed since, else read from its page and stored there."""
         stored = self.known.get(url) if self.known is not None else None
@@ -367,7 +463,7 @@ class SitemapPostingScraper(BaseScraper):
             job = stored.model_copy(deep=True)
             job.fetched_at = datetime.now(UTC)
         else:
-            read = await self._read(fetch, url, posting_id, changed)
+            read = await self._read(pages, url, posting_id, changed)
             if read is None:
                 return None
             if self.known is not None:
@@ -377,12 +473,12 @@ class SitemapPostingScraper(BaseScraper):
             job.description = None
         return job
 
-    async def _read(self, fetch: Fetcher, url: str, posting_id: str, changed: datetime | None) -> Job | None:
+    async def _read(self, pages: _Routes, url: str, posting_id: str, changed: datetime | None) -> Job | None:
         """The posting read from its page; ``None`` when it is gone or moved.
         Raises :class:`UnreadableError` when its page carries no posting. A
         page that cannot be read fails the read: leaving it out would report
         an open posting closed."""
-        response = await self._send(fetch, url, REDIRECTS | {404, 410})
+        response = await self._send(pages, url, REDIRECTS | {404, 410})
         if response.status_code in REDIRECTS or response.status_code in (404, 410):
             logger.info("%s posting %s answered %d", self.source, url, response.status_code)
             return None
@@ -415,49 +511,47 @@ class SitemapPostingScraper(BaseScraper):
             raise UnreadableError(url) from exc
         return job
 
-    async def _send(self, fetch: Fetcher, url: str, handled: frozenset[int]) -> FetchResponse:
+    async def _send(self, routes: _Routes, url: str, handled: frozenset[int]) -> FetchResponse:
         """``url`` read, once robots.txt allows it."""
-        if not await self._robots_allow(fetch, url):
+        if not await self._robots_allow(routes.first, url):
             raise ScraperError(f"{self.source} site {self.company_slug}: robots.txt keeps {url} closed")
-        return await self._request(fetch, url, handled)
+        return await self._request(routes, url, handled)
 
-    async def _request(self, fetch: Fetcher, url: str, handled: frozenset[int]) -> FetchResponse:
-        if self.pacer is None:
-            return await fetch.request("GET", url, handled=handled)
+    async def _request(self, routes: _Routes, url: str, handled: frozenset[int]) -> FetchResponse:
+        if self.pacer is None and not self._spread:
+            return await routes.first.request("GET", url, handled=handled)
+        attempts = PACED_ATTEMPTS + (routes.size if routes.size > 1 else 0)
         response: FetchResponse | None = None
-        for attempt in range(1, PACED_ATTEMPTS + 1):
-            last = attempt == PACED_ATTEMPTS
-            if self._delays is not None:
-                await self._delays.wait(url)
-            await self.pacer.wait(url)
-            route = fetch.route
-            try:
-                response = await fetch.request("GET", url, handled=handled | _AGAIN)
-            except RetryExhaustedError:
-                # No answer (connection failed): tried again, unless it was the last try.
-                if last:
-                    raise
-                fetch.rotate(url, "got no answer", route)
-                continue
-            if response.status_code not in _AGAIN:
-                return response
-            if not last and fetch.rotate(url, f"returned {response.status_code}", response.route):
-                # Neither held nor slowed: the pacer spaces this scraper's
-                # requests through every address, and only the one left refused.
-                continue
+        for attempt in range(1, attempts + 1):
+            last = attempt == attempts
+            async with routes.turn(url, self._delays) as route:
+                used = route.fetch.route
+                try:
+                    response = await route.fetch.request("GET", url, handled=handled | _AGAIN)
+                except RetryExhaustedError:
+                    if last:
+                        raise
+                    routes.move_on(route, url, "got no answer", used)
+                    continue
+                if response.status_code not in _AGAIN:
+                    return response
+                if (not last or routes.size > 1) and routes.move_on(
+                    route, url, f"returned {response.status_code}", response.route,
+                ):
+                    continue
             seconds = retry_after(response.headers)
-            if response.status_code == 429:
+            if response.status_code == 429 and route.pacer is not None:
                 # Held on the last try too: the other requests behind this pacer wait.
-                _refused(self.pacer, url, seconds, attempt)
+                _refused(route.pacer, url, seconds, attempt)
             if seconds is not None and seconds > MAX_RETRY_AFTER:
                 raise RetryExhaustedError(
-                    f"{fetch.label}: {url} returned {response.status_code} and asked "
+                    f"{routes.first.label}: {url} returned {response.status_code} and asked "
                     f"to retry after {seconds:,.0f}s"
                 )
-            if not last and response.status_code != 429 and seconds is not None:
+            if not last and (response.status_code != 429 or route.pacer is None) and seconds is not None:
                 await asyncio.sleep(seconds)
         status = response.status_code if response is not None else "no answer"
-        raise RetryExhaustedError(f"{fetch.label}: {url} returned {status} after {PACED_ATTEMPTS} attempts")
+        raise RetryExhaustedError(f"{routes.first.label}: {url} returned {status} after {attempts} attempts")
 
 
 def _refused(pacer: HostPacer, url: str, seconds: float | None, attempt: int) -> None:
@@ -597,11 +691,17 @@ def _fill_salary(job: Job, salary: object) -> None:
     if not isinstance(salary, dict):
         return
     value = salary.get("value")
-    holder = value if isinstance(value, dict) else salary
+    holder = salary
+    unit = salary.get("unitText")
+    if isinstance(value, dict):
+        # The nested value may give only the unit, with the range on the salary.
+        unit = value.get("unitText") or unit
+        if any(value.get(key) is not None for key in ("minValue", "maxValue", "value")):
+            holder = value
     low = finite_number(holder.get("minValue"))
     high = finite_number(holder.get("maxValue"))
     if low is None and high is None:
-        low = high = finite_number(holder.get("value") if holder is value else value)
+        low = high = finite_number(holder.get("value"))
     currency = salary.get("currency")
     if (low is None and high is None) or not isinstance(currency, str) or len(currency.strip()) != 3:
         return
@@ -611,7 +711,7 @@ def _fill_salary(job: Job, salary: object) -> None:
         return
     job.salary_min, job.salary_max = low, high
     job.salary_currency = currency.strip().upper()
-    job.salary_period = normalize_compensation_period(holder.get("unitText") or salary.get("unitText"))
+    job.salary_period = normalize_compensation_period(unit)
 
 
 def clean(text: str) -> str:
