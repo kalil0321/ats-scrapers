@@ -23,6 +23,7 @@ from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry, get_scraper
 from ats_scrapers.scrapers.beisen import BeisenScraper
 from ats_scrapers.scrapers.beisen_legacy import BeisenLegacyScraper
 from ats_scrapers.scrapers.bending_spoons import BendingSpoonsScraper
+from ats_scrapers.scrapers.betterteam import BetterteamScraper
 from ats_scrapers.scrapers.bite import BiteScraper
 from ats_scrapers.scrapers.bizneo import BizneoScraper
 from ats_scrapers.scrapers.brassring import BrassRingScraper
@@ -155,6 +156,7 @@ __all__ = [
     "BeisenLegacyScraper",
     "BeisenScraper",
     "BendingSpoonsScraper",
+    "BetterteamScraper",
     "BiteScraper",
     "BizneoScraper",
     "BrassRingScraper",

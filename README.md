@@ -183,7 +183,7 @@ more, plus company career sites and public employment services.
 <details>
 <summary>All sources with a scraper</summary>
 
-**ATS platforms:** ADP Workforce Now, ApplicantPro, ApplicantStack, Apploi, Ashby, Avature, BambooHR, BITE,
+**ATS platforms:** ADP Workforce Now, ApplicantPro, ApplicantStack, Apploi, Ashby, Avature, BambooHR, Betterteam, BITE,
 Bizneo, BrassRing, Breezy HR, CareerPlug, CATS, Cegid Talentsoft, ClearCompany, Comeet, concludis, Cornerstone, coveto,
 Dayforce, d.vinci, Eightfold, Emply, Frontline AppliTrack, Gem, GR8 People, Greenhouse, Gusto, Hireology, HireTrue, HiringThing, Homerun,
 iCIMS, iCIMS Jibe, isolved Hire, JazzHR, Jobtoolz, Jobvite, JOIN, Lever, Manatal, Oracle Recruiting,

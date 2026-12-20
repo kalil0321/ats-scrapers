@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 NOT_WEBSITES = frozenset({
     # ATSs and their hosted career sites.
     "adp.com", "applicantpro.com", "applitrack.com", "applytojob.com", "ashbyhq.com", "avature.net",
-    "bamboohr.com", "brassring.com", "breezy.hr", "careerplug.com", "careers-page.com", "catsone.com", "clearcompany.com",
+    "bamboohr.com", "betterteam.com", "brassring.com", "breezy.hr", "careerplug.com", "careers-page.com", "catsone.com", "clearcompany.com",
     "comeet.co", "comeet.com", "concludis.de", "csod.com", "dayforcehcm.com", "dvinci-hr.com", "dvinci.de", "eightfold.ai", "emply.com", "greenhouse.io", "gusto.com", "hireology.com",
     "hiretrue-prod.com", "hiretrue.co", "hiringthing.com", "homerun.co",
     "icims.com", "isolvedhire.com", "jazzhr.com", "jobvite.com", "join.com", "lever.co", "manatal.com",
