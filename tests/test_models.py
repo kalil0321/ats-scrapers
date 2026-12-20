@@ -21,7 +21,7 @@ def test_ats_type_includes_every_supported_platform() -> None:
         "clearcompany", "concludis", "cornerstone",
         "darwinbox", "dayforce", "eightfold", "feishu_hire", "gem", "gr8people", "greenhouse", "greeting",
         "gupy", "herp", "hrmos",
-        "hireology", "hiringthing",
+        "hireology", "hiretrue", "hiringthing",
         "icims", "isolved_hire", "jibe", "join_com", "jobvite", "keka", "lever", "manatal", "mercor", "moka", "oracle", "pageup", "paycom", "paylocity",
         "peopleadmin", "personio", "phenom",
         "applicantpro",

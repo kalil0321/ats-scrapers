@@ -89,6 +89,8 @@ class ATSType(StrEnum):
     GUPY = "gupy"
     HERP = "herp"
     HIREOLOGY = "hireology"
+    # HireTrue (Kiosite) boards, identified by the board uuid.
+    HIRETRUE = "hiretrue"
     # HiringThing boards, under its own name or a partner's domain.
     HIRINGTHING = "hiringthing"
     # Homerun career sites ({company}.homerun.co or the employer's own domain).

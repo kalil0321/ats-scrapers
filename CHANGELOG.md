@@ -12,6 +12,7 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   the catalogue row or `company_name`. The reader skips disabled applications
   and leaves descriptions empty because the list gives only a preview.
 - GR8 People career sites (`gr8people`) on `gr8people.com` and `workgr8.com`, with pay, employment type and workplace from the page data on newer sites.
+- HireTrue job boards (`hiretrue`).
 - `WorkdayScraper(proxies=..., pacers=...)` spreads one board's requests over
   several routes, each paced by the pacer at the same place in `pacers` (or by
   `pacer`): a request goes through the route whose pacer would start it first.

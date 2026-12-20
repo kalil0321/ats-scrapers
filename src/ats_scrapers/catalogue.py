@@ -68,6 +68,7 @@ _NAMED = frozenset(
         "greenhouse",
         "greeting",
         "hireology",
+        "hiretrue",
         "homerun",
         "isolved_hire",
         "jibe",

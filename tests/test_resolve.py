@@ -340,6 +340,23 @@ RESOLVES = [
         ATSType.HIREOLOGY,
         "brandthamptoninn&suitesprovidence/smithfield",
     ),
+    (
+        "https://hiretrue-prod.com/hiretrue/ce3/job-board/"
+        "E64590F9-2BF7-449A-83A5-2E87B4BBF959/11111111-2222-3333-4444-555555555555",
+        ATSType.HIRETRUE,
+        "e64590f9-2bf7-449a-83a5-2e87b4bbf959",
+    ),
+    (
+        "https://mocareers.hiretrue-prod.com/hiretrue/ce3/job-board/5effe9b2-4b89-494b-ac76-c45e25190768",
+        ATSType.HIRETRUE,
+        "5effe9b2-4b89-494b-ac76-c45e25190768",
+    ),
+    (
+        "https://alsde.hiretrue-prod.com/hiretrue/ce3/job-application/"
+        "e64590f9-2bf7-449a-83a5-2e87b4bbf959/11111111-2222-3333-4444-555555555555/start",
+        ATSType.HIRETRUE,
+        "e64590f9-2bf7-449a-83a5-2e87b4bbf959",
+    ),
     ("https://bloomberg.avature.net/careers", ATSType.AVATURE, "bloomberg"),
     ("https://nvidia.eightfold.ai/careers", ATSType.EIGHTFOLD, "nvidia"),
     ("https://petz.gupy.io/jobs/123", ATSType.GUPY, "petz"),
@@ -508,6 +525,9 @@ def test_icims_nonstandard_prefix_keeps_full_url() -> None:
         "https://feed.homerun.co/",
         "https://feed.homerun.co/proxy",
         "https://feed.homerun.co/bad_key_atom_0a1b.xml",
+        "https://hiretrue-prod.com/hiretrue/ce3/login",
+        "https://hiretrue-prod.com/hiretrue/ce3/job-board/123",
+        "https://www.a.hiretrue-prod.com/hiretrue/ce3/job-board/e64590f9-2bf7-449a-83a5-2e87b4bbf959",
         "https://www.comeet.com/jobs/enlightenergy",
         "https://www.comeet.com/jobs/enlightenergy/not-a-uid",
         "https://evil.career.softgarden.de.attacker.io/jobs/1",

@@ -45,6 +45,7 @@ page/rendered page rather than a structured job payload.
 | `greeting` | Yes | Yes | HTML with embedded JSON | HTML with embedded JSON |
 | `herp` | Yes | Yes | HTML | HTML (JSON-LD) |
 | `hireology` | Yes | No | API/feed | API/feed |
+| `hiretrue` | Yes | Yes | API/feed | API/feed |
 | `hiringthing` | Yes | Yes | HTML | HTML (JSON-LD) |
 | `homerun` | Yes | When missing from the feed | API/feed | API/feed, else the job page (JSON-LD) |
 | `isolved_hire` | Yes | Yes | API/feed | API/feed |
