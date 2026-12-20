@@ -1,6 +1,6 @@
 # Provider Description Matrix
 
-This table covers the 96 providers listed below.
+This table covers the 105 providers listed below.
 `API/feed` means the data comes from a machine-readable endpoint such as JSON,
 XML, RSS, GraphQL, or a markdown endpoint. `HTML` means the scraper parses a
 page/rendered page rather than a structured job payload.
@@ -8,8 +8,10 @@ page/rendered page rather than a structured job payload.
 | Provider | Has description? | Is description 2 steps? | Job fetch: API / HTML? | Description: API / HTML? |
 |---|---:|---:|---|---|
 | `applitrack` | Yes | No | HTML in public JavaScript response | HTML |
+| `apploi` | Yes | No | XML sitemap + HTML (JSON-LD) | HTML (JSON-LD) |
 | `amazon` | Yes | No | API | API |
 | `apple` | Yes | No | API | API |
+| `applicantstack` | Yes | Yes | HTML | HTML (JSON-LD) |
 | `arbetsformedlingen` | Yes | No | API | API |
 | `ashby` | Yes | No | API | API |
 | `avature` | Yes | Yes | HTML | HTML |
@@ -31,6 +33,7 @@ page/rendered page rather than a structured job payload.
 | `cornerstone` | Yes | No | API/feed + HTML bootstrap | API/feed |
 | `coveto` | Yes | Yes | HTML | HTML (JSON-LD) |
 | `dvinci` | Yes | No | API | API |
+| `edjoin` | Yes | No | XML sitemap + HTML (JSON-LD) | HTML (JSON-LD) |
 | `eightfold` | Yes | Yes | API | API |
 | `emply` | Yes | No | API | API |
 | `emploitic` | Yes | No | HTML with embedded JSON | HTML with embedded JSON |
@@ -39,10 +42,12 @@ page/rendered page rather than a structured job payload.
 | `gem` | Yes | Yes | API/feed | API/feed |
 | `getonbrd` | Yes | No | API/feed | API/feed |
 | `google` | Yes | Yes | HTML | HTML |
+| `gr8people` | Yes | No | XML sitemap + HTML (JSON-LD) | HTML (JSON-LD) |
 | `greenhouse` | Yes | No | API/feed | API/feed |
 | `greeting` | Yes | Yes | HTML with embedded JSON | HTML with embedded JSON |
 | `herp` | Yes | Yes | HTML | HTML (JSON-LD) |
 | `hireology` | Yes | No | API/feed | API/feed |
+| `hiretrue` | Yes | Yes | API/feed | API/feed |
 | `hiringthing` | Yes | Yes | HTML | HTML (JSON-LD) |
 | `homerun` | Yes | When missing from the feed | API/feed | API/feed, else the job page (JSON-LD) |
 | `isolved_hire` | Yes | Yes | API/feed | API/feed |
@@ -69,6 +74,7 @@ page/rendered page rather than a structured job payload.
 | `oracle` | Yes | Yes | API/feed | API/feed |
 | `pandape` | Yes | Yes | HTML | HTML (JSON-LD) |
 | `paradox` | Yes | No | XML sitemap + HTML (JSON-LD) | HTML (JSON-LD) |
+| `paradox_olivia` | No | No | API | None (the list gives only a preview) |
 | `paycom` | Yes | Yes | HTML bootstrap + API | API |
 | `peopleadmin` | Yes | Yes | HTML | HTML |
 | `personio` | Yes | Yes | API | HTML |
@@ -79,6 +85,7 @@ page/rendered page rather than a structured job payload.
 | `reachmee` | Yes | Yes | HTML | HTML |
 | `recruitee` | Yes | No | API/feed | API/feed |
 | `recruiterbox` | Yes | No | API/feed | API/feed |
+| `recruiterflow` | Yes | Yes | HTML with embedded JSON | HTML (JSON-LD) |
 | `remoteok` | Yes | No | API/feed | API/feed |
 | `rippling` | Yes | Yes | API/feed | API/feed |
 | `shopify` | Yes | Yes | HTML with embedded JSON | HTML (schema.org microdata) |

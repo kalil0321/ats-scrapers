@@ -832,8 +832,8 @@ Validation:
 
 Rows use the career site's own host (``https://careers.example.com``) as both
 ``slug`` and ``url``. The site loads its scripts from ``cdn.sites.paradox.ai``.
-Paradox's own hosts (``olivia.paradox.ai``, the apply chat) are not rows, nor
-is an employer whose page only embeds the chat beside another ATS.
+Keep Paradox's own hosts out of ``paradox.csv``. Leave out an employer whose
+page only embeds the chat beside another ATS.
 
 Validation:
 
@@ -855,6 +855,22 @@ Validation:
    (``ParadoxScraper(..., pacer=HostPacer(2.0))``): some sites sit behind a bot
    wall (Imperva) that refuses a reader sending faster. A site that answers
    403 is not a row.
+
+### Paradox Olivia job lists
+
+In ``paradox_olivia.csv``, use the site slug as written
+(``OleTimesCountryBuffet``) and ``https://olivia.paradox.ai/co/{slug}/jobs``
+as the row's ``url``.
+
+1. Check that ``api.paradox.ai/robots.txt`` allows the site's list call.
+2. Read ``https://api.paradox.ai/api/v1/job-list-site/search-job`` with
+   ``compsite_slug={slug}``, ``language_code=en``, ``keyword=*``, ``location=*``,
+   ``limit=100`` and ``page=1``. Read subsequent pages one at a time and
+   check the distinct posting count against the first page's ``total_jobs``.
+3. Require at least one open job with an application link on the same site.
+   Keep one row per slug, ignoring case. Several sites can share a brand.
+4. Use the employer's name for the row, including the franchisee's name
+   when known. The list gives no employer name.
 
 ### Comeet
 

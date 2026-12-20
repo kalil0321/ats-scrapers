@@ -17,7 +17,7 @@ def _job(ats: str, ats_id: str | None, url: str, **extra: object) -> Job:
     return Job(url=url, title="Engineer", company="Acme", ats_type=ATSType(ats), ats_id=ats_id, **extra)
 
 
-# Real postings of two employers that share an id on the same provider.
+# Postings of two employers that share an id on the same provider.
 SHARED_IDS = [
     ("icims", "6983", "https://careers-acme.icims.com/jobs/6983/nurse/job?in_iframe=1",
      "https://careers-globex.icims.com/jobs/6983/nurse/job?in_iframe=1"),
@@ -32,6 +32,8 @@ SHARED_IDS = [
      "https://voessing.jobs.personio.com/job/2819185"),
     ("jobvite", "oZPMAfwU", "https://jobs.jobvite.com/jbs/job/oZPMAfwU",
      "https://jobs.jobvite.com/pilgrims/job/oZPMAfwU"),
+    ("recruiterflow", "235", "https://recruiterflow.com/acme/jobs/235",
+     "https://recruiterflow.com/globex/jobs/235"),
     ("beisen", "511162440", "https://imart360.zhiye.com/portal/detail?jobAdId=9e77",
      "https://cyys.zhiye.com/portal/detail?jobAdId=0b8b"),
     ("avature", "18219", "https://clinicianjobs.advocatehealth.org/careers/JobDetail/Physician/18219",
@@ -67,6 +69,7 @@ def test_same_id_on_two_boards_gives_two_global_ids(ats: str, ats_id: str, first
     ("jobvite", "https://jobs.jobvite.com/careers/LoanDepot/job/oA1b", "jobs.jobvite.com/loandepot"),
     ("jobvite", "https://jobs.jobvite.com/loandepot/job/oA1b", "jobs.jobvite.com/loandepot"),
     ("jobvite", "https://jobs.jobvite.com/careers", "jobs.jobvite.com"),
+    ("recruiterflow", "https://www.recruiterflow.com/Pink-Tile/jobs/235", "recruiterflow.com/pink-tile"),
 ])
 def test_board_read_from_the_url(ats: str, url: str, board: str) -> None:
     assert posting_tenant(ats, url) == board

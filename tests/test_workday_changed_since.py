@@ -100,13 +100,87 @@ def test_a_board_over_2000_postings_is_read_to_its_end(httpx_mock) -> None:
 
 
 def test_a_capped_board_recent_to_its_last_page_is_read_whole(httpx_mock) -> None:
-    # A capped search reaches 2,000 postings: the rest needs the full read.
     offsets = _serve(httpx_mock, [["Posted Today"] * 20] * 100, total=2000)
 
-    WorkdayScraper(URL, include_descriptions=False, changed_since=datetime.now(UTC)).fetch()
+    jobs = WorkdayScraper(URL, include_descriptions=False, changed_since=datetime.now(UTC)).fetch()
 
-    assert offsets[:100] == list(range(0, 2000, 20))
-    assert sorted(offsets[100:]) == list(range(0, 2000, 20))
+    assert sorted(offsets) == list(range(0, 2000, 20))
+    assert len(jobs) == 2000
+
+
+def _serve_capped(httpx_mock, *, recent_ops: int = 1) -> dict[tuple[str, ...], list[int]]:
+    def postings(group: str, count: int, recent: int) -> list[dict]:
+        return [
+            {
+                "title": f"Job {group}{i}",
+                "externalPath": f"/job/X/Job_{group}{i}",
+                "postedOn": "Posted Today" if i < recent else "Posted 10 Days Ago",
+            }
+            for i in range(count)
+        ]
+
+    eng = postings("eng", 1200, 53)
+    ops = postings("ops", 1000, recent_ops)
+    board = ops + eng[200:]
+    searches = {(): board, ("eng",): eng, ("ops",): ops, ("eng", "ops"): board}
+    facets = [{
+        "facetParameter": "jobFamilyGroup",
+        "values": [{"id": "eng", "count": len(eng)}, {"id": "ops", "count": len(ops)}],
+    }]
+    offsets: dict[tuple[str, ...], list[int]] = {}
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        groups = tuple(body["appliedFacets"].get("jobFamilyGroup", []))
+        offset = body["offset"]
+        offsets.setdefault(groups, []).append(offset)
+        hits = searches[groups]
+        return httpx.Response(200, json={
+            "total": len(hits) if offset == 0 else 0,
+            "jobPostings": hits[offset:offset + 20],
+            "facets": facets,
+        })
+
+    httpx_mock.add_callback(reply, url=API, is_reusable=True)
+    return offsets
+
+
+def test_a_capped_board_is_read_until_each_value_lists_no_recent_posting(httpx_mock) -> None:
+    offsets = _serve_capped(httpx_mock)
+
+    jobs = WorkdayScraper(URL, include_descriptions=False, changed_since=datetime.now(UTC)).fetch()
+
+    assert offsets == {
+        (): [0],
+        ("eng",): [0, 20, 40, 60],
+        ("ops",): [0, 20],
+        ("eng", "ops"): [0],
+    }
+    assert len(jobs) == 120
+    assert {job.title for job in jobs if job.raw["postedOn"] == "Posted Today"} == (
+        {f"Job eng{i}" for i in range(53)} | {"Job ops0"}
+    )
+
+
+def test_a_value_without_recent_postings_takes_one_request(httpx_mock) -> None:
+    offsets = _serve_capped(httpx_mock, recent_ops=0)
+
+    jobs = WorkdayScraper(URL, include_descriptions=False, changed_since=datetime.now(UTC)).fetch()
+
+    assert offsets[("ops",)] == [0]
+    assert "Job eng52" in {job.title for job in jobs}
+
+
+def test_a_capped_board_without_changed_since_reads_every_page_of_each_value(httpx_mock) -> None:
+    offsets = _serve_capped(httpx_mock)
+
+    jobs = WorkdayScraper(URL, include_descriptions=False).fetch()
+
+    assert offsets[()] == [0]
+    assert sorted(offsets[("eng",)]) == list(range(0, 1200, 20))
+    assert sorted(offsets[("ops",)]) == list(range(0, 1000, 20))
+    assert offsets[("eng", "ops")] == [0]
+    assert len(jobs) == 2200
 
 
 def test_each_page_read_adds_its_postings_time(httpx_mock) -> None:
@@ -121,7 +195,11 @@ def test_each_page_read_adds_its_postings_time(httpx_mock) -> None:
 
     async def run() -> None:
         async with httpx.AsyncClient() as client:
-            await scraper._read_recent(client, API, asyncio.Semaphore(1), absorb=lambda _postings: None)
+            await scraper._exhaust_query(
+                client, API, asyncio.Semaphore(1),
+                applied_facets={}, absorb=lambda _postings: None, depth=0,
+                recent=scraper._recent_cutoff(),
+            )
 
     asyncio.run(run())
 

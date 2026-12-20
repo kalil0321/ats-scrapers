@@ -34,6 +34,7 @@ carry (`locale` and `country` for Phenom, `domain` for Eightfold).
 
 | ATS | Example |
 |---|---|
+| applicantstack | `https://<slug>.applicantstack.com/x/openings` |
 | ashby | `https://jobs.ashbyhq.com/<slug>` |
 | avature | `https://<slug>.avature.net` |
 | bamboohr | `https://<slug>.bamboohr.com/careers` |
@@ -53,7 +54,9 @@ carry (`locale` and `country` for Phenom, `domain` for Eightfold).
 | eightfold | `https://<slug>.eightfold.ai/careers` |
 | emply | `https://<slug>.career.emply.com` |
 | gem | `https://jobs.gem.com/<slug>` |
+| gr8people | `https://<site host>` (the slug is this address) |
 | greenhouse | `https://job-boards.greenhouse.io/<slug>` |
+| hiretrue | `https://hiretrue-prod.com/hiretrue/ce3/job-board/<slug>` (the slug is the board uuid) |
 | hiringthing | `https://<board host>` (the slug is this address) |
 | homerun | `https://<slug>.homerun.co` or the employer's own career site (the slug is the Homerun name) |
 | icims | `https://careers-<slug>.icims.com` |
@@ -68,12 +71,14 @@ carry (`locale` and `country` for Phenom, `domain` for Eightfold).
 | oracle | `https://<host>/hcmUI/CandidateExperience/...` |
 | pandape | `https://<slug>.pandape.infojobs.com.br` |
 | paradox | `https://<career host>` (the slug is this address) |
+| paradox_olivia | `https://olivia.paradox.ai/co/<slug>/jobs` (keep the slug's case) |
 | career_site | `https://<host>/<path of the job pages>/` (`url` is the sitemap that lists them) |
 | personio | `https://<slug>.jobs.personio.com` |
 | pinpoint | `https://<slug>.pinpointhq.com` |
 | reachmee | `https://webNNN.reachmee.com/ext/<instance>/<customer>/main?site=<n>&validator=<hex>&lang=<code>` (the slug is this whole address) |
 | recruitee | `https://<slug>.recruitee.com` |
 | recruiterbox | `https://<slug>.recruiterbox.com` |
+| recruiterflow | `https://recruiterflow.com/<slug>/jobs` |
 | rippling | `https://ats.rippling.com/<slug>` |
 | smartrecruiters | `https://jobs.smartrecruiters.com/<slug>` |
 | successfactors | `https://career.successfactors.com/...` |

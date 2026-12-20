@@ -12,7 +12,9 @@ from ats_scrapers.scrapers.adp import ADPWorkforceNowScraper
 from ats_scrapers.scrapers.amazon import AmazonScraper
 from ats_scrapers.scrapers.apple import AppleScraper
 from ats_scrapers.scrapers.applicantpro import ApplicantProScraper
+from ats_scrapers.scrapers.applicantstack import ApplicantStackScraper
 from ats_scrapers.scrapers.applitrack import AppliTrackScraper
+from ats_scrapers.scrapers.apploi import ApploiScraper
 from ats_scrapers.scrapers.arbetsformedlingen import ArbetsformedlingenScraper
 from ats_scrapers.scrapers.ashby import AshbyScraper
 from ats_scrapers.scrapers.avature import AvatureScraper
@@ -40,6 +42,7 @@ from ats_scrapers.scrapers.coveto import CovetoScraper
 from ats_scrapers.scrapers.darwinbox import DarwinboxScraper
 from ats_scrapers.scrapers.dayforce import DayforceScraper
 from ats_scrapers.scrapers.dvinci import DvinciScraper
+from ats_scrapers.scrapers.edjoin import EdJoinScraper
 from ats_scrapers.scrapers.eightfold import EightfoldScraper
 from ats_scrapers.scrapers.emploitic import EmploiticScraper
 from ats_scrapers.scrapers.emply import EmplyScraper
@@ -48,11 +51,13 @@ from ats_scrapers.scrapers.feishu_hire import FeishuHireScraper
 from ats_scrapers.scrapers.gem import GemScraper
 from ats_scrapers.scrapers.getonbrd import GetOnBrdScraper
 from ats_scrapers.scrapers.google import GoogleScraper
+from ats_scrapers.scrapers.gr8people import Gr8PeopleScraper
 from ats_scrapers.scrapers.greenhouse import GreenhouseScraper
 from ats_scrapers.scrapers.greeting import GreetingScraper
 from ats_scrapers.scrapers.gupy import GupyScraper
 from ats_scrapers.scrapers.herp import HerpScraper
 from ats_scrapers.scrapers.hireology import HireologyScraper
+from ats_scrapers.scrapers.hiretrue import HireTrueScraper
 from ats_scrapers.scrapers.hiringthing import HiringThingScraper
 from ats_scrapers.scrapers.homerun import HomerunScraper
 from ats_scrapers.scrapers.hrmos import HrmosScraper
@@ -85,6 +90,7 @@ from ats_scrapers.scrapers.oracle import OracleScraper
 from ats_scrapers.scrapers.pageup import PageUpScraper
 from ats_scrapers.scrapers.pandape import PandapeScraper
 from ats_scrapers.scrapers.paradox import ParadoxScraper
+from ats_scrapers.scrapers.paradox_olivia import ParadoxOliviaScraper
 from ats_scrapers.scrapers.paycom import PaycomScraper
 from ats_scrapers.scrapers.paylocity import PaylocityScraper
 from ats_scrapers.scrapers.peopleadmin import PeopleAdminScraper
@@ -96,6 +102,7 @@ from ats_scrapers.scrapers.programathor import ProgramathorScraper
 from ats_scrapers.scrapers.reachmee import ReachMeeScraper
 from ats_scrapers.scrapers.recruitee import RecruiteeScraper
 from ats_scrapers.scrapers.recruiterbox import RecruiterboxScraper
+from ats_scrapers.scrapers.recruiterflow import RecruiterflowScraper
 from ats_scrapers.scrapers.remoteok import RemoteOKScraper
 from ats_scrapers.scrapers.rippling import RipplingScraper
 from ats_scrapers.scrapers.seek import SeekScraper
@@ -137,6 +144,8 @@ __all__ = [
     "AppleScraper",
     "AppliTrackScraper",
     "ApplicantProScraper",
+    "ApplicantStackScraper",
+    "ApploiScraper",
     "ArbetsformedlingenScraper",
     "AshbyScraper",
     "AvatureScraper",
@@ -164,6 +173,7 @@ __all__ = [
     "DarwinboxScraper",
     "DayforceScraper",
     "DvinciScraper",
+    "EdJoinScraper",
     "EightfoldScraper",
     "EmploiticScraper",
     "EmplyScraper",
@@ -172,10 +182,12 @@ __all__ = [
     "GemScraper",
     "GetOnBrdScraper",
     "GoogleScraper",
+    "Gr8PeopleScraper",
     "GreenhouseScraper",
     "GreetingScraper",
     "GupyScraper",
     "HerpScraper",
+    "HireTrueScraper",
     "HireologyScraper",
     "HiringThingScraper",
     "HomerunScraper",
@@ -207,6 +219,7 @@ __all__ = [
     "OracleScraper",
     "PageUpScraper",
     "PandapeScraper",
+    "ParadoxOliviaScraper",
     "ParadoxScraper",
     "PaycomScraper",
     "PaylocityScraper",
@@ -219,6 +232,7 @@ __all__ = [
     "ReachMeeScraper",
     "RecruiteeScraper",
     "RecruiterboxScraper",
+    "RecruiterflowScraper",
     "RemoteOKScraper",
     "RipplingScraper",
     "ScraperRegistry",

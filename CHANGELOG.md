@@ -7,12 +7,28 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- Paradox Olivia job lists (`paradox_olivia`) on
+  `olivia.paradox.ai/co/{slug}/jobs`. Each job takes its employer name from
+  the catalogue row or `company_name`. The reader skips disabled applications
+  and leaves descriptions empty because the list gives only a preview.
+- GR8 People career sites (`gr8people`) on `gr8people.com` and `workgr8.com`, with pay, employment type and workplace from the page data on newer sites.
+- HireTrue job boards (`hiretrue`).
+- ApplicantStack job boards (`applicantstack`) with the crawl delay set by each board's robots.txt.
+- Recruiterflow careers pages (`recruiterflow`).
+- Apploi (`apploi`) lists every employer's open postings in the sitemap of
+  `apply-jobs.apploi.com`. Each posting's page gives its employer, place,
+  dates, pay and text in schema.org data.
+- Sitemap readers such as `ApploiScraper` can spread posting pages over
+  several routes with `proxies=` and pace each route with `pacers=`.
 - `WorkdayScraper(proxies=..., pacers=...)` spreads one board's requests over
   several routes, each paced by the pacer at the same place in `pacers` (or by
   `pacer`): a request goes through the route whose pacer would start it first.
   A route refused or failed rests for 30 s while another is free, and the
   request goes again at once through another. `get_description` and
   `get_details` read through the first route.
+- EdJoin (`edjoin`), California's school job service. The scraper reads the
+  schema.org data on each posting page listed in the sitemap and leaves out
+  postings past their closing day.
 - Emply career sites (`emply`), on `{tenant}.career.emply.com`: every published
   job with its text, department, place and dates, read page by page from the
   site's own list call once its robots.txt allows it. Open applications and the
@@ -226,6 +242,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Fixed
 
+- Sitemap readers pick up a pay range given on `baseSalary` when its nested
+  `value` gives only the pay period.
 - EURES can now read more than 10,000 changed vacancies in a single region.
   It checks the coverage of narrower queries, varies the page size for
   large batches with one timestamp and retries a failed page after a pause.

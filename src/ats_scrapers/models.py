@@ -47,7 +47,11 @@ class ATSType(StrEnum):
 
     ADP = "adp"
     APPLICANTPRO = "applicantpro"
+    # ApplicantStack job boards ({tenant}.applicantstack.com/x/openings).
+    APPLICANTSTACK = "applicantstack"
     APPLITRACK = "applitrack"
+    # Apploi postings for all employers (apply-jobs.apploi.com/job/{id}).
+    APPLOI = "apploi"
     ASHBY = "ashby"
     AVATURE = "avature"
     BEISEN = "beisen"
@@ -75,16 +79,22 @@ class ATSType(StrEnum):
     DAYFORCE = "dayforce"
     # d.vinci career sites ({tenant}.dvinci-hr.com, {tenant}.dvinci.de or the employer's own host).
     DVINCI = "dvinci"
+    # EdJoin, California's school job and application service.
+    EDJOIN = "edjoin"
     EIGHTFOLD = "eightfold"
     # Emply career sites ({tenant}.career.emply.com).
     EMPLY = "emply"
     FEISHU_HIRE = "feishu_hire"
     GEM = "gem"
+    # GR8 People career sites ({site}.gr8people.com, {site}.workgr8.com).
+    GR8PEOPLE = "gr8people"
     GREENHOUSE = "greenhouse"
     GREETING = "greeting"
     GUPY = "gupy"
     HERP = "herp"
     HIREOLOGY = "hireology"
+    # HireTrue (Kiosite) boards, identified by the board uuid.
+    HIRETRUE = "hiretrue"
     # HiringThing boards, under its own name or a partner's domain.
     HIRINGTHING = "hiringthing"
     # Homerun career sites ({company}.homerun.co or the employer's own domain).
@@ -113,6 +123,8 @@ class ATSType(StrEnum):
     PAGEUP = "pageup"
     # Paradox career sites, on employers' own hosts (careers.example.com).
     PARADOX = "paradox"
+    # Paradox job lists on olivia.paradox.ai/co/{slug}/jobs.
+    PARADOX_OLIVIA = "paradox_olivia"
     # Pandapé career pages ({company}.pandape.infojobs.com.br).
     PANDAPE = "pandape"
     PAYCOM = "paycom"
@@ -123,6 +135,8 @@ class ATSType(StrEnum):
     PHENOM = "phenom"
     PINPOINT = "pinpoint"
     RECRUITERBOX = "recruiterbox"
+    # Recruiterflow careers pages (recruiterflow.com/{slug}/jobs).
+    RECRUITERFLOW = "recruiterflow"
     RIPPLING = "rippling"
     SMARTRECRUITERS = "smartrecruiters"
     SOFTGARDEN = "softgarden"

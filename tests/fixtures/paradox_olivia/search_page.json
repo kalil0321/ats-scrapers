@@ -1,0 +1,130 @@
+{
+ "filters": {
+  "job_categories": [
+   "Restaurant Management",
+   "Team Member"
+  ],
+  "locations_name": [
+   "Ole Times - Brunswick, GA (004)",
+   "Ole Times - Savannah, GA (003)",
+   "Ole Times - Columbus, GA (010)",
+   "Ole Times - Lake City, FL (007)",
+   "Ole Times - Hinesville, GA (002)",
+   "Ole Times - Auburn, AL (009)",
+   "Ole Times - Centerville, GA (011)",
+   "Mama June's - Valdosta, GA (006)",
+   "Ole Times - Douglas, GA (008)",
+   "Ole Times - Statesboro, GA (001)",
+   "Ole Times - Macon Mall, GA (013)",
+   "Ole Times - Valdosta, GA (005)",
+   "Ole Times - Macon, GA (012)"
+  ],
+  "shift_types": [],
+  "employment_types": [],
+  "sort_by": [
+   [
+    1,
+    "Job Title"
+   ],
+   [
+    2,
+    "Start Date"
+   ]
+  ],
+  "radius": [
+   [
+    5,
+    "5 Miles"
+   ],
+   [
+    10,
+    "10 Miles"
+   ],
+   [
+    15,
+    "15 Miles"
+   ],
+   [
+    20,
+    "20 Miles"
+   ],
+   [
+    25,
+    "25 Miles"
+   ],
+   [
+    50,
+    "50 Miles"
+   ]
+  ]
+ },
+ "jobs": [
+  {
+   "job_id": "PDX_OTCB_27885608-4A78-4468-81D7-EA9CA864735A_23056889",
+   "job_req_id": "P1-1838049-1",
+   "requisition_id": "P1-1838049-1",
+   "questionnaire_id": null,
+   "job_title": "Assistant Manager",
+   "description": "**Job Title:** Assistant Manager\n**Reports To:** General Manager\n**Position Overview:**\nWe are seeking a dedicated and proactive **Assistant Manager** to support the daily operations of our restaurant. In this role, you will assist in managing front-",
+   "apply_url": "co/OleTimesCountryBuffet/Job?job_id=P1-1838049-1",
+   "original_apply_url": "https://olivia.paradox.ai/co/OleTimesCountryBuffet/Job?job_id=P1-1838049-1",
+   "location_name": [
+    "3286 Inner Perimeter Road, Valdosta GA 31602, United States"
+   ],
+   "job_full_location": [
+    "3286 Inner Perimeter Road, Valdosta GA 31602, United States"
+   ],
+   "pay_rate": null,
+   "employment_types": "",
+   "total_locations": null,
+   "additional_locations": null,
+   "is_hot_job": false,
+   "is_disabled_application": false
+  },
+  {
+   "job_id": "PDX_OTCB_605F3088-309C-47A2-8703-9B40C8D74D35_22679001",
+   "job_req_id": "P1-1646616-11",
+   "requisition_id": "P1-1646616-11",
+   "questionnaire_id": null,
+   "job_title": "Assistant Manager",
+   "description": "**Job Title:** Assistant Manager (Hourly)\n**Reports To:** General Manager\n**Position Overview:**\nWe are seeking a dedicated and proactive **Assistant Manager** to support the daily operations of our restaurant. In this role, you will assist in managi",
+   "apply_url": "co/OleTimesCountryBuffet/Job?job_id=P1-1646616-11",
+   "original_apply_url": "https://olivia.paradox.ai/co/OleTimesCountryBuffet/Job?job_id=P1-1646616-11",
+   "location_name": [
+    "24033 Hwy 80 East, Statesboro GA 30461, United States"
+   ],
+   "job_full_location": [
+    "24033 Hwy 80 East, Statesboro GA 30461, United States"
+   ],
+   "pay_rate": null,
+   "employment_types": "",
+   "total_locations": null,
+   "additional_locations": null,
+   "is_hot_job": false,
+   "is_disabled_application": false
+  },
+  {
+   "job_id": "PDX_OTCB_605F3088-309C-47A2-8703-9B40C8D74D35_23056885",
+   "job_req_id": "P1-1646617-1",
+   "requisition_id": "P1-1646617-1",
+   "questionnaire_id": null,
+   "job_title": "Assistant Manager",
+   "description": "**Job Title:** Assistant Manager (Hourly)\n**Reports To:** General Manager\n**Position Overview:**\nWe are seeking a dedicated and proactive **Assistant Manager** to support the daily operations of our restaurant. In this role, you will assist in managi",
+   "apply_url": "co/OleTimesCountryBuffet/Job?job_id=P1-1646617-1",
+   "original_apply_url": "https://olivia.paradox.ai/co/OleTimesCountryBuffet/Job?job_id=P1-1646617-1",
+   "location_name": [
+    "741 E. Oglethorpe Highway, Hinesville GA 31313, United States"
+   ],
+   "job_full_location": [
+    "741 E. Oglethorpe Highway, Hinesville GA 31313, United States"
+   ],
+   "pay_rate": null,
+   "employment_types": "",
+   "total_locations": null,
+   "additional_locations": null,
+   "is_hot_job": false,
+   "is_disabled_application": false
+  }
+ ],
+ "total_jobs": 3
+}

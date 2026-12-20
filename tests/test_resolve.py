@@ -33,6 +33,8 @@ from ats_scrapers.scrapers import (
 )
 
 RESOLVES = [
+    ("apply-jobs.apploi.com", ATSType.APPLOI, "apploi"),
+    ("https://apply-jobs.apploi.com/job/1100479", ATSType.APPLOI, "apploi"),
     # Path-based tenants
     (
         "https://www.applitrack.com/leander/onlineapp/"
@@ -71,6 +73,10 @@ RESOLVES = [
     ("https://careers.smartrecruiters.com/10Pearls", ATSType.SMARTRECRUITERS, "10Pearls"),
     ("https://jobs.gem.com/accel", ATSType.GEM, "accel"),
     ("https://ats.rippling.com/acme/jobs", ATSType.RIPPLING, "acme"),
+    ("https://recruiterflow.com/pink-tile/jobs", ATSType.RECRUITERFLOW, "pink-tile"),
+    ("https://recruiterflow.com/thegiantbullseye/jobs/235", ATSType.RECRUITERFLOW, "thegiantbullseye"),
+    ("https://www.recruiterflow.com/DB_6797D6/jobs/", ATSType.RECRUITERFLOW, "db_6797d6"),
+    ("https://recruiterflow.com/apttalent.co.uk/jobs/12", ATSType.RECRUITERFLOW, "apttalent.co.uk"),
     ("https://apply.clearcompany.com/avifoodsystems", ATSType.CLEARCOMPANY, "avifoodsystems"),
     (
         "https://apply.clearcompany.com/peopleinc-fr?jobId=dc63d201-4976-93f9-e3a0-27b849fc30d3",
@@ -248,6 +254,11 @@ RESOLVES = [
         "kirkhill",
     ),
     (
+        "https://kckcc.applicantstack.com/x/detail/a2s0rr3p2n6q",
+        ATSType.APPLICANTSTACK,
+        "kckcc",
+    ),
+    (
         "https://accel.isolvedhire.com/jobs/1907340",
         ATSType.ISOLVED_HIRE,
         "accel",
@@ -290,6 +301,16 @@ RESOLVES = [
         "https://jobs.abeienergy.bizneo.cloud",
     ),
     (
+        "https://lambweston.gr8people.com/jobs/415/associate-engineer",
+        ATSType.GR8PEOPLE,
+        "https://lambweston.gr8people.com",
+    ),
+    (
+        "https://bristolhospice.workgr8.com/jobs",
+        ATSType.GR8PEOPLE,
+        "https://bristolhospice.workgr8.com",
+    ),
+    (
         "https://quick.jobtoolz.com/nl/crew-member",
         ATSType.JOBTOOLZ,
         "quick",
@@ -330,6 +351,23 @@ RESOLVES = [
         ATSType.HIREOLOGY,
         "brandthamptoninn&suitesprovidence/smithfield",
     ),
+    (
+        "https://hiretrue-prod.com/hiretrue/ce3/job-board/"
+        "E64590F9-2BF7-449A-83A5-2E87B4BBF959/11111111-2222-3333-4444-555555555555",
+        ATSType.HIRETRUE,
+        "e64590f9-2bf7-449a-83a5-2e87b4bbf959",
+    ),
+    (
+        "https://mocareers.hiretrue-prod.com/hiretrue/ce3/job-board/5effe9b2-4b89-494b-ac76-c45e25190768",
+        ATSType.HIRETRUE,
+        "5effe9b2-4b89-494b-ac76-c45e25190768",
+    ),
+    (
+        "https://alsde.hiretrue-prod.com/hiretrue/ce3/job-application/"
+        "e64590f9-2bf7-449a-83a5-2e87b4bbf959/11111111-2222-3333-4444-555555555555/start",
+        ATSType.HIRETRUE,
+        "e64590f9-2bf7-449a-83a5-2e87b4bbf959",
+    ),
     ("https://bloomberg.avature.net/careers", ATSType.AVATURE, "bloomberg"),
     ("https://nvidia.eightfold.ai/careers", ATSType.EIGHTFOLD, "nvidia"),
     ("https://petz.gupy.io/jobs/123", ATSType.GUPY, "petz"),
@@ -362,6 +400,7 @@ RESOLVES = [
     ("www.jobs.lever.co/acme", ATSType.LEVER, "acme"),
     # iCIMS standard portal prefix -> bare slug
     ("https://careers-peraton.icims.com/jobs/search", ATSType.ICIMS, "peraton"),
+    ("https://www.edjoin.org/Home/JobPosting/2305105", ATSType.EDJOIN, "edjoin"),
 ]
 
 
@@ -465,16 +504,29 @@ def test_icims_nonstandard_prefix_keeps_full_url() -> None:
     "url",
     [
         "https://careers.example.com/jobs",       # custom domain
+        "https://www.edjoin.org/smhs",
+        "https://www.edjoin.org/Home/JobPosting/abc",
         "https://www.linkedin.com/jobs/view/1",   # aggregator
+        "https://www.applicantstack.com/job-not-found/",
+        "https://www2.applicantstack.com/x/openings",
+        "https://public.applicantstack.com/x/openings",
         "https://www.applitrack.com/onlineapp/JobPostings/view.asp",
         "https://www.applitrack.com/bad_tenant/onlineapp/",
         "https://www.applitrack.com/leander/jobs/",
         "https://foo.bar.applitrack.com/leander/onlineapp/",
+        "https://apply-jobs.apploi.com/internal",
+        "https://apply-jobs.apploi.com/job/abc",
+        "https://apploi.com/job/1100479",
         "https://jobs.ashbyhq.com",               # no slug in path
         "https://jobs.jobvite.com/search",
         "https://jobs.jobvite.com/jobs",
         "https://jobs.jobvite.com/viewall",
         "https://jobs.jobvite.com/careers/search",
+        "https://recruiterflow.com/pricing",
+        "https://recruiterflow.com/blog/post",
+        "https://www.recruiterflow.com/api/v1/jobs",
+        "https://recruiterflow.com/../jobs",
+        "https://recruiterflow.com/acme/jobs-extra",
         "https://join.com/about",                 # join.com non-company path
         "https://herp.careers/careers/jobs/abc",
         "https://herp.careers/v1/bad_slug",
@@ -485,11 +537,19 @@ def test_icims_nonstandard_prefix_keeps_full_url() -> None:
         "https://100.keka.com/careers/custom/unknown/123",
         "https://www.paycomonline.net/v4/ats/web.php/portal/not-a-token/jobs/1",
         "https://evil.recruitee.com.attacker.io", # suffix-spoofing host
+        "https://www.gr8people.com/",
+        "https://apps.gr8people.com/x",
+        "https://careers.gr8people.com/jobs",
+        "https://www.lambweston.gr8people.com/jobs",
+        "https://a.b.workgr8.com/jobs",
         "https://app.homerun.co/login",
         "https://404.homerun.co/working_at/acme",
         "https://feed.homerun.co/",
         "https://feed.homerun.co/proxy",
         "https://feed.homerun.co/bad_key_atom_0a1b.xml",
+        "https://hiretrue-prod.com/hiretrue/ce3/login",
+        "https://hiretrue-prod.com/hiretrue/ce3/job-board/123",
+        "https://www.a.hiretrue-prod.com/hiretrue/ce3/job-board/e64590f9-2bf7-449a-83a5-2e87b4bbf959",
         "https://www.comeet.com/jobs/enlightenergy",
         "https://www.comeet.com/jobs/enlightenergy/not-a-uid",
         "https://evil.career.softgarden.de.attacker.io/jobs/1",

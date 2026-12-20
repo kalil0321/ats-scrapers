@@ -1,0 +1,72 @@
+{
+ "filters": {},
+ "jobs": [
+  {
+   "job_id": "PDX_WO_102B1349-763D-4F7F-8A55-9E8C3CA5B555_24498149",
+   "job_req_id": "P1-6239984-12",
+   "requisition_id": "P1-6239984-12",
+   "questionnaire_id": null,
+   "job_title": "Back of House Team Member",
+   "description": "About the Role\nAt Mighty Quinn\u2019s, a Wonder restaurant, we are passionate about delivering exceptional food and hospitality. As a Back of House (BOH) Team Member, you\u2019ll play an essential role in preparing great food, maintaining a clean and organized",
+   "apply_url": "co/Wonder4/Job?job_id=P1-6239984-12",
+   "original_apply_url": "https://olivia.paradox.ai/co/Wonder4/Job?job_id=P1-6239984-12",
+   "location_name": [
+    "850 NJ-3, Clifton NJ 07012, United States"
+   ],
+   "job_full_location": [
+    "850 NJ-3, Clifton NJ 07012, United States"
+   ],
+   "pay_rate": "$21.00",
+   "employment_types": "",
+   "total_locations": null,
+   "additional_locations": null,
+   "is_hot_job": false,
+   "is_disabled_application": false
+  },
+  {
+   "job_id": "PDX_IS_0C78773B-AEAB-4BB2-914E-E9A093D66690_22228786",
+   "job_req_id": "PDX_IS_0C78773B-AEAB-4BB2-914E-E9A093D66690",
+   "requisition_id": "PDX_IS_0C78773B-AEAB-4BB2-914E-E9A093D66690",
+   "questionnaire_id": null,
+   "job_title": "Building Operator",
+   "description": "Si vous avez besoin de traduire, veuillez s\u00e9lectionner votre langue pr\u00e9f\u00e9r\u00e9e en haut \u00e0 droite.\nIf you need to translate, please select your preferred language in the top right corner.\nCompensation\nISS offers full-time employees a variety of benefits ",
+   "apply_url": "co/ISS13/Job?job_id=PDX_IS_0C78773B-AEAB-4BB2-914E-E9A093D66690_22228786",
+   "original_apply_url": "https://olivia.paradox.ai/co/ISS13/Job?job_id=PDX_IS_0C78773B-AEAB-4BB2-914E-E9A093D66690_22228786",
+   "location_name": [
+    "2685 IRIS ST, OTTAWA ON K2C 3S4, Canada"
+   ],
+   "job_full_location": [
+    "2685 IRIS ST, OTTAWA ON K2C 3S4, Canada"
+   ],
+   "pay_rate": null,
+   "employment_types": "",
+   "total_locations": null,
+   "additional_locations": null,
+   "is_hot_job": false,
+   "is_disabled_application": false
+  },
+  {
+   "job_id": "PDX_IS_31C9DAD2-EA2D-44DA-8B82-2528584F0826_23249376",
+   "job_req_id": "PDX_IS_31C9DAD2-EA2D-44DA-8B82-2528584F0826",
+   "requisition_id": "PDX_IS_31C9DAD2-EA2D-44DA-8B82-2528584F0826",
+   "questionnaire_id": null,
+   "job_title": "Administrative Assistant",
+   "description": "Hourly Wage\nISS offers a competitive compensation, with an hourly pay range \ufeff $22.66 per hour \ufeff - \ufeff $24.66 per hour \ufeff .\nWork Hours\nThe work hours for this position are approximately \ufeff Mon-Fri \ufeff , \ufeff 8:00 am \ufeff - \ufeff 5:00 pm \ufeff\nKey Purpose\nThe Administrati",
+   "apply_url": "co/ISS13/Job?job_id=PDX_IS_31C9DAD2-EA2D-44DA-8B82-2528584F0826_23249376",
+   "original_apply_url": "https://olivia.paradox.ai/co/ISS13/Job?job_id=PDX_IS_31C9DAD2-EA2D-44DA-8B82-2528584F0826_23249376",
+   "location_name": [
+    "4900 OAK ST, KANSAS CITY MO 64112-2702, United States"
+   ],
+   "job_full_location": [
+    "4900 OAK ST, KANSAS CITY MO 64112-2702, United States"
+   ],
+   "pay_rate": null,
+   "employment_types": "",
+   "total_locations": null,
+   "additional_locations": null,
+   "is_hot_job": false,
+   "is_disabled_application": false
+  }
+ ],
+ "total_jobs": 3
+}

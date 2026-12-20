@@ -17,27 +17,27 @@ from ats_scrapers.models import ATSType, Company, Job, Salary
 def test_ats_type_includes_every_supported_platform() -> None:
     expected = {
         # Multi-tenant ATS systems
-        "adp", "applitrack", "ashby", "avature", "beisen", "beisen_legacy", "bite", "careerplug", "catsone",
+        "adp", "applitrack", "apploi", "ashby", "avature", "beisen", "beisen_legacy", "bite", "careerplug", "catsone",
         "clearcompany", "concludis", "cornerstone",
-        "darwinbox", "dayforce", "eightfold", "feishu_hire", "gem", "greenhouse", "greeting",
+        "darwinbox", "dayforce", "eightfold", "feishu_hire", "gem", "gr8people", "greenhouse", "greeting",
         "gupy", "herp", "hrmos",
-        "hireology", "hiringthing",
+        "hireology", "hiretrue", "hiringthing",
         "icims", "isolved_hire", "jibe", "join_com", "jobvite", "keka", "lever", "manatal", "mercor", "moka", "oracle", "pageup", "paycom", "paylocity",
         "peopleadmin", "personio", "phenom",
-        "applicantpro",
-        "pinpoint", "recruiterbox", "rippling", "smartrecruiters", "softgarden",
+        "applicantpro", "applicantstack",
+        "pinpoint", "recruiterbox", "recruiterflow", "rippling", "smartrecruiters", "softgarden",
         "successfactors", "talentio", "ukg", "workable", "workable_marketplace", "workday",
         "wintalent", "zoho_recruit", "pandape", "onlyfy", "onapply", "reachmee", "coveto",
         "homerun", "comeet", "brassring", "dvinci", "emply",
         "bizneo",
         "jobtoolz",
-        "paradox",
+        "paradox", "paradox_olivia",
         "career_site",
         # Big-tech custom careers systems
         "amazon", "apple", "bending_spoons", "bytedance", "google", "jd", "magnit", "meta",
         "pingan", "shopify", "tesla", "tiktok", "uber", "usajobs",
         # National / supranational public-sector aggregators
-        "bundesagentur", "arbetsformedlingen", "eures",
+        "bundesagentur", "arbetsformedlingen", "edjoin", "eures",
         # Hybrid jobboards (companies post directly)
         "welcometothejungle", "getonbrd", "wanted", "wantedly", "remoteok",
         "weworkremotely", "programathor", "builtin", "jobsch",

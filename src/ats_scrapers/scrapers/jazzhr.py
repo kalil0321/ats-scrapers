@@ -54,7 +54,7 @@ from ats_scrapers.exceptions import (
     ScraperError,
 )
 from ats_scrapers.fetch import client_options, cloak_options, cloak_request
-from ats_scrapers.models import ATSType, Job
+from ats_scrapers.models import ATSType, Job, primary_country
 from ats_scrapers.scrapers._company_website import (
     jsonld_organization_url,
     with_company_website,
@@ -68,6 +68,7 @@ from ats_scrapers.scrapers._details import (
     with_known,
 )
 from ats_scrapers.scrapers._htmltree import visible_html
+from ats_scrapers.scrapers._job_places import country_from_name, distinct_places, job_location
 from ats_scrapers.scrapers._posting_detail import closure_conflict, fill_pay_units
 from ats_scrapers.scrapers._slug import require_host_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -75,7 +76,7 @@ from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    from ats_scrapers.models import EmploymentType, SalaryPeriod
+    from ats_scrapers.models import EmploymentType, JobLocation, SalaryPeriod
 
 LISTING_TEMPLATE = "https://{slug}.applytojob.com/apply/jobs"
 JOB_URL_TEMPLATE = "https://{slug}.applytojob.com/apply/jobs/details/{id}"
@@ -450,7 +451,7 @@ def _read_posting(job: Job, url: str, response: httpx.Response) -> Job:
         link = posting.get("url")
         if not isinstance(link, str) or not link.startswith(f"{url}/"):
             raise response_error("JazzHR", url, response, reason="a different JobPosting")
-        _apply_posting(read, posting)
+        _apply_posting(read, posting, listing=job)
         fill_pay_units(read, posting)
         if any(n is not None and not math.isfinite(n) for n in (read.salary_min, read.salary_max)):
             raise response_error("JazzHR", url, response, reason="an invalid salary")
@@ -487,7 +488,7 @@ def _apply_jsonld_to_job(job: Job, html_text: str) -> None:
         job.description = fallback[:25_000]
 
 
-def _apply_posting(job: Job, posting: dict[str, Any]) -> None:
+def _apply_posting(job: Job, posting: dict[str, Any], *, listing: Job | None = None) -> None:
     if not job.description:
         desc_html = posting.get("description")
         if isinstance(desc_html, str) and desc_html.strip():
@@ -515,7 +516,21 @@ def _apply_posting(job: Job, posting: dict[str, Any]) -> None:
         if isinstance(code, str) and code.strip():
             job.requisition_id = code.strip()
 
-    if not job.location:
+    if _is_telecommute(posting.get("jobLocationType")):
+        # The address on a remote posting belongs to the employer's office.
+        known = listing or job
+        job.location = known.location or "Remote"
+        job.is_remote = True if known.is_remote is None else known.is_remote
+        job.workplace_type = known.workplace_type or "remote"
+        job.country_iso = known.country_iso
+        if job.locations is None and known.locations is not None:
+            job.locations = known.locations.copy()
+        if job.country_iso is None:
+            places = _applicant_places(posting.get("applicantLocationRequirements"))
+            job.country_iso = primary_country(places)
+            if job.locations is None:
+                job.locations = places
+    elif not job.location:
         loc = _location_from_jsonld(posting.get("jobLocation"))
         if loc:
             job.location = loc
@@ -577,6 +592,20 @@ def _iter_ld_dicts(node: object) -> Iterator[dict[str, Any]]:
     elif isinstance(node, list):
         for item in node:
             yield from _iter_ld_dicts(item)
+
+
+def _is_telecommute(value: object) -> bool:
+    kinds = value if isinstance(value, list) else [value]
+    return any(isinstance(kind, str) and kind.strip().upper() == "TELECOMMUTE" for kind in kinds)
+
+
+def _applicant_places(value: object) -> list[JobLocation] | None:
+    areas = value if isinstance(value, list) else [value]
+    names = (
+        area.get("name") for area in areas
+        if isinstance(area, dict) and area.get("@type") == "Country"
+    )
+    return distinct_places(job_location(country_code=country_from_name(name) or name) for name in names)
 
 
 def _location_from_jsonld(value: object) -> str | None:

@@ -580,13 +580,62 @@ def test_a_site_with_nothing_open_is_no_jobs(httpx_mock) -> None:
     assert CareerPlugScraper("acme").fetch() == []
 
 
-def test_an_unknown_account_is_not_found(httpx_mock) -> None:
-    httpx_mock.add_response(
-        url=LIST_URL, status_code=302, headers={"location": "https://app.careerplug.com/"},
-    )
+@pytest.mark.parametrize("location", ["https://app.careerplug.com/", "https://www.careerplug.com/"])
+def test_an_unknown_account_is_not_found(httpx_mock, location: str) -> None:
+    httpx_mock.add_response(url=LIST_URL, status_code=302, headers={"location": location})
 
     with pytest.raises(CompanyNotFoundError):
         CareerPlugScraper("acme").fetch()
+
+
+def _redirect_last_page(httpx_mock, location: str) -> None:
+    httpx_mock.add_response(
+        url=LIST_URL,
+        text=_page([_row(1, "Cook", "TX-Austin-78701"), _row(2, "Host", "TX-Austin-78701")], pager=PAGER),
+    )
+    httpx_mock.add_response(
+        url=f"{LIST_URL}?page=2", status_code=302, headers={"location": location},
+    )
+
+
+def test_reads_the_only_job_on_the_last_page_from_its_posting_page(httpx_mock) -> None:
+    _redirect_last_page(httpx_mock, "/jobs/7")
+    httpx_mock.add_response(url=f"{LIST_URL}/7", text=_posting_html(7))
+
+    jobs = CareerPlugScraper("acme", include_descriptions=False).fetch()
+
+    assert [job.ats_id for job in jobs] == ["1", "2", "7"]
+    assert jobs[-1].title == "Store Manager"
+
+
+def test_a_job_repeated_on_the_last_page_is_kept_once(httpx_mock) -> None:
+    _redirect_last_page(httpx_mock, f"{LIST_URL}/2")
+    httpx_mock.add_response(url=f"{LIST_URL}/2", text=_posting_html(2))
+
+    jobs = CareerPlugScraper("acme", include_descriptions=False).fetch()
+
+    assert [(job.ats_id, job.title) for job in jobs] == [("1", "Cook"), ("2", "Host")]
+
+
+def test_a_job_closed_on_the_last_page_leaves_the_earlier_jobs(httpx_mock) -> None:
+    _redirect_last_page(httpx_mock, "/jobs/7")
+    httpx_mock.add_response(url=f"{LIST_URL}/7", status_code=404)
+
+    jobs = CareerPlugScraper("acme", include_descriptions=False).fetch()
+
+    assert [job.ats_id for job in jobs] == ["1", "2"]
+
+
+@pytest.mark.parametrize(
+    "location", ["https://www.careerplug.com/", "https://other.careerplug.com/jobs/7", "/jobs/7/apps/new"],
+)
+def test_a_later_page_sent_elsewhere_is_a_read_error(httpx_mock, location: str) -> None:
+    _redirect_last_page(httpx_mock, location)
+
+    with pytest.raises(ScraperError) as error:
+        CareerPlugScraper("acme", include_descriptions=False).fetch()
+
+    assert not isinstance(error.value, CompanyNotFoundError)
 
 
 @pytest.mark.parametrize(

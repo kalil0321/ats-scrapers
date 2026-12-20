@@ -36,7 +36,7 @@ COMPANY_SITES: Final[frozenset[str]] = frozenset({
 })
 
 GOV_BOARDS: Final[frozenset[str]] = frozenset({
-    "arbetsformedlingen", "bundesagentur", "eures", "jobbankca",
+    "arbetsformedlingen", "bundesagentur", "edjoin", "eures", "jobbankca",
     "mycareersfuture", "taiwanjobs", "teaching_vacancies", "usajobs",
 })
 

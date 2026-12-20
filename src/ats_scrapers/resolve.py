@@ -54,6 +54,7 @@ _HOTJOB_HOST_RE = re.compile(r"(?:[a-z0-9-]+\.)*hotjob\.cn", re.IGNORECASE)
 _REACHMEE_HOST_RE = re.compile(r"web\d{1,4}\.reachmee\.com")
 _REACHMEE_PATH_RE = re.compile(r"/ext/(I\d{1,5})/(\d{1,7})(?:/(?:main|job|apply))?/?")
 _BRASSRING_ID_RE = re.compile(r"\d{1,9}")
+_PARADOX_OLIVIA_PATH = re.compile(r"/co/([a-z0-9_-]+)(?:/jobs?)?/?", re.ASCII | re.IGNORECASE)
 # One tenant label on a d.vinci domain; the platform's own sites are not tenants.
 _DVINCI_HOST_RE = re.compile(r"(?!www\.|static\.|api\.)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:dvinci-hr\.com|dvinci\.de)")
 _HOTJOB_SUITE_RE = re.compile(r"SU[a-f0-9]{24}", re.IGNORECASE)
@@ -90,6 +91,17 @@ def _is_hireology_tenant(value: str) -> bool:
     )
 
 
+def is_gr8people_host(host: str) -> bool:
+    """Whether a lower-case host names a GR8 People career site."""
+    label, _, domain = host.partition(".")
+    return (
+        domain in {"gr8people.com", "workgr8.com"}
+        and _DNS_LABEL_RE.fullmatch(label) is not None
+        and label not in {"www", "apps"}
+        and host not in {"careers.gr8people.com", "www-staging-wordpress.gr8people.com"}
+    )
+
+
 def _first_path_segment(parsed: ParseResult) -> str | None:
     segments = [s for s in parsed.path.split("/") if s]
     return segments[0] if segments else None
@@ -120,6 +132,7 @@ _SUBDOMAIN_SUFFIXES: dict[str, ATSType] = {
     ".jobtoolz.com": ATSType.JOBTOOLZ,
     ".pandape.infojobs.com.br": ATSType.PANDAPE,
     ".applicantpro.com": ATSType.APPLICANTPRO,
+    ".applicantstack.com": ATSType.APPLICANTSTACK,
     ".careerplug.com": ATSType.CAREERPLUG,
     ".hiringthing.com": ATSType.HIRINGTHING,
     ".homerun.co": ATSType.HOMERUN,
@@ -149,6 +162,7 @@ _SUBDOMAIN_SUFFIXES: dict[str, ATSType] = {
 
 # Hosts under a tenant suffix that belong to the platform, not to a tenant.
 _PLATFORM_HOSTS = frozenset({
+    "www.applicantstack.com", "www2.applicantstack.com", "public.applicantstack.com",
     "app.careerplug.com", "www.careerplug.com", "www.hiringthing.com",
     "www.pandape.infojobs.com.br",
     "empregos.pandape.infojobs.com.br",
@@ -217,6 +231,22 @@ _APPLITRACK_TENANT_RE = re.compile(
 )
 
 
+def _hiretrue_page(parsed: ParseResult, *, allow_application: bool = False) -> tuple[str, str] | None:
+    """The HireTrue board id and the rest of the page path."""
+    host = parsed.netloc.lower()
+    if host != "hiretrue-prod.com" and not (
+        host.endswith(".hiretrue-prod.com")
+        and _DNS_LABEL_RE.fullmatch(host.removesuffix(".hiretrue-prod.com"))
+    ):
+        return None
+    match = re.fullmatch(r"/hiretrue/ce3/(job-board|job-application)/([^/]+)(?:/(.*))?", parsed.path)
+    if not match or not _UUID_RE.fullmatch(match[2]) or parsed.params:
+        return None
+    if match[1] == "job-application" and not (allow_application and match[3]):
+        return None
+    return match[2].lower(), (match[3] or "").removesuffix("/")
+
+
 def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
     """Map a public careers URL to ``(ats, slug)``.
 
@@ -232,6 +262,22 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
     if host.startswith("www."):
         host = host.removeprefix("www.")
 
+    if input_host == "olivia.paradox.ai":
+        if parsed.scheme != "https" or parsed.netloc.lower() != input_host or parsed.params:
+            return None
+        # Parsing strips tabs and line breaks from a slug.
+        if any(c in url for c in "\t\r\n"):
+            return None
+        match = _PARADOX_OLIVIA_PATH.fullmatch(parsed.path)
+        return ResolvedCareersUrl(ATSType.PARADOX_OLIVIA, match.group(1)) if match else None
+
+    if (
+        parsed.scheme == "https" and parsed.netloc.lower() == "apply-jobs.apploi.com"
+        and re.fullmatch(r"(?:/job/[0-9]+)?/?", parsed.path)
+        and not (parsed.params or parsed.query or parsed.fragment)
+    ):
+        return ResolvedCareersUrl(ATSType.APPLOI, "apploi")
+
     if host == "sjobs.brassring.com":
         query = {key.casefold(): values[0] for key, values in parse_qs(parsed.query).items()}
         partner, site = query.get("partnerid", ""), query.get("siteid", "")
@@ -241,6 +287,13 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
 
     if _DVINCI_HOST_RE.fullmatch(input_host):
         return ResolvedCareersUrl(ATSType.DVINCI, input_host)
+
+    if host == "edjoin.org" and parsed.scheme == "https" and re.fullmatch(
+        r"/Home/JobPosting/[0-9]+", parsed.path, re.IGNORECASE
+    ):
+        return ResolvedCareersUrl(ATSType.EDJOIN, "edjoin")
+    if is_gr8people_host(input_host):
+        return ResolvedCareersUrl(ATSType.GR8PEOPLE, f"https://{input_host}")
 
     # One host label at most before the domain, as the scraper accepts:
     # ``foo.bar.applitrack.com`` is not a board.
@@ -291,6 +344,14 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
         slug = unquote(raw_slug).strip() if raw_slug else None
         if slug and _is_hireology_tenant(slug):
             return ResolvedCareersUrl(ATSType.HIREOLOGY, slug)
+        return None
+
+    if hiretrue := _hiretrue_page(parsed, allow_application=True):
+        return ResolvedCareersUrl(ATSType.HIRETRUE, hiretrue[0])
+    if host == "recruiterflow.com":
+        match = re.fullmatch(r"/([A-Za-z0-9_-][A-Za-z0-9_.-]*)/jobs(?:/.*)?", parsed.path)
+        if match and not parsed.params:
+            return ResolvedCareersUrl(ATSType.RECRUITERFLOW, match[1].lower())
         return None
 
     if host in _PATH_HOSTS:

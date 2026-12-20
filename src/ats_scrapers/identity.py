@@ -8,14 +8,14 @@ from urllib.parse import parse_qs, urlsplit
 # board, so ``global_id`` carries that board.
 TENANT_SCOPED_ATS = frozenset({
     "avature", "bamboohr", "beisen", "cornerstone", "eightfold", "icims",
-    "jobvite", "personio", "phenom", "successfactors", "taleo",
+    "jobvite", "personio", "phenom", "recruiterflow", "successfactors", "taleo",
 })
 
 
 def posting_tenant(ats_type: str, url: str) -> str | None:
     """The board a tenant-scoped provider's job ids are unique within, read
     from the posting URL: its host, plus the ``org`` parameter on Taleo
-    Business Edition and the company path on Jobvite, whose hosts are shared.
+    Business Edition and the company path on Jobvite and Recruiterflow.
     """
     try:
         parts = urlsplit(url.strip())
@@ -27,9 +27,9 @@ def posting_tenant(ats_type: str, url: str) -> str | None:
     if ats_type == "taleo":
         org = parse_qs(parts.query).get("org", [""])[0].strip()
         return f"{host}/{org.upper()}" if org else host
-    if ats_type == "jobvite":
+    if ats_type in {"jobvite", "recruiterflow"}:
         segments = parts.path.strip("/").lower().split("/")
-        if segments[0] == "careers":
+        if ats_type == "jobvite" and segments[0] == "careers":
             # ``/careers/{company}/job/{id}`` and ``/{company}/job/{id}`` are one board.
             segments = segments[1:]
         return f"{host}/{segments[0]}" if segments and segments[0] else host
