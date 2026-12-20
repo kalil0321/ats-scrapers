@@ -1,18 +1,20 @@
 name,slug,url
 3XN,3xn,https://3xn.career.emply.com
-Gyldendal,gyldendal,https://gyldendal.career.emply.com
-Hotel d'Angleterre,dangleterre,https://dangleterre.career.emply.com
-Hummel,hummel,https://hummel.career.emply.com
-Molslinjen,molslinjen,https://molslinjen.career.emply.com
 A&Til,aogtil,https://aogtil.career.emply.com
+Aalborg Kommune,aalborg,https://aalborg.career.emply.com
 Aalborgforsyning.dk,aalborgforsyning,https://aalborgforsyning.career.emply.com
 Aarstiderne,aarstiderne,https://aarstiderne.career.emply.com
+ABT,abt,https://abt.career.emply.com
 abtWassenaar,oosterhoff-2,https://oosterhoff-2.career.emply.com
 Advisedby,advisedby,https://advisedby.career.emply.com
 Alexandra Instituttet,alexandra,https://alexandra.career.emply.com
 Allerødkommune.dk,alleroed,https://alleroed.career.emply.com
+alles Lægehus,alleslaegehus,https://alleslaegehus.career.emply.com
+Alphatron Marine,alphatron,https://alphatron.career.emply.com
+Andra Tech Group,andratechgroup,https://andratechgroup.career.emply.com
 AO,ao,https://ao.career.emply.com
 ARKIL,arkil,https://arkil.career.emply.com
+ARQ,arq-1,https://arq-1.career.emply.com
 Ase,ase,https://ase.career.emply.com
 ASN Bank,asnbank,https://asnbank.career.emply.com
 Attrives,attrives,https://attrives.career.emply.com
@@ -56,10 +58,13 @@ GGNet,ggnet,https://ggnet.career.emply.com
 Glostrup kommune,glostrup,https://glostrup.career.emply.com
 Guldborgsund,guldborgsund,https://guldborgsund.career.emply.com
 GVB,solliciterenbijgvb,https://solliciterenbijgvb.career.emply.com
+Gyldendal,gyldendal,https://gyldendal.career.emply.com
 Haderslev Kommune,haderslev,https://haderslev.career.emply.com
 Herlev.dk,herlev,https://herlev.career.emply.com
 Holex,holex,https://holex.career.emply.com
 Homepagina,royal-reesink-23f71e10,https://royal-reesink-23f71e10.career.emply.com
+Hotel d'Angleterre,dangleterre,https://dangleterre.career.emply.com
+Hummel,hummel,https://hummel.career.emply.com
 Høje-Taastrup Kommune,htk,https://htk.career.emply.com
 i Byens Bilpleje,byensbilpleje,https://byensbilpleje.career.emply.com
 I ECIT,ecit,https://ecit.career.emply.com
@@ -85,6 +90,7 @@ Matas,matas,https://matas.career.emply.com
 Medicinrådet,medicinraadet,https://medicinraadet.career.emply.com
 MEG,meg,https://meg.career.emply.com
 MME Nordic,mmenordic,https://mmenordic.career.emply.com
+Molslinjen,molslinjen,https://molslinjen.career.emply.com
 Monjasa,monjasa2,https://monjasa2.career.emply.com
 Monuta,monuta,https://monuta.career.emply.com
 mors.dk,mors,https://mors.career.emply.com
@@ -94,7 +100,6 @@ Natures Pride,natures-pride,https://natures-pride.career.emply.com
 NDI Group,ndi,https://ndi.career.emply.com
 NEXT,nextkbh,https://nextkbh.career.emply.com
 NLMK,dansteel,https://dansteel.career.emply.com
-NO Site,init-1,https://init-1.career.emply.com
 NoHo,noho,https://noho.career.emply.com
 Norden.org,norden,https://norden.career.emply.com
 Npuls,surf,https://surf.career.emply.com
@@ -102,11 +107,7 @@ NSPA,nspa-nato,https://nspa-nato.career.emply.com
 NTI,nti,https://nti.career.emply.com
 Nyborg.dk,nyborg,https://nyborg.career.emply.com
 OK-Fonden.dk,ok-fonden-v2,https://ok-fonden-v2.career.emply.com
-Om os,jensen-group,https://jensen-group.career.emply.com
-Om os,keolis,https://keolis.career.emply.com
-Om os,nyborgstrand,https://nyborgstrand.career.emply.com
 OZ-Hami,oz-hami,https://oz-hami.career.emply.com
-Page d'accueil,metropole,https://metropole.career.emply.com
 Pameijer,pameijer,https://pameijer.career.emply.com
 Peab,peabasfalt,https://peabasfalt.career.emply.com
 PEAK Wind,peak-wind,https://peak-wind.career.emply.com
@@ -118,13 +119,11 @@ Rains,rains,https://rains.career.emply.com
 Rijnstate,werkenbij-rijnstate,https://werkenbij-rijnstate.career.emply.com
 Røde Kors,rodekors,https://rodekors.career.emply.com
 Sanos Clinic,sanosclinic,https://sanosclinic.career.emply.com
-Se dem alle her,oxfam-dk,https://oxfam-dk.career.emply.com
 Star-shl,star-shl,https://star-shl.career.emply.com
 Stevns.dk,stevns,https://stevns.career.emply.com
 Super Dæk Service,sds,https://sds.career.emply.com
 Søg job hos Struer Kommune,struerkommune,https://struerkommune.career.emply.com
 The Floral Connection,thefloralconnection,https://thefloralconnection.career.emply.com
-Tilmeld dig JobAgent,ek,https://ek.career.emply.com
 Topsil GlobalWafers A/S,topsil,https://topsil.career.emply.com
 Traffic & More,traffic-and-more,https://traffic-and-more.career.emply.com
 Tømmerup Fri- og Efterskole,tfe,https://tfe.career.emply.com
@@ -132,19 +131,11 @@ Tønder Kommune,toender,https://toender.career.emply.com
 ucn,ucn,https://ucn.career.emply.com
 Ultranav,ultranav,https://ultranav.career.emply.com
 Urban Partners,urbanpartners,https://urbanpartners.career.emply.com
-Vacant positions,hmf2,https://hmf2.career.emply.com
 Varde.dk,varde,https://varde.career.emply.com
 VIA.dk,via,https://via.career.emply.com
 VikingGenetics,vikinggenetics,https://vikinggenetics.career.emply.com
 Werkenbij Houten,houten,https://houten.career.emply.com
 Werkenbij-KlokGroep,klokgroep,https://klokgroep.career.emply.com
-Werkenbij-site,dtenv,https://dtenv.career.emply.com
 Werkenbij-Treant,treant,https://treant.career.emply.com
 WerkenbijLukkien,lukkien,https://lukkien.career.emply.com
 Würth,wuerth,https://wuerth.career.emply.com
-Aalborg Kommune,aalborg,https://aalborg.career.emply.com
-ABT,abt,https://abt.career.emply.com
-alles Lægehus,alleslaegehus,https://alleslaegehus.career.emply.com
-Alphatron Marine,alphatron,https://alphatron.career.emply.com
-Andra Tech Group,andratechgroup,https://andratechgroup.career.emply.com
-ARQ,arq-1,https://arq-1.career.emply.com
