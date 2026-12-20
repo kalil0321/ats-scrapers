@@ -150,6 +150,8 @@ class ATSType(StrEnum):
     SOFTGARDEN = "softgarden"
     SUCCESSFACTORS = "successfactors"
     TALENTIO = "talentio"
+    # Traffit public job-post feeds ({tenant}.traffit.com).
+    TRAFFIT = "traffit"
     UKG = "ukg"
     VARBI = "varbi"
     WINTALENT = "wintalent"

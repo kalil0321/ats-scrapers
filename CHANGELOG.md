@@ -7,6 +7,9 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- Traffit public job-post feeds (`traffit`) on `{tenant}.traffit.com/public/job_posts/published`,
+  with full HTML sections, structured geolocation (`country_iso`), remote/employment
+  fields, direct application-form URLs, and a seed catalogue of 195 live employers.
 - rexx systems job portals (`rexx`), on the employer's own host or a
   `*.rexx-systems.com` / `*.rexx-recruitment.com` one: one JSON list request per
   portal, descriptions from each job page's schema.org posting, and a seed

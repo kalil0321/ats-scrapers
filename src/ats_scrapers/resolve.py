@@ -371,6 +371,15 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
             return ResolvedCareersUrl(ATSType.PAYCOR, cid)
         return None
 
+    if host.endswith(".traffit.com"):
+        tenant = host[: -len(".traffit.com")]
+        if (
+            _DNS_LABEL_RE.fullmatch(tenant)
+            and tenant not in {"www", "app", "api", "cdn", "cdn3", "login", "support", "help", "docs", "status"}
+        ):
+            return ResolvedCareersUrl(ATSType.TRAFFIT, tenant)
+        return None
+
     if host in _PATH_HOSTS:
         slug = _first_path_segment(parsed)
         if slug and _SLUG_RE.match(slug):

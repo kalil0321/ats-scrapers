@@ -93,6 +93,8 @@ RESOLVES = [
         ATSType.PAYCOR,
         "8a7883c67ce7e82c017d2a86de7b1592",
     ),
+    ("https://applandeo.traffit.com/public/job_posts/published", ATSType.TRAFFIT, "applandeo"),
+    ("https://applandeo.traffit.com/public/an/7ecab7c4e68e69bef63e50ba3781119f76385541", ATSType.TRAFFIT, "applandeo"),
     ("https://apply.clearcompany.com/avifoodsystems", ATSType.CLEARCOMPANY, "avifoodsystems"),
     (
         "https://apply.clearcompany.com/peopleinc-fr?jobId=dc63d201-4976-93f9-e3a0-27b849fc30d3",

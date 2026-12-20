@@ -94,6 +94,7 @@ _NAMED = frozenset(
         "talentio",
         "talentsoft",
         "taleo_enterprise",
+        "traffit",
         "ukg",
         "varbi",
         "wantedly",
