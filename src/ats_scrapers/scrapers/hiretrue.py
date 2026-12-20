@@ -43,6 +43,8 @@ _DATA_IMAGE = re.compile(
     r"""<img\b(?:[^"'<>]|"[^"]*"|'[^']*')*?\ssrc\s*=\s*["']?\s*data:[^>]*>""",
     re.IGNORECASE,
 )
+_BARE_PAY = re.compile(r"(?:[\d.,\s~–-]|to|[km]|thousand|million)+", re.IGNORECASE)
+_SHORT_RATE = re.compile(r"\$?\s*(\d{1,2})(?:\s*/\s*(?:hr|hour))?", re.IGNORECASE)
 _PERIODS: dict[str, SalaryPeriod] = {
     "perHour": "HOUR", "perDay": "DAY", "perWeek": "WEEK", "perMonth": "MONTH", "perYear": "YEAR",
 }
@@ -241,15 +243,30 @@ class HireTrueScraper(BaseScraper):
             job.description = "\n".join(lines)[:25_000]
 
         salary = _text(data.get("salary"))
-        bounds = [v for v in parse_salary_range(salary) if v is not None and math.isfinite(v) and v > 0]
-        if bounds:
-            job.salary_min = min(bounds)
-            job.salary_max = max(bounds)
+        if not salary or re.fullmatch(r"\$?0+(?:\.0+)?", salary):
+            return
+        job.salary_summary = salary
+        job.salary_min, job.salary_max = _salary_bounds(salary)
+        if job.salary_min is not None:
             job.salary_period = _PERIODS.get(_text(data.get("salaryType")))
             job.salary_currency = "USD" if "$" in salary or job.country_iso == "US" else None
-        # A text without numbers ("Commensurate with experience") still says something; "$0.00" does not.
-        if bounds or (salary and not any(c.isdigit() for c in salary)):
-            job.salary_summary = salary
+        else:
+            job.salary_period = job.salary_currency = None
+
+
+def _salary_bounds(salary: str) -> tuple[float | None, float | None]:
+    pay = salary.partition("(")[0].strip()
+    # The shared parser skips short single amounts like $22/hr.
+    if rate := _SHORT_RATE.fullmatch(pay):
+        amount = float(rate[1]) or None
+        return amount, amount
+    # Grades and contract lengths can contain numbers without stating pay.
+    if not re.search(r"[$£€¥]", pay) and not _BARE_PAY.fullmatch(pay):
+        return None, None
+    low, high = parse_salary_range(pay)
+    if low is None or high is None or not math.isfinite(high) or high <= 0:
+        return None, None
+    return low or high, high
 
 
 def _board_page(url: str) -> tuple[str, str] | None:
