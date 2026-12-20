@@ -132,6 +132,7 @@ _SUBDOMAIN_SUFFIXES: dict[str, ATSType] = {
     ".jobtoolz.com": ATSType.JOBTOOLZ,
     ".pandape.infojobs.com.br": ATSType.PANDAPE,
     ".applicantpro.com": ATSType.APPLICANTPRO,
+    ".applicantstack.com": ATSType.APPLICANTSTACK,
     ".careerplug.com": ATSType.CAREERPLUG,
     ".hiringthing.com": ATSType.HIRINGTHING,
     ".homerun.co": ATSType.HOMERUN,
@@ -161,6 +162,7 @@ _SUBDOMAIN_SUFFIXES: dict[str, ATSType] = {
 
 # Hosts under a tenant suffix that belong to the platform, not to a tenant.
 _PLATFORM_HOSTS = frozenset({
+    "www.applicantstack.com", "www2.applicantstack.com", "public.applicantstack.com",
     "app.careerplug.com", "www.careerplug.com", "www.hiringthing.com",
     "www.pandape.infojobs.com.br",
     "empregos.pandape.infojobs.com.br",

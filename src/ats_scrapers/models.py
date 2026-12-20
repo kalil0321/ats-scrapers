@@ -47,6 +47,8 @@ class ATSType(StrEnum):
 
     ADP = "adp"
     APPLICANTPRO = "applicantpro"
+    # ApplicantStack job boards ({tenant}.applicantstack.com/x/openings).
+    APPLICANTSTACK = "applicantstack"
     APPLITRACK = "applitrack"
     ASHBY = "ashby"
     AVATURE = "avature"

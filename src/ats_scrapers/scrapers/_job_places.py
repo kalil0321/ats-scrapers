@@ -82,7 +82,7 @@ COUNTRY_ALIASES = {
     "great britain": "GB", "holland": "NL", "ivory coast": "CI", "macau": "MO", "macedonia": "MK",
     "micronesia": "FM", "palestine": "PS", "republic of the congo": "CG", "russia": "RU",
     "swaziland": "SZ", "turkiye": "TR", "u.s. virgin islands": "VI", "uae": "AE", "uk": "GB",
-    "united states of america": "US", "us": "US", "usa": "US", "vatican city": "VA",
+    "u.s.a.": "US", "united states of america": "US", "us": "US", "usa": "US", "vatican city": "VA",
     "virgin islands (u.s.)": "VI",
 }
 

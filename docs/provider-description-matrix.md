@@ -10,6 +10,7 @@ page/rendered page rather than a structured job payload.
 | `applitrack` | Yes | No | HTML in public JavaScript response | HTML |
 | `amazon` | Yes | No | API | API |
 | `apple` | Yes | No | API | API |
+| `applicantstack` | Yes | Yes | HTML | HTML (JSON-LD) |
 | `arbetsformedlingen` | Yes | No | API | API |
 | `ashby` | Yes | No | API | API |
 | `avature` | Yes | Yes | HTML | HTML |
