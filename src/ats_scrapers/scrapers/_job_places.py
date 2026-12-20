@@ -7,6 +7,14 @@ from collections.abc import Iterable
 
 from ats_scrapers.models import JobLocation, WorkplaceType
 
+# Many are also country codes: "GA" is Gabon, "IN" India.
+US_STATE_CODES = frozenset({
+    "AK", "AL", "AR", "AZ", "CA", "CO", "CT", "DC", "DE", "FL", "GA", "HI", "IA", "ID", "IL",
+    "IN", "KS", "KY", "LA", "MA", "MD", "ME", "MI", "MN", "MO", "MS", "MT", "NC", "ND", "NE",
+    "NH", "NJ", "NM", "NV", "NY", "OH", "OK", "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT",
+    "VA", "VT", "WA", "WI", "WV", "WY",
+})
+
 # English country names: ISO 3166-1 short names and their common forms.
 COUNTRY_NAMES = {
     "afghanistan": "AF", "albania": "AL", "algeria": "DZ", "american samoa": "AS", "andorra": "AD",

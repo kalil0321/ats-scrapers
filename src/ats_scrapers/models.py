@@ -91,6 +91,8 @@ class ATSType(StrEnum):
     GREENHOUSE = "greenhouse"
     GREETING = "greeting"
     GUPY = "gupy"
+    # Gusto's hiring boards on jobs.gusto.com.
+    GUSTO = "gusto"
     HERP = "herp"
     HIREOLOGY = "hireology"
     # HireTrue (Kiosite) boards, identified by the board uuid.

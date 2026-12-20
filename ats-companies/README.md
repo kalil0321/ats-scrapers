@@ -57,6 +57,7 @@ carry (`locale` and `country` for Phenom, `domain` for Eightfold).
 | gr8people | `https://<site host>` (the slug is this address) |
 | greenhouse | `https://job-boards.greenhouse.io/<slug>` |
 | hiretrue | `https://hiretrue-prod.com/hiretrue/ce3/job-board/<slug>` (the slug is the board uuid) |
+| gusto | `https://jobs.gusto.com/boards/<slug>` |
 | hiringthing | `https://<board host>` (the slug is this address) |
 | homerun | `https://<slug>.homerun.co` or the employer's own career site (the slug is the Homerun name) |
 | icims | `https://careers-<slug>.icims.com` |

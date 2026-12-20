@@ -353,6 +353,14 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
         if match and not parsed.params:
             return ResolvedCareersUrl(ATSType.RECRUITERFLOW, match[1].lower())
         return None
+    if host == "jobs.gusto.com":
+        from ats_scrapers.scrapers.gusto import board_slug
+
+        try:
+            slug = board_slug(parsed._replace(query="", fragment="").geturl())
+        except ScraperError:
+            return None
+        return ResolvedCareersUrl(ATSType.GUSTO, slug)
 
     if host in _PATH_HOSTS:
         slug = _first_path_segment(parsed)

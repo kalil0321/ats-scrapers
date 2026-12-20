@@ -62,7 +62,12 @@ from ats_scrapers.fetch import RetryExhaustedError, certificate_error
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
 from ats_scrapers.scrapers._engagement import engagement_from_label
-from ats_scrapers.scrapers._job_places import country_from_name, job_location, label_country
+from ats_scrapers.scrapers._job_places import (
+    US_STATE_CODES,
+    country_from_name,
+    job_location,
+    label_country,
+)
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -120,13 +125,6 @@ _LEGACY_LOCATION_COUNTRIES = {
 # Google Merchant namespace
 _GOOGLE_NS = {"g": "http://base.google.com/ns/1.0"}
 _COUNTRY_CODE_ALIASES = {"UK": "GB"}
-# Many are also country codes: "GA" is Gabon, "IN" India.
-_US_STATE_CODES = frozenset({
-    "AK", "AL", "AR", "AZ", "CA", "CO", "CT", "DC", "DE", "FL", "GA", "HI", "IA", "ID", "IL",
-    "IN", "KS", "KY", "LA", "MA", "MD", "ME", "MI", "MN", "MO", "MS", "MT", "NC", "ND", "NE",
-    "NH", "NJ", "NM", "NV", "NY", "OH", "OK", "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT",
-    "VA", "VT", "WA", "WI", "WV", "WY",
-})
 # Sites whose ``g:employer`` (and job page ``hiringOrganization``) names the
 # vendor or group account that set the site up, on every job: their jobs take
 # the tenant's listed name, else the channel title.
@@ -1019,7 +1017,7 @@ def _site_country(place: str | None) -> str | None:
     if not parts:
         return None
     # "Atlanta, GA" names a state; "Berlin, Berlin, DE" and a lone "DE" a country.
-    if len(parts) == 2 and parts[-1] in _US_STATE_CODES:
+    if len(parts) == 2 and parts[-1] in US_STATE_CODES:
         return None
     return _country_part(parts[-1])
 
