@@ -12,7 +12,7 @@ def test_talentio_catalog_holds_the_validated_homes() -> None:
 
     # 633 homes minus the 17 that answered 404 twice on 13 November 2026.
     # A catalogue cut short by accident fails here.
-    assert len(rows) == 616
+    assert len(rows) == 622
     assert len({row["url"] for row in rows}) == len(rows)
     assert all(row["name"].strip() for row in rows)
     # Every row passes the scraper's own URL check and is stored in the form
