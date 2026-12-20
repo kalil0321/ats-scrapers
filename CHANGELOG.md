@@ -13,6 +13,7 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   and leaves descriptions empty because the list gives only a preview.
 - GR8 People career sites (`gr8people`) on `gr8people.com` and `workgr8.com`, with pay, employment type and workplace from the page data on newer sites.
 - HireTrue job boards (`hiretrue`).
+- ApplicantStack job boards (`applicantstack`) with the crawl delay set by each board's robots.txt.
 - `WorkdayScraper(proxies=..., pacers=...)` spreads one board's requests over
   several routes, each paced by the pacer at the same place in `pacers` (or by
   `pacer`): a request goes through the route whose pacer would start it first.

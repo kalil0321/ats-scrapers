@@ -248,6 +248,11 @@ RESOLVES = [
         "kirkhill",
     ),
     (
+        "https://kckcc.applicantstack.com/x/detail/a2s0rr3p2n6q",
+        ATSType.APPLICANTSTACK,
+        "kckcc",
+    ),
+    (
         "https://accel.isolvedhire.com/jobs/1907340",
         ATSType.ISOLVED_HIRE,
         "accel",
@@ -496,6 +501,9 @@ def test_icims_nonstandard_prefix_keeps_full_url() -> None:
         "https://www.edjoin.org/smhs",
         "https://www.edjoin.org/Home/JobPosting/abc",
         "https://www.linkedin.com/jobs/view/1",   # aggregator
+        "https://www.applicantstack.com/job-not-found/",
+        "https://www2.applicantstack.com/x/openings",
+        "https://public.applicantstack.com/x/openings",
         "https://www.applitrack.com/onlineapp/JobPostings/view.asp",
         "https://www.applitrack.com/bad_tenant/onlineapp/",
         "https://www.applitrack.com/leander/jobs/",

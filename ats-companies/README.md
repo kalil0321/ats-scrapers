@@ -34,6 +34,7 @@ carry (`locale` and `country` for Phenom, `domain` for Eightfold).
 
 | ATS | Example |
 |---|---|
+| applicantstack | `https://<slug>.applicantstack.com/x/openings` |
 | ashby | `https://jobs.ashbyhq.com/<slug>` |
 | avature | `https://<slug>.avature.net` |
 | bamboohr | `https://<slug>.bamboohr.com/careers` |
