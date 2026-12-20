@@ -39,7 +39,8 @@ several locations or languages is several rows but a single posting.
 
 The site's robots.txt is read first: a query it keeps closed is not sent,
 and its ``Crawl-delay`` spaces every request of the read, each try through
-any address included. Most sites ask for 5 seconds.
+any address included. Most sites ask for 5 seconds. A site that never
+answers it fails the read with the network error, as a site that is down.
 
 A posting's own page (``/jobs/{slug}?lang=..``, which many sites send on
 to ``/{context}/jobs/{slug}``) embeds the posting as
@@ -248,7 +249,7 @@ class JibeScraper(BaseScraper):
     async def _read_robots(self, fetch: Fetcher) -> None:
         """Read the site's robots.txt; its crawl delay paces the fetcher."""
         self.requests = 1
-        self._robots = await read_site(fetch, self.base_url)
+        self._robots = await read_site(fetch, self.base_url, raise_unanswered=True)
         if self._robots.delay:
             fetch.pacer = HostPacer(1 / self._robots.delay)
             # The robots.txt request was the first of the read.

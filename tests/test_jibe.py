@@ -12,7 +12,7 @@ import httpx
 import pytest
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
-from ats_scrapers.fetch import MalformedJSONError
+from ats_scrapers.fetch import MalformedJSONError, RetryExhaustedError
 from ats_scrapers.models import ATSType
 from ats_scrapers.scrapers.base import ScraperRegistry
 from ats_scrapers.scrapers.jibe import (
@@ -594,6 +594,15 @@ def test_robots_txt_keeping_the_search_api_closed_fails_the_read(httpx_mock, rob
     httpx_mock.add_response(url=ROBOTS, text=robots)
 
     with pytest.raises(ScraperError, match=r"robots\.txt keeps"):
+        JibeScraper(HOST).fetch()
+    assert httpx_mock.get_requests(url=API) == []
+
+
+def test_robots_txt_getting_no_connection_fails_the_read_with_that_error(httpx_mock, monkeypatch) -> None:
+    _fake_clock(monkeypatch)
+    httpx_mock.add_exception(httpx.ConnectTimeout(""), url=ROBOTS, is_reusable=True)
+
+    with pytest.raises(RetryExhaustedError, match="ConnectTimeout"):
         JibeScraper(HOST).fetch()
     assert httpx_mock.get_requests(url=API) == []
 

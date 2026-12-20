@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import time
 
+import httpx
 import pytest
 
-from ats_scrapers.fetch import Fetcher
+from ats_scrapers.fetch import Fetcher, RetryExhaustedError
 from ats_scrapers.scrapers._robots import (
     CLOSED,
     allowed,
@@ -101,6 +102,27 @@ async def test_a_robots_txt_that_is_not_there_allows_all_and_a_broken_one_closes
 
     assert (site.rules == CLOSED) is closed
     assert site.delay is None
+
+
+@pytest.mark.parametrize("raise_unanswered", [False, True])
+async def test_a_robots_txt_that_never_answers_closes_the_site_or_raises(
+    httpx_mock, raise_unanswered: bool,
+) -> None:
+    httpx_mock.add_exception(httpx.ConnectTimeout(""), url="https://x.example.com/robots.txt", is_reusable=True)
+    async with Fetcher(label="x", retries=2, retry_base_delay=0) as fetch:
+        if raise_unanswered:
+            with pytest.raises(RetryExhaustedError, match="ConnectTimeout"):
+                await read_site(fetch, "https://x.example.com", raise_unanswered=True)
+        else:
+            assert (await read_site(fetch, "https://x.example.com")).rules == CLOSED
+
+
+async def test_a_robots_txt_answering_a_server_error_closes_the_site_even_if_unanswered_raises(httpx_mock) -> None:
+    httpx_mock.add_response(url="https://x.example.com/robots.txt", status_code=503, is_reusable=True)
+    async with Fetcher(label="x", retries=2, retry_base_delay=0) as fetch:
+        site = await read_site(fetch, "https://x.example.com", raise_unanswered=True)
+
+    assert site.rules == CLOSED
 
 
 def test_a_crawl_delay_line_ends_the_user_agents_of_its_group() -> None:

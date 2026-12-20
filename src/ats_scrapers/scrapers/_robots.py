@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 from urllib.parse import quote, urlsplit
 
+import httpx
+
 from ats_scrapers.fetch import RetryExhaustedError
 
 if TYPE_CHECKING:
@@ -81,12 +83,20 @@ def sitemaps(text: str) -> tuple[str, ...]:
     return tuple(found)
 
 
-async def read_site(fetch: Fetcher, origin: str, token: str = TOKEN) -> SiteRobots:
+async def read_site(
+    fetch: Fetcher, origin: str, token: str = TOKEN, *, raise_unanswered: bool = False,
+) -> SiteRobots:
     """``origin``'s robots.txt, redirects followed. A 4xx answer allows
-    everything; a server error, or no answer, closes the site."""
+    everything; a server error, or no answer, closes the site.
+
+    With ``raise_unanswered``, a request that got no answer at all raises its
+    network error instead, so a site that is down fails its read as down.
+    """
     try:
         response = await fetch.request("GET", f"{origin}/robots.txt", handled=_ANSWERS)
-    except RetryExhaustedError:
+    except RetryExhaustedError as exc:
+        if raise_unanswered and isinstance(exc.__cause__, httpx.TransportError):
+            raise
         return SiteRobots(CLOSED)
     if 200 <= response.status_code < 300:
         text = response.text
