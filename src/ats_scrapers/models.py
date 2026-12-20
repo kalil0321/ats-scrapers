@@ -132,6 +132,8 @@ class ATSType(StrEnum):
     # Pandapé career pages ({company}.pandape.infojobs.com.br).
     PANDAPE = "pandape"
     PAYCOM = "paycom"
+    # Paycor Recruiting (formerly Newton Software) Atom job feeds.
+    PAYCOR = "paycor"
     PAYLOCITY = "paylocity"
     # PeopleAdmin applicant portals ({tenant}.peopleadmin.com).
     PEOPLEADMIN = "peopleadmin"
