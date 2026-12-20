@@ -229,6 +229,22 @@ _APPLITRACK_TENANT_RE = re.compile(
 )
 
 
+def _hiretrue_page(parsed: ParseResult, *, allow_application: bool = False) -> tuple[str, str] | None:
+    """The HireTrue board id and the rest of the page path."""
+    host = parsed.netloc.lower()
+    if host != "hiretrue-prod.com" and not (
+        host.endswith(".hiretrue-prod.com")
+        and _DNS_LABEL_RE.fullmatch(host.removesuffix(".hiretrue-prod.com"))
+    ):
+        return None
+    match = re.fullmatch(r"/hiretrue/ce3/(job-board|job-application)/([^/]+)(?:/(.*))?", parsed.path)
+    if not match or not _UUID_RE.fullmatch(match[2]) or parsed.params:
+        return None
+    if match[1] == "job-application" and not (allow_application and match[3]):
+        return None
+    return match[2].lower(), (match[3] or "").removesuffix("/")
+
+
 def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
     """Map a public careers URL to ``(ats, slug)``.
 
@@ -320,6 +336,9 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
         if slug and _is_hireology_tenant(slug):
             return ResolvedCareersUrl(ATSType.HIREOLOGY, slug)
         return None
+
+    if hiretrue := _hiretrue_page(parsed, allow_application=True):
+        return ResolvedCareersUrl(ATSType.HIRETRUE, hiretrue[0])
 
     if host in _PATH_HOSTS:
         slug = _first_path_segment(parsed)
