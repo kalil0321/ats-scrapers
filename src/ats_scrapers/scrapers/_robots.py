@@ -66,10 +66,11 @@ def rules(text: str, token: str) -> list[Rule]:
     return [rule for group in _chosen(text, token) for rule in group.rules]
 
 
-def crawl_delay(text: str, token: str) -> float | None:
+def crawl_delay(text: str, token: str, *, leading_delay: bool = False) -> float | None:
     """The longest ``Crawl-delay`` of the groups :func:`rules` reads, in
     seconds; None without one."""
-    delays = [delay for group in _chosen(text, token) for delay in group.delays]
+    groups = _chosen(text, token, leading_delay=leading_delay)
+    delays = [delay for group in groups for delay in group.delays]
     return max(delays) if delays and max(delays) > 0 else None
 
 
@@ -85,12 +86,15 @@ def sitemaps(text: str) -> tuple[str, ...]:
 
 async def read_site(
     fetch: Fetcher, origin: str, token: str = TOKEN, *, raise_unanswered: bool = False,
+    leading_delay: bool = False,
 ) -> SiteRobots:
     """``origin``'s robots.txt, redirects followed. A 4xx answer allows
     everything; a server error, or no answer, closes the site.
 
     With ``raise_unanswered``, a request that got no answer at all raises its
     network error instead, so a site that is down fails its read as down.
+    With ``leading_delay``, a crawl delay before the first user-agent belongs
+    to the wildcard group.
     """
     try:
         response = await fetch.request("GET", f"{origin}/robots.txt", handled=_ANSWERS)
@@ -100,14 +104,15 @@ async def read_site(
         return SiteRobots(CLOSED)
     if 200 <= response.status_code < 300:
         text = response.text
-        return SiteRobots(rules(text, token), crawl_delay(text, token), sitemaps(text))
+        delay = crawl_delay(text, token, leading_delay=leading_delay)
+        return SiteRobots(rules(text, token), delay, sitemaps(text))
     if 400 <= response.status_code < 500:
         return SiteRobots([])
     return SiteRobots(CLOSED)
 
 
-def _chosen(text: str, token: str) -> list[_Group]:
-    groups: list[_Group] = []
+def _chosen(text: str, token: str, *, leading_delay: bool = False) -> list[_Group]:
+    groups = [_Group({"*"})] if leading_delay else []
     agents: set[str] | None = None
     for line in text.splitlines():
         name, _, value = line.split("#", 1)[0].partition(":")

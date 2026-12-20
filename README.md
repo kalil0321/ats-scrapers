@@ -185,7 +185,7 @@ more, plus company career sites and public employment services.
 
 **ATS platforms:** ADP Workforce Now, ApplicantPro, ApplicantStack, Apploi, Ashby, Avature, BambooHR, BITE,
 Bizneo, BrassRing, Breezy HR, CareerPlug, CATS, Cegid Talentsoft, ClearCompany, Comeet, concludis, Cornerstone, coveto,
-Dayforce, d.vinci, Eightfold, Emply, Frontline AppliTrack, Gem, GR8 People, Greenhouse, Hireology, HireTrue, HiringThing, Homerun,
+Dayforce, d.vinci, Eightfold, Emply, Frontline AppliTrack, Gem, GR8 People, Greenhouse, Gusto, Hireology, HireTrue, HiringThing, Homerun,
 iCIMS, iCIMS Jibe, isolved Hire, JazzHR, Jobtoolz, Jobvite, JOIN, Lever, Manatal, Oracle Recruiting,
 PageUp, Paradox, Paradox Olivia job lists, Paycom, Paylocity, PeopleAdmin, Personio, Phenom, Pinpoint, Radancy TalentBrew,
 ReachMee, Recruitee, Recruiterbox, Recruiterflow, Rippling, SmartRecruiters, Softgarden, SuccessFactors,

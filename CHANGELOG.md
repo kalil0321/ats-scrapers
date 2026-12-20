@@ -20,6 +20,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   dates, pay and text in schema.org data.
 - Sitemap readers such as `ApploiScraper` can spread posting pages over
   several routes with `proxies=` and pace each route with `pacers=`.
+- Gusto hiring boards (`gusto`), on `jobs.gusto.com/boards/{slug}`: every open
+  posting of a board with its places, pay and employment type, then each
+  posting's page for its text and dates, one request a second as the site's
+  robots.txt asks, through httpcloak (the site refuses other clients).
 - `WorkdayScraper(proxies=..., pacers=...)` spreads one board's requests over
   several routes, each paced by the pacer at the same place in `pacers` (or by
   `pacer`): a request goes through the route whose pacer would start it first.

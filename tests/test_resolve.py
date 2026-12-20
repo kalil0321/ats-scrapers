@@ -17,6 +17,7 @@ from ats_scrapers.scrapers import (
     FeishuHireScraper,
     GreenhouseScraper,
     GupyScraper,
+    GustoScraper,
     HerpScraper,
     HrmosScraper,
     JobviteScraper,
@@ -53,6 +54,11 @@ RESOLVES = [
     ("https://boards.greenhouse.io/anthropic", ATSType.GREENHOUSE, "anthropic"),
     ("https://job-boards.greenhouse.io/anthropic/jobs/123", ATSType.GREENHOUSE, "anthropic"),
     ("https://boards.eu.greenhouse.io/acme", ATSType.GREENHOUSE, "acme"),
+    (
+        "https://jobs.gusto.com/boards/Pixeltable-Inc-972cfb58-f6e1-4783-b168-0B57BB4702AE",
+        ATSType.GUSTO,
+        "pixeltable-inc-972cfb58-f6e1-4783-b168-0b57bb4702ae",
+    ),
     ("https://jobs.lever.co/palantir", ATSType.LEVER, "palantir"),
     # Lever's EU region has its own API: the slug keeps the board URL.
     ("https://jobs.eu.lever.co/acme", ATSType.LEVER, "https://jobs.eu.lever.co/acme"),
@@ -542,6 +548,9 @@ def test_icims_nonstandard_prefix_keeps_full_url() -> None:
         "https://careers.gr8people.com/jobs",
         "https://www.lambweston.gr8people.com/jobs",
         "https://a.b.workgr8.com/jobs",
+        "https://jobs.gusto.com/boards/",
+        "https://jobs.gusto.com/boards/acme",
+        "https://jobs.gusto.com/postings/acme-cook-360acae7-6e57-4aa2-bd03-83c9dafb7bbc",
         "https://app.homerun.co/login",
         "https://404.homerun.co/working_at/acme",
         "https://feed.homerun.co/",
@@ -610,6 +619,10 @@ def test_get_scraper_for_url_builds_scraper() -> None:
         PaycomScraper,
     )
     assert isinstance(get_scraper_for_url("https://petz.gupy.io"), GupyScraper)
+    assert isinstance(
+        get_scraper_for_url("https://jobs.gusto.com/boards/acme-972cfb58-f6e1-4783-b168-0b57bb4702ae"),
+        GustoScraper,
+    )
     assert isinstance(
         get_scraper_for_url("https://jobs.jobvite.com/sitecore"),
         JobviteScraper,

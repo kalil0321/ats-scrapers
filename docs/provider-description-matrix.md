@@ -45,6 +45,7 @@ page/rendered page rather than a structured job payload.
 | `gr8people` | Yes | No | XML sitemap + HTML (JSON-LD) | HTML (JSON-LD) |
 | `greenhouse` | Yes | No | API/feed | API/feed |
 | `greeting` | Yes | Yes | HTML with embedded JSON | HTML with embedded JSON |
+| `gusto` | Yes | Yes | HTML | HTML (JSON-LD) |
 | `herp` | Yes | Yes | HTML | HTML (JSON-LD) |
 | `hireology` | Yes | No | API/feed | API/feed |
 | `hiretrue` | Yes | Yes | API/feed | API/feed |
