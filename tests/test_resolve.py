@@ -362,6 +362,7 @@ RESOLVES = [
     ("www.jobs.lever.co/acme", ATSType.LEVER, "acme"),
     # iCIMS standard portal prefix -> bare slug
     ("https://careers-peraton.icims.com/jobs/search", ATSType.ICIMS, "peraton"),
+    ("https://www.edjoin.org/Home/JobPosting/2305105", ATSType.EDJOIN, "edjoin"),
 ]
 
 
@@ -465,6 +466,8 @@ def test_icims_nonstandard_prefix_keeps_full_url() -> None:
     "url",
     [
         "https://careers.example.com/jobs",       # custom domain
+        "https://www.edjoin.org/smhs",
+        "https://www.edjoin.org/Home/JobPosting/abc",
         "https://www.linkedin.com/jobs/view/1",   # aggregator
         "https://www.applitrack.com/onlineapp/JobPostings/view.asp",
         "https://www.applitrack.com/bad_tenant/onlineapp/",

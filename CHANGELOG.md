@@ -13,6 +13,9 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   A route refused or failed rests for 30 s while another is free, and the
   request goes again at once through another. `get_description` and
   `get_details` read through the first route.
+- EdJoin (`edjoin`), California's school job service. The scraper reads the
+  schema.org data on each posting page listed in the sitemap and leaves out
+  postings past their closing day.
 - Emply career sites (`emply`), on `{tenant}.career.emply.com`: every published
   job with its text, department, place and dates, read page by page from the
   site's own list call once its robots.txt allows it. Open applications and the
