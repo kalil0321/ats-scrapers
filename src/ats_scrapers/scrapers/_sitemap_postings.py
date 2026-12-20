@@ -1,5 +1,5 @@
 """Sites that list their job pages in sitemaps, each page carrying schema.org
-JobPosting data: what Paradox and the career sites share.
+JobPosting data.
 
 The sitemaps name no titles, so posting pages are read, with or without
 ``include_descriptions``: their schema.org data gives the title, the
@@ -36,7 +36,7 @@ import ipaddress
 import logging
 import re
 import time
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -51,7 +51,7 @@ from ats_scrapers.exceptions import (
     PostingClosedError,
     ScraperError,
 )
-from ats_scrapers.fetch import MAX_RETRY_AFTER, HostPacer, RetryExhaustedError
+from ats_scrapers.fetch import MAX_RETRY_AFTER, HostPacer, RetryExhaustedError, cloak_options
 from ats_scrapers.models import (
     EmploymentType,
     Job,
@@ -59,7 +59,12 @@ from ats_scrapers.models import (
     normalize_compensation_period,
     primary_country,
 )
-from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
+from ats_scrapers.scrapers._details import (
+    detail_request,
+    httpcloak_response,
+    response_error,
+    transport_error,
+)
 from ats_scrapers.scrapers._job_places import (
     COUNTRY_ALIASES,
     distinct_places,
@@ -375,12 +380,33 @@ class SitemapPostingScraper(BaseScraper):
             if pacer is not None:
                 pacer.wait_sync(url)
         try:
-            response = detail_request(self, url, follow_redirects=False)
+            response = detail_request(
+                self, url, follow_redirects=False,
+                send=self._cloak_detail if self.fetch_engine == "cloak" and self.transport is None else None,
+            )
         except httpx.HTTPError as exc:
             raise transport_error(self.source, url, exc) from exc
         if response.status_code == 429 and self.pacer is not None:
             _refused(self.pacer, url, retry_after(response.headers), 1)
         return response
+
+    def _cloak_detail(
+        self, request: httpx.Request, proxy: str | None, follow_redirects: bool,
+    ) -> httpx.Response:
+        import httpcloak  # type: ignore[import-untyped]
+
+        route = cloak_options(proxy)
+        route.update(allow_redirects=follow_redirects, retry=0)
+        url, headers = str(request.url), dict(request.headers)
+        try:
+            if "local_address" in route:
+                with closing(httpcloak.Session(**route)) as session:
+                    response = session.request(request.method, url, headers=headers, timeout=self.timeout)
+            else:
+                response = httpcloak.request(request.method, url, headers=headers, timeout=self.timeout, **route)
+        except Exception as exc:
+            raise transport_error(self.source, url, exc) from exc
+        return httpcloak_response(self.source, request, response)
 
     def _robots_allow_sync(self, url: str) -> bool:
         origin = _origin(url)

@@ -1,6 +1,6 @@
 # Provider Description Matrix
 
-This table covers the 106 providers listed below.
+This table covers the 107 providers listed below.
 `API/feed` means the data comes from a machine-readable endpoint such as JSON,
 XML, RSS, GraphQL, or a markdown endpoint. `HTML` means the scraper parses a
 page/rendered page rather than a structured job payload.
@@ -17,6 +17,7 @@ page/rendered page rather than a structured job payload.
 | `avature` | Yes | Yes | HTML | HTML |
 | `bamboohr` | Yes | Yes | HTML | API |
 | `bending_spoons` | Yes | No | HTML with embedded JSON | HTML with embedded JSON |
+| `betterteam` | Yes | No | XML sitemap + HTML (JSON-LD) | HTML (JSON-LD) |
 | `bite` | Yes | No | XML sitemap + HTML (JSON-LD) | HTML (JSON-LD) |
 | `bizneo` | Yes | Yes | HTML | HTML |
 | `brassring` | Yes | No | API (session from the HTML search page) | API |

@@ -24,6 +24,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   posting of a board with its places, pay and employment type, then each
   posting's page for its text and dates, one request a second as the site's
   robots.txt asks, through httpcloak (the site refuses other clients).
+- Betterteam job boards (`betterteam`). One sitemap named in robots.txt lists
+  every open posting on every board. The scraper reads each page's JobPosting
+  data through httpcloak because the boards block plain HTTP clients. With
+  `known`, a posting whose sitemap date is unchanged is reused without a request.
 - `WorkdayScraper(proxies=..., pacers=...)` spreads one board's requests over
   several routes, each paced by the pacer at the same place in `pacers` (or by
   `pacer`): a request goes through the route whose pacer would start it first.

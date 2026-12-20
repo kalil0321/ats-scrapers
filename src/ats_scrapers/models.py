@@ -56,6 +56,8 @@ class ATSType(StrEnum):
     AVATURE = "avature"
     BEISEN = "beisen"
     BEISEN_LEGACY = "beisen_legacy"
+    # Betterteam boards ({board}.betterteam.com), read from the one sitemap that lists every posting.
+    BETTERTEAM = "betterteam"
     # BITE career sites, on employers' own hosts (bewerbung.example.de).
     BITE = "bite"
     # Bizneo career sites ({site}.bizneo.cloud or the employer's own domain).
