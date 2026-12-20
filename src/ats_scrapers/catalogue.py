@@ -86,6 +86,7 @@ _NAMED = frozenset(
         "paylocity",
         "peopleadmin",
         "reachmee",
+        "recruiterflow",
         "softgarden",
         "successfactors",
         "talentbrew",

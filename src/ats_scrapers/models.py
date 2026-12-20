@@ -133,6 +133,8 @@ class ATSType(StrEnum):
     PHENOM = "phenom"
     PINPOINT = "pinpoint"
     RECRUITERBOX = "recruiterbox"
+    # Recruiterflow careers pages (recruiterflow.com/{slug}/jobs).
+    RECRUITERFLOW = "recruiterflow"
     RIPPLING = "rippling"
     SMARTRECRUITERS = "smartrecruiters"
     SOFTGARDEN = "softgarden"

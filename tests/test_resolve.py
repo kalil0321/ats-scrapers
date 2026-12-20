@@ -71,6 +71,10 @@ RESOLVES = [
     ("https://careers.smartrecruiters.com/10Pearls", ATSType.SMARTRECRUITERS, "10Pearls"),
     ("https://jobs.gem.com/accel", ATSType.GEM, "accel"),
     ("https://ats.rippling.com/acme/jobs", ATSType.RIPPLING, "acme"),
+    ("https://recruiterflow.com/pink-tile/jobs", ATSType.RECRUITERFLOW, "pink-tile"),
+    ("https://recruiterflow.com/thegiantbullseye/jobs/235", ATSType.RECRUITERFLOW, "thegiantbullseye"),
+    ("https://www.recruiterflow.com/DB_6797D6/jobs/", ATSType.RECRUITERFLOW, "db_6797d6"),
+    ("https://recruiterflow.com/apttalent.co.uk/jobs/12", ATSType.RECRUITERFLOW, "apttalent.co.uk"),
     ("https://apply.clearcompany.com/avifoodsystems", ATSType.CLEARCOMPANY, "avifoodsystems"),
     (
         "https://apply.clearcompany.com/peopleinc-fr?jobId=dc63d201-4976-93f9-e3a0-27b849fc30d3",
@@ -513,6 +517,11 @@ def test_icims_nonstandard_prefix_keeps_full_url() -> None:
         "https://jobs.jobvite.com/jobs",
         "https://jobs.jobvite.com/viewall",
         "https://jobs.jobvite.com/careers/search",
+        "https://recruiterflow.com/pricing",
+        "https://recruiterflow.com/blog/post",
+        "https://www.recruiterflow.com/api/v1/jobs",
+        "https://recruiterflow.com/../jobs",
+        "https://recruiterflow.com/acme/jobs-extra",
         "https://join.com/about",                 # join.com non-company path
         "https://herp.careers/careers/jobs/abc",
         "https://herp.careers/v1/bad_slug",

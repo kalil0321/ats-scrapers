@@ -33,7 +33,7 @@ NOT_WEBSITES = frozenset({
     "icims.com", "isolvedhire.com", "jazzhr.com", "jobvite.com", "join.com", "lever.co", "manatal.com",
     "myworkdayjobs.com", "myworkdaysite.com", "oraclecloud.com", "pageuppeople.com", "paycomonline.net",
     "paradox.ai", "paylocity.com", "peopleadmin.com", "personio.com", "personio.de", "phenompeople.com", "pinpointhq.com",
-    "recruitee.com", "rippling.com", "sapsf.com", "sapsf.eu", "smartrecruiters.com", "softgarden.de",
+    "recruitee.com", "recruiterflow.com", "rippling.com", "sapsf.com", "sapsf.eu", "smartrecruiters.com", "softgarden.de",
     "softgarden.io", "successfactors.com", "successfactors.eu", "taleo.net", "teamtailor.com",
     "ultipro.com", "workable.com", "workday.com", "zohorecruit.com", "zohorecruit.eu",
     # Job boards. A SmartRecruiters hotel board links its recruiter page on caterer.com.

@@ -78,6 +78,7 @@ carry (`locale` and `country` for Phenom, `domain` for Eightfold).
 | reachmee | `https://webNNN.reachmee.com/ext/<instance>/<customer>/main?site=<n>&validator=<hex>&lang=<code>` (the slug is this whole address) |
 | recruitee | `https://<slug>.recruitee.com` |
 | recruiterbox | `https://<slug>.recruiterbox.com` |
+| recruiterflow | `https://recruiterflow.com/<slug>/jobs` |
 | rippling | `https://ats.rippling.com/<slug>` |
 | smartrecruiters | `https://jobs.smartrecruiters.com/<slug>` |
 | successfactors | `https://career.successfactors.com/...` |
