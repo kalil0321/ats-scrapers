@@ -82,6 +82,8 @@ class ATSType(StrEnum):
     EMPLY = "emply"
     FEISHU_HIRE = "feishu_hire"
     GEM = "gem"
+    # GR8 People career sites ({site}.gr8people.com, {site}.workgr8.com).
+    GR8PEOPLE = "gr8people"
     GREENHOUSE = "greenhouse"
     GREETING = "greeting"
     GUPY = "gupy"

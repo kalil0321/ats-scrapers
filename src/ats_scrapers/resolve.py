@@ -91,6 +91,17 @@ def _is_hireology_tenant(value: str) -> bool:
     )
 
 
+def is_gr8people_host(host: str) -> bool:
+    """Whether a lower-case host names a GR8 People career site."""
+    label, _, domain = host.partition(".")
+    return (
+        domain in {"gr8people.com", "workgr8.com"}
+        and _DNS_LABEL_RE.fullmatch(label) is not None
+        and label not in {"www", "apps"}
+        and host not in {"careers.gr8people.com", "www-staging-wordpress.gr8people.com"}
+    )
+
+
 def _first_path_segment(parsed: ParseResult) -> str | None:
     segments = [s for s in parsed.path.split("/") if s]
     return segments[0] if segments else None
@@ -256,6 +267,8 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
         r"/Home/JobPosting/[0-9]+", parsed.path, re.IGNORECASE
     ):
         return ResolvedCareersUrl(ATSType.EDJOIN, "edjoin")
+    if is_gr8people_host(input_host):
+        return ResolvedCareersUrl(ATSType.GR8PEOPLE, f"https://{input_host}")
 
     # One host label at most before the domain, as the scraper accepts:
     # ``foo.bar.applitrack.com`` is not a board.

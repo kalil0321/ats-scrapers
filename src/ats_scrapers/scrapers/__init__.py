@@ -49,6 +49,7 @@ from ats_scrapers.scrapers.feishu_hire import FeishuHireScraper
 from ats_scrapers.scrapers.gem import GemScraper
 from ats_scrapers.scrapers.getonbrd import GetOnBrdScraper
 from ats_scrapers.scrapers.google import GoogleScraper
+from ats_scrapers.scrapers.gr8people import Gr8PeopleScraper
 from ats_scrapers.scrapers.greenhouse import GreenhouseScraper
 from ats_scrapers.scrapers.greeting import GreetingScraper
 from ats_scrapers.scrapers.gupy import GupyScraper
@@ -175,6 +176,7 @@ __all__ = [
     "GemScraper",
     "GetOnBrdScraper",
     "GoogleScraper",
+    "Gr8PeopleScraper",
     "GreenhouseScraper",
     "GreetingScraper",
     "GupyScraper",
