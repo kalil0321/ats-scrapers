@@ -50,12 +50,12 @@ for the providers whose ids repeat across employers.
   `workday:acme.wd1.myworkdayjobs.com/job/USA/Engineer_R-1`, `greenhouse:6849563`,
   `icims:careers-acme.icims.com:6983`, `taleo:phg.tbe.taleo.net/COMACOUN:7371`.
 - **Board:** Avature, BambooHR, Beisen, Cornerstone, Eightfold, iCIMS,
-  Jobvite, Personio, Phenom, SuccessFactors and Taleo number jobs per
+  Jobvite, Personio, Phenom, Recruiterflow, SuccessFactors and Taleo number jobs per
   employer, so the same `ats_id` belongs to several employers. Their
   `global_id` carries the board read from `url`: its host (without `www.`),
   plus the `org` parameter on Taleo Business Edition and the company path on
-  Jobvite, whose hosts are shared. The same requisition listed on two career
-  sites of one employer keeps one `global_id`.
+  Jobvite and Recruiterflow, whose hosts are shared. The same requisition
+  listed on two career sites of one employer keeps one `global_id`.
 - **Separator:** `:`. Split on the **first** colon only and treat the rest
   as opaque: the board and `ats_id` may contain colons.
 - **Fallback:** when `ats_id` is missing, empty after whitespace strip,

@@ -341,6 +341,11 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
 
     if hiretrue := _hiretrue_page(parsed, allow_application=True):
         return ResolvedCareersUrl(ATSType.HIRETRUE, hiretrue[0])
+    if host == "recruiterflow.com":
+        match = re.fullmatch(r"/([A-Za-z0-9_-][A-Za-z0-9_.-]*)/jobs(?:/.*)?", parsed.path)
+        if match and not parsed.params:
+            return ResolvedCareersUrl(ATSType.RECRUITERFLOW, match[1].lower())
+        return None
 
     if host in _PATH_HOSTS:
         slug = _first_path_segment(parsed)
