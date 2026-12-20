@@ -241,9 +241,10 @@ class WorkdayScraper(BaseScraper):
         connection or ``proxy``. :meth:`get_description` needs it to be an
         ``httpx.BaseTransport`` as well. The scraper never closes it.
 
-        With ``changed_since``, only the first pages of the board are read,
-        those listing a posting from the day before that time or later
-        (``_read_recent``): the postings it lists, not every posting.
+        With ``changed_since``, each search under the 2,000-result cap is read
+        while its pages list a posting from the day before that time or later
+        (``_read_recent_pages``); a capped board is first split by facets, as
+        in the full read. The postings read are returned, not every posting.
 
         ``pacer`` spaces the requests to each host, shared with any other
         scraper given the same pacer.
@@ -622,13 +623,10 @@ class WorkdayScraper(BaseScraper):
                     seen.add(key)
                     all_jobs.append(job)
 
-            if self.changed_since is None or not await self._read_recent(
-                client, api, sem, absorb=absorb,
-            ):
-                await self._exhaust_query(
-                    client, api, sem,
-                    applied_facets={}, absorb=absorb, depth=0,
-                )
+            await self._exhaust_query(
+                client, api, sem,
+                applied_facets={}, absorb=absorb, depth=0, recent=self._recent_cutoff(),
+            )
 
             if self.include_descriptions:
                 await self._enrich_details(
@@ -725,45 +723,11 @@ class WorkdayScraper(BaseScraper):
             return response
         return None
 
-    async def _read_recent(
-        self,
-        client: _ListingRoutes,
-        api: str,
-        sem: asyncio.Semaphore,
-        *,
-        absorb: Callable[[list[dict[str, Any]]], None],
-    ) -> bool:
-        """Read the board's pages in order while each lists a posting from
-        the day before ``changed_since`` or later. Boards list their newest
-        postings first, a few in groups that each start again from the
-        newest, so the first page without one ends the read. ``postedOn``
-        counts days in the board's time zone, hence the day of margin.
-
-        False when recent postings may lie past the 2,000 results a capped
-        search returns: the full read splits the search by facets to reach
-        them."""
-        assert self.changed_since is not None
-        cutoff = (self.changed_since - timedelta(days=1)).astimezone(UTC).date()
-        offset, total = 0, 0
-        while True:
-            self._check_deadline()
-            page = await self._request(client, api, sem, applied_facets={}, offset=offset)
-            if page is None:
-                return True
-            postings = page.get("jobPostings") or []
-            absorb(postings)
-            self._extend_deadline(len(postings))
-            # Only the first page tells the total.
-            total = total or int(page.get("total") or 0)
-            now = datetime.now(UTC)
-            offset += PAGE_LIMIT
-            if (
-                not any(_may_be_recent(posting.get("postedOn"), cutoff, now) for posting in postings)
-                or len(postings) < PAGE_LIMIT
-            ):
-                return True
-            if offset >= total:
-                return total != QUERY_TOTAL_CAP
+    def _recent_cutoff(self) -> date | None:
+        """``postedOn`` counts days in the board's time zone, hence the day of margin."""
+        if self.changed_since is None:
+            return None
+        return (self.changed_since - timedelta(days=1)).astimezone(UTC).date()
 
     async def _exhaust_query(
         self,
@@ -775,12 +739,14 @@ class WorkdayScraper(BaseScraper):
         absorb,
         depth: int,
         size: int | None = None,
+        recent: date | None = None,
     ) -> None:
         """Recursively exhaust the given filter combination.
 
         ``size`` is the job count the parent search gave this filter value.
 
-        - If total != cap → paginate normally.
+        - If total != cap → paginate normally; with ``recent``, only while
+          pages list a posting that may be from that day or later.
         - If total == cap and we have unused facets → subdivide.
         - Otherwise (cap reached, no more facets, or max depth) → take
           what we can from this capped query (up to 2000 jobs) and stop.
@@ -789,14 +755,21 @@ class WorkdayScraper(BaseScraper):
         first = await self._request(client, api, sem, applied_facets=applied_facets, offset=0)
         if first is None:
             return
-        total = int(first.get("total", 0))
-        if depth == 0:
+        total = int(first.get("total") or 0)
+        is_capped = total == QUERY_TOTAL_CAP
+        if depth == 0 and (recent is None or is_capped):
             self._extend_deadline(_job_count(total, first.get("facets") or []))
-        absorb(first.get("jobPostings") or [])
+        postings = first.get("jobPostings") or []
+        absorb(postings)
+        if not is_capped and recent is not None:
+            await self._read_recent_pages(
+                client, api, sem, applied_facets=applied_facets, total=total,
+                postings=postings, recent=recent, absorb=absorb,
+            )
+            return
         if total <= PAGE_LIMIT:
             return
 
-        is_capped = total == QUERY_TOTAL_CAP
         if not is_capped:
             await self._fan_out_pages(
                 client, api, sem,
@@ -836,7 +809,7 @@ class WorkdayScraper(BaseScraper):
             await self._exhaust_query(
                 client, api, sem,
                 applied_facets=child_filters, absorb=absorb, depth=depth + 1,
-                size=count,
+                size=count, recent=recent,
             )
 
         await _run_all(child(v_id, count) for v_id, count in values)
@@ -844,7 +817,7 @@ class WorkdayScraper(BaseScraper):
         left = await self._exhaust_remainder(
             client, api, sem,
             applied_facets=applied_facets, covered=[(param, [v_id for v_id, _ in values])],
-            facets=facets, absorb=absorb, depth=depth, size=size,
+            facets=facets, absorb=absorb, depth=depth, size=size, recent=recent,
         )
         # The search's own pages hold some of what no facet reaches: read them
         # when they should give at least a page of those jobs.
@@ -866,6 +839,7 @@ class WorkdayScraper(BaseScraper):
         absorb,
         depth: int,
         size: int,
+        recent: date | None,
     ) -> int | None:
         """Read the jobs of a capped search that none of the ``covered``
         facet values holds, and return how many no facet reaches: None when
@@ -915,7 +889,7 @@ class WorkdayScraper(BaseScraper):
             if count <= PAGE_LIMIT * max(missed, 5) or depth + 1 >= MAX_SUBDIVISION_DEPTH:
                 await self._exhaust_query(
                     client, api, sem,
-                    applied_facets=filters, absorb=absorb, depth=depth + 1, size=count,
+                    applied_facets=filters, absorb=absorb, depth=depth + 1, size=count, recent=recent,
                 )
                 return
             narrowed = await self._request(
@@ -941,7 +915,7 @@ class WorkdayScraper(BaseScraper):
                 client, api, sem,
                 applied_facets=filters, covered=covered,
                 facets=narrowed_facets, absorb=absorb,
-                depth=depth + 1, size=own,
+                depth=depth + 1, size=own, recent=recent,
             )
             if left != 0:
                 # Nothing tells the missed jobs apart: read what the search shows.
@@ -957,7 +931,7 @@ class WorkdayScraper(BaseScraper):
         left = await self._exhaust_remainder(
             client, api, sem,
             applied_facets=applied_facets, covered=[*covered, (other, listed)],
-            facets=facets, absorb=absorb, depth=depth, size=size,
+            facets=facets, absorb=absorb, depth=depth, size=size, recent=recent,
         )
         # Searches of several covered facets at the cap cannot count what is
         # left; the facets read have found what they could.
@@ -1008,6 +982,39 @@ class WorkdayScraper(BaseScraper):
                 self.company_slug, missed, size, filtered, param,
             )
         return missed
+
+    async def _read_recent_pages(
+        self,
+        client: _ListingRoutes,
+        api: str,
+        sem: asyncio.Semaphore,
+        *,
+        applied_facets: dict[str, list[str]],
+        total: int,
+        postings: list[dict[str, Any]],
+        recent: date,
+        absorb: Callable[[list[dict[str, Any]]], None],
+    ) -> None:
+        """Read an uncapped search's pages in order, its first already
+        absorbed, while each lists a posting that may be from ``recent`` or
+        later. Searches list their newest postings first, a few in groups
+        that each start again from the newest, so the first page without one
+        ends the read."""
+        offset = PAGE_LIMIT
+        while True:
+            self._extend_deadline(len(postings))
+            if offset >= total or len(postings) < PAGE_LIMIT:
+                return
+            now = datetime.now(UTC)
+            if not any(_may_be_recent(posting.get("postedOn"), recent, now) for posting in postings):
+                return
+            self._check_deadline()
+            page = await self._request(client, api, sem, applied_facets=applied_facets, offset=offset)
+            if page is None:
+                return
+            postings = page.get("jobPostings") or []
+            absorb(postings)
+            offset += PAGE_LIMIT
 
     async def _fan_out_pages(
         self,
