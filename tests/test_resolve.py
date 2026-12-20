@@ -290,6 +290,16 @@ RESOLVES = [
         "https://jobs.abeienergy.bizneo.cloud",
     ),
     (
+        "https://lambweston.gr8people.com/jobs/415/associate-engineer",
+        ATSType.GR8PEOPLE,
+        "https://lambweston.gr8people.com",
+    ),
+    (
+        "https://bristolhospice.workgr8.com/jobs",
+        ATSType.GR8PEOPLE,
+        "https://bristolhospice.workgr8.com",
+    ),
+    (
         "https://quick.jobtoolz.com/nl/crew-member",
         ATSType.JOBTOOLZ,
         "quick",
@@ -488,6 +498,11 @@ def test_icims_nonstandard_prefix_keeps_full_url() -> None:
         "https://100.keka.com/careers/custom/unknown/123",
         "https://www.paycomonline.net/v4/ats/web.php/portal/not-a-token/jobs/1",
         "https://evil.recruitee.com.attacker.io", # suffix-spoofing host
+        "https://www.gr8people.com/",
+        "https://apps.gr8people.com/x",
+        "https://careers.gr8people.com/jobs",
+        "https://www.lambweston.gr8people.com/jobs",
+        "https://a.b.workgr8.com/jobs",
         "https://app.homerun.co/login",
         "https://404.homerun.co/working_at/acme",
         "https://feed.homerun.co/",

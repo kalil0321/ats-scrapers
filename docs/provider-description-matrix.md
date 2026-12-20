@@ -40,6 +40,7 @@ page/rendered page rather than a structured job payload.
 | `gem` | Yes | Yes | API/feed | API/feed |
 | `getonbrd` | Yes | No | API/feed | API/feed |
 | `google` | Yes | Yes | HTML | HTML |
+| `gr8people` | Yes | No | XML sitemap + HTML (JSON-LD) | HTML (JSON-LD) |
 | `greenhouse` | Yes | No | API/feed | API/feed |
 | `greeting` | Yes | Yes | HTML with embedded JSON | HTML with embedded JSON |
 | `herp` | Yes | Yes | HTML | HTML (JSON-LD) |

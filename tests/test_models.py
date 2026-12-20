@@ -19,7 +19,7 @@ def test_ats_type_includes_every_supported_platform() -> None:
         # Multi-tenant ATS systems
         "adp", "applitrack", "ashby", "avature", "beisen", "beisen_legacy", "bite", "careerplug", "catsone",
         "clearcompany", "concludis", "cornerstone",
-        "darwinbox", "dayforce", "eightfold", "feishu_hire", "gem", "greenhouse", "greeting",
+        "darwinbox", "dayforce", "eightfold", "feishu_hire", "gem", "gr8people", "greenhouse", "greeting",
         "gupy", "herp", "hrmos",
         "hireology", "hiringthing",
         "icims", "isolved_hire", "jibe", "join_com", "jobvite", "keka", "lever", "manatal", "mercor", "moka", "oracle", "pageup", "paycom", "paylocity",
