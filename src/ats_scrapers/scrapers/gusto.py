@@ -283,10 +283,16 @@ def _fill_schema(job: Job, posting: dict[str, Any]) -> None:
     fill_posting(read, posting, job.company)
     for field in (
         "description", "posted_at", "application_deadline", "location", "locations", "country_iso",
-        "is_remote", "salary_min", "salary_max", "salary_currency", "salary_period", "employment_type",
+        "is_remote", "employment_type",
     ):
         if (value := getattr(read, field)) is not None:
             setattr(job, field, value)
+    if read.salary_min is not None or read.salary_max is not None:
+        job.salary_min, job.salary_max = read.salary_min, read.salary_max
+        job.salary_currency = read.salary_currency
+        job.salary_period = read.salary_period
+        job.salary_summary = None
+        job.compensation_components = None
 
 
 def _fill_html(job: Job, tree: Node) -> bool:

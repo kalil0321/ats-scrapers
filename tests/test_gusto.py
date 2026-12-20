@@ -143,6 +143,20 @@ def test_posting_pages_with_and_without_schema(httpx_mock) -> None:
     assert writer.employment_type == "CONTRACT"
 
 
+@pytest.mark.parametrize(("salary", "expected"), [
+    ({"currency": "USD", "value": {"minValue": 60000, "unitText": "YEAR"}}, (60000, None, "USD", "YEAR", None)),
+    ({"currency": "CAD", "value": {"maxValue": 20}}, (None, 20, "CAD", None, None)),
+    (None, (17, 20, "USD", "HOUR", "$17 - $20 per hour")),
+])
+def test_schema_pay_replaces_listing_pay_as_a_group(httpx_mock, salary, expected) -> None:
+    _serve(httpx_mock, KITCHEN)
+    httpx_mock.add_response(url=HOST + COOK, text=_schema(baseSalary=salary))
+
+    job, = GustoScraper(SLUG).fetch()
+
+    assert (job.salary_min, job.salary_max, job.salary_currency, job.salary_period, job.salary_summary) == expected
+
+
 def test_missing_schema_fields_keep_the_listing(httpx_mock) -> None:
     _serve(httpx_mock, KITCHEN)
     page = _schema(jobLocation=None, employmentType=None, baseSalary=None)
