@@ -5,13 +5,13 @@ single employer's site also embeds its postings as schema.org data,
 description included. Later pages and the sites that gather the jobs of many
 locations do not, so those descriptions come from the posting pages. A
 posting page without that data still shows the posting's text.
-``include_descriptions=False`` skips the posting pages and keeps what the
-list embeds. A site with one open job sends its list to that job, which is
-then read from its posting page.
+``include_descriptions=False`` skips posting pages and keeps what the list
+embeds. A list page with just one job redirects to that job, so its posting
+page is always read.
 
 The site limits the posting pages each address may read in a few minutes;
 list pages do not count. ``pacer`` spaces every attempt at a posting page,
-the one a single-job site is read from included, and holds back the pages
+including those reached from a list redirect, and holds back the pages
 for as long as a 429 asks. The page a posting page forwards to is not paced
 on its own: the site counts the two as one read. To count the sites of one
 address together, share one pacer grouping every host, e.g.
@@ -127,14 +127,14 @@ class CareerPlugScraper(BaseScraper):
             if first.last_page > 1:
                 semaphore = asyncio.Semaphore(PAGE_CONCURRENCY)
                 pages += await asyncio.gather(*(
-                    self._page(fetch, number, semaphore)
+                    self._page(fetch, number, semaphore, last_page=first.last_page)
                     for number in range(2, first.last_page + 1)
                 ))
             # The pager names the last page. Should a site not, keep turning.
             while pages[-1].has_next:
                 if len(pages) >= MAX_PAGES:
                     raise self._too_long()
-                pages.append(await self._page(fetch, len(pages) + 1))
+                pages.append(await self._page(fetch, len(pages) + 1, last_page=first.last_page))
         listed: dict[str, Job] = {}
         for page in pages:
             for job in page.jobs:
@@ -157,6 +157,7 @@ class CareerPlugScraper(BaseScraper):
 
     async def _page(
         self, fetch: Fetcher, number: int, semaphore: asyncio.Semaphore | None = None,
+        *, last_page: int = 1,
     ) -> _Page:
         url = LIST_URL.format(slug=self.company_slug)
         params = {"page": number} if number > 1 else None
@@ -169,8 +170,12 @@ class CareerPlugScraper(BaseScraper):
                 )
         if response.status_code in _REDIRECTS:
             only = self._only_job(response.headers.get("location", ""))
-            if only is not None and number == 1:
-                return _Page(jobs=await self._posting_job(only), last_page=1, has_next=False)
+            if only is not None:
+                return _Page(jobs=await self._posting_job(only), last_page=last_page, has_next=False)
+            if number > 1:
+                raise ScraperError(
+                    f"CareerPlug ({self.company_slug}) unexpectedly redirected jobs page {number}"
+                )
             # An unknown account is sent to the platform's own front page.
             raise CompanyNotFoundError(
                 f"CareerPlug ({self.company_slug}) has no hiring site at this address"
@@ -178,7 +183,7 @@ class CareerPlugScraper(BaseScraper):
         return self._parse_page(response.text)
 
     def _only_job(self, location: str) -> str | None:
-        """The job a site with one open job sends its list to."""
+        """The job a list page redirects to on this site."""
         target = urlparse(urljoin(LIST_URL.format(slug=self.company_slug), location))
         if (target.hostname or "") != f"{self.company_slug}.careerplug.com":
             return None
@@ -186,7 +191,7 @@ class CareerPlugScraper(BaseScraper):
         return match.group(1) if match else None
 
     async def _posting_job(self, job_id: str) -> list[Job]:
-        """The one job of a site, from its posting page."""
+        """The only job on a list page, read from its posting page."""
         url = JOB_URL.format(slug=self.company_slug, job_id=job_id)
         async with self._posting_fetcher() as fetch:
             response = await self._posting_page(fetch, url)
