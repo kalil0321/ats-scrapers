@@ -200,7 +200,7 @@ Talentio, Wanted, Wantedly, WinTalent.
 Magnit, Meta, Ping An, Shopify, Tesla, TikTok, Uber, and other employers' own sites whose sitemaps
 list job pages with schema.org JobPosting data (`career_site`).
 
-**Public employment services:** Arbetsförmedlingen, Bundesagentur für Arbeit,
+**Public employment services:** Arbetsförmedlingen, Bundesagentur für Arbeit, EdJoin,
 EURES, Job Bank Canada, MyCareersFuture, TaiwanJobs, Teaching Vacancies, USAJOBS.
 
 **Job boards:** BrighterMonday, Built In, Emploitic, Get on Board, InfoJobs,

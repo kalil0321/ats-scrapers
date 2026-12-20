@@ -252,6 +252,11 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
     if _DVINCI_HOST_RE.fullmatch(input_host):
         return ResolvedCareersUrl(ATSType.DVINCI, input_host)
 
+    if host == "edjoin.org" and parsed.scheme == "https" and re.fullmatch(
+        r"/Home/JobPosting/[0-9]+", parsed.path, re.IGNORECASE
+    ):
+        return ResolvedCareersUrl(ATSType.EDJOIN, "edjoin")
+
     # One host label at most before the domain, as the scraper accepts:
     # ``foo.bar.applitrack.com`` is not a board.
     if host == "applitrack.com" or (

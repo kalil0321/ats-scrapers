@@ -75,6 +75,8 @@ class ATSType(StrEnum):
     DAYFORCE = "dayforce"
     # d.vinci career sites ({tenant}.dvinci-hr.com, {tenant}.dvinci.de or the employer's own host).
     DVINCI = "dvinci"
+    # EdJoin, California's school job and application service.
+    EDJOIN = "edjoin"
     EIGHTFOLD = "eightfold"
     # Emply career sites ({tenant}.career.emply.com).
     EMPLY = "emply"

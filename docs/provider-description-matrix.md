@@ -31,6 +31,7 @@ page/rendered page rather than a structured job payload.
 | `cornerstone` | Yes | No | API/feed + HTML bootstrap | API/feed |
 | `coveto` | Yes | Yes | HTML | HTML (JSON-LD) |
 | `dvinci` | Yes | No | API | API |
+| `edjoin` | Yes | No | XML sitemap + HTML (JSON-LD) | HTML (JSON-LD) |
 | `eightfold` | Yes | Yes | API | API |
 | `emply` | Yes | No | API | API |
 | `emploitic` | Yes | No | HTML with embedded JSON | HTML with embedded JSON |
