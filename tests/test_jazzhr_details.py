@@ -5,6 +5,7 @@ live G9AcDcqnVI on the Acclaim board supplied wrong_board_410.html.
 
 from __future__ import annotations
 
+import json
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,6 +29,13 @@ UUID = "0190b3a0-1c2d-7e3f-8a4b-5c6d7e8f9a0b"
 
 def _page(name: str) -> str:
     return (FIXTURES / name).read_text(encoding="utf-8")
+
+
+def _remote_page(requirements: object = None, *, location_type: str | list[str] = "TELECOMMUTE") -> str:
+    fields = f'"jobLocationType": {json.dumps(location_type)},'
+    if requirements is not None:
+        fields += f'"applicantLocationRequirements": {json.dumps(requirements)},'
+    return _page("live.html").replace('"jobLocation":', fields + '"jobLocation":')
 
 
 def _job(reference: str = LIVE, board: str = BOARD, **fields: object) -> Job:
@@ -61,6 +69,10 @@ def test_live_posting_returns_a_filled_copy(httpx_mock) -> None:
         "who blends artistic vision with cutting-edge AI tools."
     )
     assert read.location == "Chantilly, VA"
+    assert read.country_iso is None
+    assert read.locations is None
+    assert read.is_remote is None
+    assert read.workplace_type is None
     assert read.requisition_id == "job_20261109192453_9JYDYIVER7ASBNRT"
     assert read.employment_type == "FULL_TIME"
     assert read.posted_at == datetime(2026, 11, 9)
@@ -69,6 +81,86 @@ def test_live_posting_returns_a_filled_copy(httpx_mock) -> None:
     assert read.salary_currency == "USD"
     [request] = httpx_mock.get_requests()
     assert request.headers["User-Agent"] == "Mozilla/5.0"
+
+
+@pytest.mark.parametrize(("name", "code"), [("US", "US"), ("UK", "GB")])
+def test_remote_posting_uses_the_applicant_country_on_both_reads(httpx_mock, name, code) -> None:
+    page = _remote_page({"@type": "Country", "name": name})
+    job = _job(location="Remote")
+    httpx_mock.add_response(url=f"{SITE}/{LIVE}", text=page)
+    httpx_mock.add_response(url=str(job.url), text=page)
+    scraper = JazzHRScraper(BOARD)
+
+    read = scraper.get_details(job)
+    assert job.country_iso is None
+    assert scraper.get_description(job) == read.description
+    scraper.close()
+
+    for result in (read, job):
+        assert result.location == "Remote"
+        assert result.country_iso == code
+        assert result.is_remote is True
+        assert result.workplace_type == "remote"
+        assert [place.country_iso for place in result.locations] == [code]
+
+
+def test_remote_posting_keeps_distinct_applicant_countries_in_order(httpx_mock) -> None:
+    page = _remote_page(
+        [
+            {"@type": "State", "name": "IN"},
+            {"@type": "Country", "name": "Unknown"},
+            {"@type": "Country", "name": "Canada"},
+            {"@type": "Country", "name": "PH"},
+            {"@type": "Country", "name": "ca"},
+        ],
+        location_type=["OTHER", "Telecommute"],
+    )
+    httpx_mock.add_response(url=f"{SITE}/{LIVE}", text=page)
+
+    read = JazzHRScraper(BOARD).get_details(_job())
+
+    assert read.location == "Remote"
+    assert read.country_iso == "CA"
+    assert [place.country_iso for place in read.locations] == ["CA", "PH"]
+
+
+def test_remote_posting_keeps_listing_location_country_and_attendance(httpx_mock) -> None:
+    page = _remote_page({"@type": "Country", "name": "US"})
+    httpx_mock.add_response(url=f"{SITE}/{LIVE}", text=page)
+    job = _job(location="Remote, Canada", country_iso="CA", is_remote=False, workplace_type="hybrid")
+
+    read = JazzHRScraper(BOARD).get_details(job)
+
+    assert read.location == job.location
+    assert read.country_iso == "CA"
+    assert read.locations is None
+    assert read.is_remote is False
+    assert read.workplace_type == "hybrid"
+
+
+@pytest.mark.parametrize("places", [[{"label": "East Coast"}], []])
+def test_remote_posting_fills_the_country_without_replacing_listed_places(httpx_mock, places) -> None:
+    page = _remote_page({"@type": "Country", "name": "US"})
+    httpx_mock.add_response(url=f"{SITE}/{LIVE}", text=page)
+    job = _job(locations=places)
+
+    read = JazzHRScraper(BOARD).get_details(job)
+
+    assert read.country_iso == "US"
+    assert read.locations == job.locations
+    assert read.locations is not job.locations
+
+
+def test_remote_posting_without_requirements_ignores_the_office(httpx_mock) -> None:
+    httpx_mock.add_response(url=f"{SITE}/{LIVE}", text=_remote_page())
+
+    read = JazzHRScraper(BOARD).get_details(_job())
+
+    assert read.location == "Remote"
+    assert read.is_remote is True
+    assert read.workplace_type == "remote"
+    assert read.country_iso is None
+    assert read.locations is None
 
 
 def test_live_posting_without_jobposting_keeps_listing_fields(httpx_mock) -> None:
