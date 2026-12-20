@@ -26,6 +26,8 @@ from ats_scrapers.scrapers._sitemap_postings import (
     ROBOTS_TOKEN,
     LeftOutError,
     SitemapPostingScraper,
+    _Route,
+    _Routes,
     fill_posting,
     https_host,
     sitemap_children,
@@ -74,7 +76,7 @@ class BetterteamScraper(SitemapPostingScraper):
         )
 
     async def _postings(self, fetch: Fetcher) -> dict[str, tuple[str, datetime | None]]:
-        robots = await self._request(fetch, f"{SITE}/robots.txt", frozenset())
+        robots = await self._request(_Routes([_Route(fetch, self.pacer)]), f"{SITE}/robots.txt", frozenset())
         self._robots[SITE] = rules(robots.text, ROBOTS_TOKEN)
         self._keep_delay(SITE, robots.status_code, robots.text, fetch)
         maps = [
