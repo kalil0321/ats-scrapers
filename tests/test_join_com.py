@@ -523,7 +523,7 @@ def test_join_com_full_read_records_when_its_page_was_cached(httpx_mock) -> None
 
     cached = datetime.strptime(validators["last_modified"], "%a, %d %b %Y %H:%M:%S GMT")
     assert abs(cached.replace(tzinfo=UTC).timestamp() - (time.time() - 86_400)) < 5
-    assert validators["etag"].startswith('W/"join-search:')
+    assert validators["etag"].startswith('W/"join-search:listed:')
 
 
 def test_join_com_page_cached_before_the_last_read_is_not_queried(httpx_mock) -> None:
@@ -635,3 +635,14 @@ def test_join_com_read_missing_a_job_its_page_shows_records_nothing(httpx_mock) 
 
     assert [job.ats_id for job in scraper.fetch()] == ["100"]
     assert scraper.validators is None
+
+
+def test_join_com_read_with_descriptions_queries_a_listing_only_record(httpx_mock) -> None:
+    # A listing-only read took no job page: its record does not stand for one that does.
+    sent = _recorded(httpx_mock)
+    _company_page_with_search(httpx_mock, 1, headers=_cached(86_400 + 3_600))
+    httpx_mock.add_response(method="POST", url=GRAPHQL, json=_listing([_item(100)]))
+    httpx_mock.add_response(url="https://join.com/companies/acme/jobs/100-designer", text=POSTING_PAGE)
+    scraper = JoinComScraper("acme", validators=sent)
+
+    assert [job.ats_id for job in scraper.fetch()] == ["100"]

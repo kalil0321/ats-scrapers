@@ -178,7 +178,8 @@ class JoinComScraper(BaseScraper):
             self._website = None
             self._short = False
             company_id, listed = await self._resolve_company(fetch)
-            if listed and _same_copy(self.validators, self._cached_at, self._search):
+            tag = _search_tag(self._search, self.include_descriptions)
+            if listed and _same_copy(self.validators, self._cached_at, tag):
                 raise NotModifiedError(
                     f"join.com: the page of {self.company_slug} is the copy the last read saw"
                 )
@@ -202,7 +203,7 @@ class JoinComScraper(BaseScraper):
         settled = self._cached_at <= self._read_at - _SETTLE_SECONDS
         self.validators = {
             "last_modified": format_datetime(datetime.fromtimestamp(self._cached_at, UTC), usegmt=True),
-            "etag": _search_tag(self._search),
+            "etag": tag,
         } if whole and settled and self._search else None
         return all_jobs
 
@@ -523,15 +524,19 @@ def _shown_ids(search: str) -> set[str] | None:
     return {str(item["id"]) for item in shown if isinstance(item, dict) and "id" in item}
 
 
-def _search_tag(search: str | None) -> str:
-    return f'W/"join-search:{hashlib.sha256((search or "").encode()).hexdigest()[:16]}"'
+def _search_tag(search: str | None, described: bool) -> str | None:
+    """What the page search shows, and whether the read also took the job pages."""
+    if search is None:
+        return None
+    mode = "described" if described else "listed"
+    return f'W/"join-search:{mode}:{hashlib.sha256(search.encode()).hexdigest()[:16]}"'
 
 
-def _same_copy(validators: dict[str, str] | None, cached_at: float, search: str | None) -> bool:
+def _same_copy(validators: dict[str, str] | None, cached_at: float, tag: str | None) -> bool:
     """Whether the page cached at ``cached_at`` is no newer than the copy
-    ``validators`` describe, its search showing the same jobs and total."""
+    ``validators`` describe, its search tagged ``tag`` as then."""
     stamp = (validators or {}).get("last_modified")
-    if not stamp or not search or (validators or {}).get("etag") != _search_tag(search):
+    if not stamp or tag is None or (validators or {}).get("etag") != tag:
         return False
     try:
         last = parsedate_to_datetime(stamp).timestamp()
