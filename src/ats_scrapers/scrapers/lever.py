@@ -33,6 +33,7 @@ import httpx
 from ats_scrapers.exceptions import (
     CompanyNotFoundError,
     DetailFetchError,
+    NotModifiedError,
     PostingClosedError,
     ScraperError,
 )
@@ -58,6 +59,7 @@ from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 if TYPE_CHECKING:
     from typing import Any
 
+    from ats_scrapers.fetch import Fetcher, FetchResponse
     from ats_scrapers.models import EmploymentType, JobLocation, SalaryPeriod
 
 API_TEMPLATE = "https://{host}/v0/postings/{slug}?mode=json"
@@ -145,7 +147,7 @@ class LeverScraper(BaseScraper):
         )
         async with self.make_fetcher() as fetch:
             try:
-                response = await conditional_get(fetch, url, self.validators)
+                response, closed = await self._listing(fetch, url)
             except CompanyNotFoundError as exc:
                 if self.region != DEFAULT_REGION:
                     raise
@@ -156,14 +158,31 @@ class LeverScraper(BaseScraper):
                     f"jobs.eu.lever.co needs region='eu')"
                 ) from exc
             payload = response.json()
-        if payload and await self._board_page_is_gone():
+        if payload and (closed or (closed is None and await self._board_page_is_gone())):
             raise CompanyNotFoundError(
                 f"Lever still lists postings for {self.tenant!r}, "
                 f"but its board page is closed"
             )
+        if closed:  # the 304 stands: the board was empty and still is
+            raise NotModifiedError(f"{url} not modified since the last read")
         jobs = [self._parse_job(item) for item in payload]
         self.validators = response_validators(response)
         return jobs
+
+    async def _listing(self, fetch: Fetcher, url: str) -> tuple[FetchResponse, bool | None]:
+        """The listing, and whether its board page is closed when a 304 made it known.
+
+        Lever keeps listing the postings of a board whose page is closed, so a
+        304 is checked as a full read is. A closed page needs the listing
+        itself, as the page of an empty board is not checked: the validators of
+        an empty board cost a HEAD and a GET more when its page answers 404.
+        """
+        try:
+            return await conditional_get(fetch, url, self.validators), None
+        except NotModifiedError:
+            if not await self._board_page_is_gone():
+                raise
+        return await fetch.request("GET", url), True
 
     async def _board_page_is_gone(self) -> bool:
         async with self.make_fetcher(retries=PAGE_CHECK_ATTEMPTS) as probe:
