@@ -64,7 +64,7 @@ import urllib.request
 import weakref
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, ClassVar
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import httpx
 
@@ -1708,17 +1708,20 @@ def _bullet_place(bullet_fields: object, external_path: object) -> str | None:
     if not isinstance(bullet_fields, list) or not isinstance(external_path, str):
         return None
     filed = re.match(r"/job/([^/]+)/", external_path)
-    if filed is None:
+    place = _slug(unquote(filed.group(1))) if filed else ""
+    if not place:
         return None
     for value in bullet_fields:
-        if isinstance(value, str) and value.strip() and _slug(value) == _slug(filed.group(1)):
+        if isinstance(value, str) and _slug(value) == place:
             return value.strip()
     return None
 
 
 def _slug(value: str) -> str:
-    plain = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode()
-    return re.sub(r"[^0-9a-z]+", "-", plain.casefold()).strip("-")
+    """Letters of any script and digits, accents dropped (``São Paulo`` and
+    ``Sao-Paulo`` agree)."""
+    plain = "".join(c for c in unicodedata.normalize("NFKD", value.casefold()) if not unicodedata.combining(c))
+    return re.sub(r"[\W_]+", "-", plain).strip("-")
 
 
 def _listing_places(label: object) -> list[JobLocation] | None:

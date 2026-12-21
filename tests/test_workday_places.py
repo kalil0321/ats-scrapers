@@ -258,6 +258,9 @@ def test_a_listing_without_a_place_text_takes_the_bullet_its_path_is_filed_under
         ("/job/Sao-Paulo/Engineer_R4", ["R4", "São Paulo"]),
         ("/job/NA/Engineer_R5", ["R5"]),
         ("/job/Easley/Engineer_24919", ["24919", "Greenville"]),
+        ("/job/北京/Engineer_R6", ["中国", "北京", "R6"]),
+        ("/job/%E4%B8%8A%E6%B5%B7/Engineer_R7", ["中国", "上海", "R7"]),
+        ("/job/---/Engineer_R8", ["-", "R8"]),
     ]
     httpx_mock.add_response(url=f"{ACME_API}/jobs", json={"total": len(rows), "jobPostings": [
         {"title": "Engineer", "externalPath": path, "bulletFields": bullets} for path, bullets in rows
@@ -273,4 +276,7 @@ def test_a_listing_without_a_place_text_takes_the_bullet_its_path_is_filed_under
         "R4": ("São Paulo", ["São Paulo"]),
         "R5": (None, []),
         "24919": (None, []),
+        "R6": ("北京", ["北京"]),
+        "R7": ("上海", ["上海"]),
+        "R8": (None, []),
     }
