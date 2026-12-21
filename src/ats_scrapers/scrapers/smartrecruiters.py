@@ -7,8 +7,6 @@ Listing API (no auth, paginated):
 Detail API (per-job, best-effort):
     GET https://api.smartrecruiters.com/v1/companies/{slug}/postings/{id}
 
-A closed posting still answers 200 there, with ``"active": false``.
-
 The listing returns title/location/department/typeOfEmployment but
 not the description body. The detail endpoint adds ``jobAd.sections``
 (companyDescription / jobDescription / qualifications /
@@ -21,34 +19,19 @@ when the public detail endpoint exposes them.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import html as html_mod
-import json
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
-from pydantic import HttpUrl, ValidationError
-
-from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
+from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType, Job
-from ats_scrapers.scrapers._details import (
-    json_text,
-    response_error,
-    transport_error,
-    with_known,
-)
-from ats_scrapers.scrapers._job_classification import classification_label
-from ats_scrapers.scrapers._job_places import distinct_places, job_location
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
     from typing import Any
 
-    import httpx
-
     from ats_scrapers.fetch import Fetcher
-    from ats_scrapers.models import JobLocation, WorkplaceType
 
 API_TEMPLATE = "https://api.smartrecruiters.com/v1/companies/{slug}/postings"
 DETAIL_TEMPLATE = (
@@ -57,9 +40,9 @@ DETAIL_TEMPLATE = (
 PAGE_LIMIT = 100
 DETAIL_CONCURRENCY = 8
 
-# Detail enrichment is best-effort: any final 3xx, 4xx or 5xx just skips the
-# job, so hand every such status back unmapped instead of retrying/raising.
-_DETAIL_HANDLED = frozenset(range(300, 600))
+# Detail enrichment is best-effort: any 4xx/5xx just skips the job, so
+# hand every error status back unmapped instead of retrying/raising.
+_DETAIL_HANDLED = frozenset(range(400, 600))
 
 _TAG_RE = re.compile(r"<[^>]+>")
 
@@ -92,32 +75,6 @@ _EMPLOYMENT_TYPE_MAP = {
 class SmartRecruitersScraper(BaseScraper):
     ats = ATSType.SMARTRECRUITERS
 
-    def __init__(
-        self,
-        company_slug: str,
-        *,
-        timeout: float = 30.0,
-        include_descriptions: bool = True,
-        proxy: str | None = None,
-        transport: httpx.AsyncBaseTransport | None = None,
-        changed_since: datetime | None = None,
-    ) -> None:
-        """With ``changed_since``, only the first pages of the listing are
-        read, while each lists a posting released at that time or later, and
-        only those postings and undated ones are returned. The listing comes newest first by
-        ``releasedDate``: a posting listed out of that order after the last
-        page read is missed."""
-        super().__init__(
-            company_slug,
-            timeout=timeout,
-            include_descriptions=include_descriptions,
-            proxy=proxy,
-            transport=transport,
-        )
-        if changed_since is not None and changed_since.utcoffset() is None:
-            raise ValueError("changed_since needs a time zone")
-        self.changed_since = changed_since
-
     def get_description(self, job: Job) -> str | None:
         if job.description:
             return job.description
@@ -127,42 +84,9 @@ class SmartRecruitersScraper(BaseScraper):
             async with self.make_fetcher() as fetch:
                 sem = asyncio.Semaphore(1)
                 await self._enrich_detail(fetch, sem, copy)
-            self._adopt_detail(job, copy)
             return copy.description
 
         return self._run_sync(run())
-
-    def get_details(self, job: Job) -> Job:
-        """Read the detail payload of ``job`` and return a filled copy; never
-        mutates ``job``. One request, no retry.
-
-        Raises :class:`PostingClosedError` when the payload says the posting
-        is no longer active, and :class:`DetailFetchError` on any failure.
-        """
-        if not job.ats_id:
-            raise DetailFetchError(
-                "SmartRecruiters job has no ats_id", status_code=None, url=str(job.url)
-            )
-        url = DETAIL_TEMPLATE.format(slug=self.company_slug, id=job.ats_id)
-
-        posting_id = job.ats_id
-
-        async def run() -> dict[str, Any]:
-            async with self.make_fetcher(retries=1) as fetch:
-                return await _detail_payload(fetch, url, posting_id)
-
-        detail = self._run_sync(run())
-        try:
-            read = self._parse_job(detail)
-            _apply_detail_to_job(read, detail)
-        except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
-            raise DetailFetchError(
-                f"SmartRecruiters detail returned a malformed posting for {url}: {exc}",
-                status_code=200,
-                url=url,
-                body=json.dumps(detail)[:2048],
-            ) from exc
-        return with_known(read, job)
 
     async def afetch(self) -> list[Job]:
         url = API_TEMPLATE.format(slug=self.company_slug)
@@ -174,30 +98,23 @@ class SmartRecruitersScraper(BaseScraper):
                     url, params={"limit": PAGE_LIMIT, "offset": offset},
                 )
                 content = payload.get("content", [])
-                recent = [item for item in content if self._is_recent(item)]
-                all_jobs.extend(self._parse_job(item) for item in recent)
-                if len(content) < PAGE_LIMIT or not recent:
+                all_jobs.extend(self._parse_job(item) for item in content)
+                if len(content) < PAGE_LIMIT:
                     break
-                offset += PAGE_LIMIT
-
             if self.include_descriptions and all_jobs:
-                sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
-                await asyncio.gather(*(
-                    self._enrich_detail(fetch, sem, j) for j in all_jobs
-                ))
+                cutoff = datetime.now(UTC) - timedelta(days=7)
+                eligible_jobs = [
+                    j for j in all_jobs
+                    if j.posted_at is None or (
+                        j.posted_at.replace(tzinfo=UTC) if j.posted_at.tzinfo is None else j.posted_at
+                    ) >= cutoff
+                ]
+                if eligible_jobs:
+                    sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
+                    await asyncio.gather(*(
+                        self._enrich_detail(fetch, sem, j) for j in eligible_jobs
+                    ))
         return all_jobs
-
-    def _is_recent(self, item: dict[str, Any]) -> bool:
-        """Whether a posting was released since ``changed_since``, or may have
-        been: an undated one counts. Always without ``changed_since``."""
-        if self.changed_since is None:
-            return True
-        released = _parse_iso(item.get("releasedDate"))
-        if released is None:
-            return True
-        if released.tzinfo is None:
-            released = released.replace(tzinfo=UTC)
-        return released >= self.changed_since
 
     async def _enrich_detail(
         self,
@@ -210,9 +127,15 @@ class SmartRecruitersScraper(BaseScraper):
         url = DETAIL_TEMPLATE.format(slug=self.company_slug, id=job.ats_id)
         async with sem:
             try:
-                data = await _detail_payload(fetch, url, job.ats_id)
-            except (DetailFetchError, PostingClosedError):
+                response = await fetch.request("GET", url, handled=_DETAIL_HANDLED)
+            except ScraperError:
                 return
+        if response.status_code != 200:
+            return
+        try:
+            data = response.json()
+        except ValueError:
+            return
         _apply_detail_to_job(job, data)
 
     def _parse_job(self, item: dict[str, Any]) -> Job:
@@ -274,10 +197,7 @@ class SmartRecruitersScraper(BaseScraper):
             company=self.company_slug,
             ats_type=ATSType.SMARTRECRUITERS,
             ats_id=item["id"],
-            job_category=_job_function(item.get("function")),
             location=loc_str,
-            locations=distinct_places([_posting_place(location)]),
-            workplace_type=_posting_mode(location),
             is_remote=is_remote,
             department=department,
             team=team,
@@ -290,39 +210,6 @@ class SmartRecruitersScraper(BaseScraper):
         )
 
 
-async def _detail_payload(fetch: Fetcher, url: str, posting_id: str) -> dict[str, Any]:
-    """The payload of posting ``posting_id``; :class:`PostingClosedError` when
-    it says ``"active": false``, :class:`DetailFetchError` for any other answer.
-
-    Error bodies are JSON with a ``code``: a posting of another company
-    answers 400 ``ILLEGAL_ARGUMENT``.
-    """
-    try:
-        response = await fetch.request("GET", url, handled=_DETAIL_HANDLED)
-    except ScraperError as exc:
-        raise transport_error("SmartRecruiters", url, exc) from exc
-    if response.status_code != 200:
-        code = json_text(response, "code")
-        reason = f"{response.status_code} {code}" if code else None
-        raise response_error("SmartRecruiters", url, response, reason=reason, error_code=code)
-    try:
-        data = response.json()
-    except ValueError as exc:
-        raise response_error("SmartRecruiters", url, response, reason="200 non-JSON") from exc
-    if not isinstance(data, dict):
-        raise response_error("SmartRecruiters", url, response, reason="200 non-object JSON")
-    name = data.get("name")
-    if data.get("id") != posting_id or not (isinstance(name, str) and name.strip()):
-        # Only an answer that names the posting (its id and title) says anything
-        # about it, live or closed.
-        raise response_error(
-            "SmartRecruiters", url, response, reason="a posting that does not name it"
-        )
-    if data.get("active") is False:
-        raise PostingClosedError(f"SmartRecruiters posting {url} is closed (active: false)")
-    return data
-
-
 def _apply_detail_to_job(job: Job, detail: dict[str, Any]) -> None:
     """Hydrate ``job`` from a ``/postings/{id}`` detail payload.
 
@@ -333,19 +220,6 @@ def _apply_detail_to_job(job: Job, detail: dict[str, Any]) -> None:
     single body, capped at 25k chars, with the actual job description
     first so consumers see the most relevant content if truncated.
     """
-    location = detail.get("location")
-    if place := _posting_place(location):
-        if job.locations and job.locations[0].label == place.label:
-            listed = job.locations[0]
-            place = place.model_copy(update={
-                key: getattr(listed, key) for key in ("city", "region", "country_iso")
-                if getattr(place, key) is None
-            })
-        job.locations = [place]
-    if mode := _posting_mode(location):
-        job.workplace_type = mode
-    if job.job_category is None:
-        job.job_category = _job_function(detail.get("function"))
     if not job.description:
         sections = (detail.get("jobAd") or {}).get("sections") or {}
         if isinstance(sections, dict):
@@ -367,39 +241,7 @@ def _apply_detail_to_job(job: Job, detail: dict[str, Any]) -> None:
     if not job.apply_url:
         apply_url = detail.get("applyUrl")
         if isinstance(apply_url, str) and apply_url.strip():
-            with contextlib.suppress(ValidationError):
-                job.apply_url = HttpUrl(apply_url.strip())
-
-
-def _posting_place(loc: object) -> JobLocation | None:
-    if not isinstance(loc, dict):
-        return None
-    country = loc.get("country")
-    if isinstance(country, str) and country.lower() == "remote":
-        country = None
-    return job_location(loc.get("fullLocation"), city=loc.get("city"), region=loc.get("region"),
-                        country=country, country_code=country)
-
-
-def _posting_mode(loc: object) -> WorkplaceType | None:
-    if not isinstance(loc, dict):
-        return None
-    remote, hybrid = loc.get("remote"), loc.get("hybrid")
-    if remote is True and hybrid is True:
-        return None
-    if hybrid is True:
-        return "hybrid"
-    if remote is True:
-        return "remote"
-    if remote is False and hybrid is False:
-        return "onsite"
-    return None
-
-
-def _job_function(value: object) -> str | None:
-    if not isinstance(value, dict) or value.get("id") == "other":
-        return None
-    return classification_label(value.get("label"))
+            job.apply_url = apply_url.strip()
 
 
 def _format_location(location: dict[str, Any]) -> str | None:

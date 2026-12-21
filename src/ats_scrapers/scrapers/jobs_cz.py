@@ -27,14 +27,10 @@ Two important quirks of the listing pages:
     page rather than 404. To cover the full ~30k+ database we run a fan-out
     across the major Czech cities and dedupe by ``data-jobad-id``.
 
-Listing pages carry no description and no publication date. Each
-posting's page does: in the redesign (bucket A of the ``beta_bucket``
-cookie) as a JobPosting JSON-LD with the text, ``datePosted`` and
-``validThrough``; in the classic layout as ``jd-body-richtext`` with no
-date. Postings an employer runs on its own career site (``<name>.jobs.cz``)
-render their text in the browser and get none; their page's address is
-kept in ``raw["career_site"]``. Salary parses from the
-Czech "X 000 – Y 000 Kč" / "X 000 Kč" Tag text.
+Listing pages do not surface ``employment_type`` or ``posted_at`` —
+those live on the detail page only, which is heavily JS-driven and
+worth skipping for the listing scrape. Salary parses from the Czech
+"X 000 – Y 000 Kč" / "X 000 Kč" Tag text.
 
 Single-source scraper: ``company_slug`` is informational and ignored.
 """
@@ -46,12 +42,9 @@ import logging
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, ClassVar
-from urllib.parse import parse_qs, urljoin, urlparse
 
 from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType, Job
-from ats_scrapers.scrapers._htmltree import parse_html
-from ats_scrapers.scrapers._posting_detail import body_text, fill_missing, job_posting
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -65,30 +58,6 @@ BASE_URL = "https://www.jobs.cz"
 LISTING_TEMPLATE = "https://www.jobs.cz/prace/{seed}/"
 PER_PAGE = 30  # cards rendered per listing page (server-side constant)
 MAX_CONCURRENCY = 4
-DETAIL_CONCURRENCY = 4
-# The site's beta test puts each visitor in bucket A (the redesign on
-# beta.jobs.cz) or B (the classic pages). The cookie's first part is the
-# test's round: a cookie of another round is ignored and the visitor drawn again.
-_BUCKET_ROUND = "6"
-# Keeps the classic listing: the redesign renders no cards server-side.
-_CLASSIC_COOKIE = f"beta_bucket={_BUCKET_ROUND}%3AB"
-# Sends a posting page to the redesign, whose page holds the JobPosting JSON-LD.
-_REDESIGN_COOKIE = f"beta_bucket={_BUCKET_ROUND}%3AA"
-# The board's own hosts; any other ``*.jobs.cz`` host is an employer's career site.
-_BOARD_HOSTS = frozenset({"jobs.cz", "www.jobs.cz", "beta.jobs.cz"})
-# Hosts that serve the classic listing.
-_LISTING_HOSTS = frozenset({"jobs.cz", "www.jobs.cz"})
-# A listing redirect is never followed by the client: the session cookies it
-# sets replace the bucket cookie on the next request, and the visitor is drawn
-# again, possibly into the redesign.
-_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
-_MAX_LISTING_HOPS = 3
-
-
-class ListingMovedError(ScraperError):
-    """A listing page answered from the redesign, which lists no cards: the whole read fails."""
-# ``validThrough`` reads like "2027-01-25T23:59:59.999+01:00T23:59".
-_ISO_TIME = re.compile(r"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?")
 # The listing pager silently clamps deep page numbers to the last
 # available page. ~45 is the observed cap for any single locality seed
 # (2026-05-12), but use a slightly higher cap so smaller seeds with
@@ -161,7 +130,6 @@ class JobsCzScraper(BaseScraper):
         "User-Agent": "Mozilla/5.0",
         "Accept-Language": "cs-CZ,cs;q=0.9,en;q=0.5",
         "Accept": "text/html,application/xhtml+xml",
-        "Cookie": _CLASSIC_COOKIE,
     }
 
     def __init__(
@@ -187,23 +155,16 @@ class JobsCzScraper(BaseScraper):
             _LOCATION_SEEDS if location_seeds is None else tuple(location_seeds)
         )
 
-    def get_description(self, job: Job) -> str | None:
-        if not job.description:
-            self._run_sync(self._enrich_descriptions([job]))
-        return job.description
-
     async def afetch(self) -> list[Job]:
         seen: set[str] = set()
         all_jobs: list[Job] = []
         seeds = self.location_seeds
 
-        async with self.make_fetcher(follow_redirects=False) as fetcher:
+        async with self.make_fetcher() as fetcher:
             sem = asyncio.Semaphore(MAX_CONCURRENCY)
             for seed in seeds:
                 try:
                     slice_jobs = await self._run_seed(fetcher, sem, seed)
-                except ListingMovedError:
-                    raise
                 except ScraperError as exc:
                     # Per-seed failures should not blow up the whole run —
                     # the next seed still contributes its rows.
@@ -221,25 +182,7 @@ class JobsCzScraper(BaseScraper):
                     seed, len(slice_jobs), new_count, len(all_jobs),
                 )
 
-        if self.include_descriptions and all_jobs:
-            await self._enrich_descriptions(all_jobs)
         return all_jobs
-
-    async def _enrich_descriptions(self, jobs: list[Job]) -> None:
-        headers = {**type(self).default_headers, "Cookie": _REDESIGN_COOKIE}
-        async with self.make_fetcher(headers=headers) as fetcher:
-            async def enrich(job: Job) -> None:
-                try:
-                    response = await fetcher.request("GET", str(job.url), handled={403, 404, 410})
-                except ScraperError as exc:
-                    log.debug("jobs.cz: no detail page for %s: %s", job.url, exc)
-                    return
-                if response.status_code == 200:
-                    _apply_detail(job, response.text)
-                    if not job.description and (site := _career_site(response.url)):
-                        job.raw = {**(job.raw or {}), "career_site": site}
-
-            await fill_missing(jobs, enrich, DETAIL_CONCURRENCY)
 
     async def _run_seed(
         self,
@@ -285,38 +228,12 @@ class JobsCzScraper(BaseScraper):
         url: str,
         params: dict[str, int] | None,
     ) -> str:
-        """A listing page's HTML, ``""`` past the seed's last page or for a
-        seed that no longer exists."""
         # The shared Fetcher owns retries/backoff for 429/5xx and
         # network errors. 404 is a provider quirk — a seed slug that no
         # longer exists — and means "empty seed", not "company gone".
-        page = (params or {}).get("page", 1)
-        for _ in range(_MAX_LISTING_HOPS):
-            async with sem:
-                response = await fetcher.request(
-                    "GET", url, params=params, handled={404, *_REDIRECT_STATUSES}
-                )
-            if response.status_code not in _REDIRECT_STATUSES:
-                break
-            location = next(
-                (value for name, value in response.headers.items() if name.lower() == "location"),
-                "",
-            )
-            target = urlparse(urljoin(response.url or url, location))
-            if (target.hostname or "").lower() not in _LISTING_HOSTS:
-                # A cut seed would pass for a complete one.
-                raise ListingMovedError(
-                    f"jobs.cz sent the listing {url} to {target.geturl()}: "
-                    "the beta_bucket cookie is out of date"
-                )
-            target_page = parse_qs(target.query).get("page", ["1"])[0]
-            if target_page.isdigit() and int(target_page) < page:
-                # The pager sends a page past the last one back to the last.
-                return ""
-            url, params = target.geturl(), None
-        else:
-            raise ListingMovedError(
-                f"jobs.cz: the listing {url} redirects more than {_MAX_LISTING_HOPS} times"
+        async with sem:
+            response = await fetcher.request(
+                "GET", url, params=params, handled={404}
             )
         if response.status_code == 404:
             # A seed that no longer exists — treat as empty.
@@ -421,37 +338,6 @@ def _parse_card(card: Any, *, fetched_at: datetime) -> Job | None:
         fetched_at=fetched_at,
         raw=raw or None,
     )
-
-
-def _apply_detail(job: Job, page: str) -> None:
-    """Fill the text and dates a posting's page holds."""
-    posting = job_posting(page)
-    if posting:
-        job.description = body_text(posting.get("description"))[:25_000] or None
-        job.posted_at = _detail_time(posting.get("datePosted")) or job.posted_at
-        job.application_deadline = (
-            _detail_time(posting.get("validThrough")) or job.application_deadline
-        )
-        return
-    for node in parse_html(page).walk():
-        if node.attrs.get("data-test") == "jd-body-richtext":
-            job.description = node.lines()[:25_000] or None
-            return
-
-
-def _career_site(url: str | None) -> str | None:
-    """``url`` when it is a page of an employer's career site."""
-    host = (urlparse(url).hostname or "").lower() if url else ""
-    return url if host.endswith(".jobs.cz") and host not in _BOARD_HOSTS else None
-
-
-def _detail_time(value: object) -> datetime | None:
-    if not isinstance(value, str) or not (match := _ISO_TIME.match(value.strip())):
-        return None
-    try:
-        return datetime.fromisoformat(match[0])
-    except ValueError:
-        return None
 
 
 def _absolutize(href: str) -> str:

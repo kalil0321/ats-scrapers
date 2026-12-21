@@ -16,23 +16,11 @@ from __future__ import annotations
 import logging
 import re
 import uuid
-from datetime import UTC, datetime
+from datetime import datetime
 from enum import StrEnum
-from typing import Annotated, Literal, Self
+from typing import Literal, Self
 
-from pydantic import (
-    AfterValidator,
-    AwareDatetime,
-    BaseModel,
-    ConfigDict,
-    Field,
-    FiniteFloat,
-    HttpUrl,
-    field_validator,
-    model_validator,
-)
-
-from ats_scrapers.identity import compose_global_id
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
 
 log = logging.getLogger(__name__)
 
@@ -46,126 +34,42 @@ class ATSType(StrEnum):
     """
 
     ADP = "adp"
-    APPLICANTPRO = "applicantpro"
-    # ApplicantStack job boards ({tenant}.applicantstack.com/x/openings).
-    APPLICANTSTACK = "applicantstack"
-    APPLITRACK = "applitrack"
-    # Apploi postings for all employers (apply-jobs.apploi.com/job/{id}).
-    APPLOI = "apploi"
     ASHBY = "ashby"
     AVATURE = "avature"
     BEISEN = "beisen"
     BEISEN_LEGACY = "beisen_legacy"
-    # Betterteam boards ({board}.betterteam.com), read from the one sitemap that lists every posting.
-    BETTERTEAM = "betterteam"
-    # BITE career sites, on employers' own hosts (bewerbung.example.de).
-    BITE = "bite"
-    # Bizneo career sites ({site}.bizneo.cloud or the employer's own domain).
-    BIZNEO = "bizneo"
-    # CareerPlug hiring sites ({account}.careerplug.com).
-    CAREERPLUG = "careerplug"
-    # BrassRing Talent Gateway sites (sjobs.brassring.com, partnerid and siteid).
-    BRASSRING = "brassring"
-    # CATS careers portals ({tenant}.catsone.com).
-    CATSONE = "catsone"
-    # ClearCompany hosted career sites (apply.clearcompany.com/{site}).
-    CLEARCOMPANY = "clearcompany"
-    # Comeet hosted careers pages (www.comeet.com/jobs/{company}/{uid}).
-    COMEET = "comeet"
-    # concludis job boards ({tenant}.concludis.de).
-    CONCLUDIS = "concludis"
     CORNERSTONE = "cornerstone"
-    # coveto career portals ({portal}.coveto.de).
-    COVETO = "coveto"
     DARWINBOX = "darwinbox"
     DAYFORCE = "dayforce"
-    # d.vinci career sites ({tenant}.dvinci-hr.com, {tenant}.dvinci.de or the employer's own host).
-    DVINCI = "dvinci"
-    # EdJoin, California's school job and application service.
-    EDJOIN = "edjoin"
     EIGHTFOLD = "eightfold"
-    # Emply career sites ({tenant}.career.emply.com).
-    EMPLY = "emply"
-    FEISHU_HIRE = "feishu_hire"
     GEM = "gem"
-    # GR8 People career sites ({site}.gr8people.com, {site}.workgr8.com).
-    GR8PEOPLE = "gr8people"
     GREENHOUSE = "greenhouse"
-    GREETING = "greeting"
     GUPY = "gupy"
-    # Gusto's hiring boards on jobs.gusto.com.
-    GUSTO = "gusto"
-    HERP = "herp"
-    HIREOLOGY = "hireology"
-    # HireTrue (Kiosite) boards, identified by the board uuid.
-    HIRETRUE = "hiretrue"
-    # HiringThing boards, under its own name or a partner's domain.
-    HIRINGTHING = "hiringthing"
-    # Homerun career sites ({company}.homerun.co or the employer's own domain).
-    HOMERUN = "homerun"
-    HRMOS = "hrmos"
     ICIMS = "icims"
-    # isolved Hire portals: the ApplicantPro platform under its own host.
-    ISOLVED_HIRE = "isolved_hire"
-    # iCIMS career sites (formerly Jibe) on the employer's own domain.
-    JIBE = "jibe"
-    # Jobtoolz career sites (own domains and {tenant}.jobtoolz.com).
-    JOBTOOLZ = "jobtoolz"
     JOBVITE = "jobvite"
     JOIN_COM = "join_com"
-    KEKA = "keka"
     LEVER = "lever"
-    MANATAL = "manatal"
     MERCOR = "mercor"
     MOKA = "moka"
-    NINEHIRE = "ninehire"
-    # onapply career sites ({company}.onapply.de).
-    ONAPPLY = "onapply"
-    # onlyfy career pages ({company}.onlyfy.jobs).
-    ONLYFY = "onlyfy"
     ORACLE = "oracle"
     PAGEUP = "pageup"
-    # Paradox career sites, on employers' own hosts (careers.example.com).
-    PARADOX = "paradox"
-    # Paradox job lists on olivia.paradox.ai/co/{slug}/jobs.
-    PARADOX_OLIVIA = "paradox_olivia"
-    # Pandapé career pages ({company}.pandape.infojobs.com.br).
-    PANDAPE = "pandape"
-    PAYCOM = "paycom"
     PAYLOCITY = "paylocity"
-    # PeopleAdmin applicant portals ({tenant}.peopleadmin.com).
-    PEOPLEADMIN = "peopleadmin"
     PERSONIO = "personio"
     PHENOM = "phenom"
     PINPOINT = "pinpoint"
     RECRUITERBOX = "recruiterbox"
-    # Recruiterflow careers pages (recruiterflow.com/{slug}/jobs).
-    RECRUITERFLOW = "recruiterflow"
     RIPPLING = "rippling"
     SMARTRECRUITERS = "smartrecruiters"
-    SOFTGARDEN = "softgarden"
     SUCCESSFACTORS = "successfactors"
-    TALENTIO = "talentio"
     UKG = "ukg"
-    VARBI = "varbi"
-    WINTALENT = "wintalent"
     WORKABLE = "workable"
-    # Workable's public job marketplace: every customer's live postings
-    # in one paginated feed (single-source scraper).
-    WORKABLE_MARKETPLACE = "workable_marketplace"
     WORKDAY = "workday"
-    ZOHO_RECRUIT = "zoho_recruit"
     # Big-tech custom careers systems (single-tenant, bespoke APIs)
     AMAZON = "amazon"
     APPLE = "apple"
-    BENDING_SPOONS = "bending_spoons"
     BYTEDANCE = "bytedance"
     GOOGLE = "google"
-    JD = "jd"
-    MAGNIT = "magnit"
     META = "meta"
-    PINGAN = "pingan"
-    SHOPIFY = "shopify"
     TESLA = "tesla"
     TIKTOK = "tiktok"
     UBER = "uber"
@@ -179,15 +83,10 @@ class ATSType(StrEnum):
     WELCOMETOTHEJUNGLE = "welcometothejungle"
     GETONBRD = "getonbrd"
     WANTED = "wanted"
-    # Wantedly (Japan): employers publish their openings on their company page.
-    WANTEDLY = "wantedly"
     REMOTEOK = "remoteok"
     WEWORKREMOTELY = "weworkremotely"
     PROGRAMATHOR = "programathor"
     BUILTIN = "builtin"
-    JOBBERMAN = "jobberman"
-    BRIGHTERMONDAY = "brightermonday"
-    EMPLOITIC = "emploitic"
     JOBSCH = "jobsch"
     JOBSCZ = "jobs_cz"
     MANFRED = "manfred"
@@ -196,48 +95,18 @@ class ATSType(StrEnum):
     WELLFOUND = "wellfound"
     INFOJOBSES = "infojobs_es"
     JOBBANKCA = "jobbankca"
-    MYCAREERSFUTURE = "mycareersfuture"
-    TAIWANJOBS = "taiwanjobs"
-    # Jobs in England's schools and colleges, published by the Department for Education.
-    TEACHING_VACANCIES = "teaching_vacancies"
     SEEK = "seek"
     # Additional multi-tenant ATSes (post-0.1)
     BAMBOOHR = "bamboohr"
     BREEZY = "breezy"
     JAZZHR = "jazzhr"
-    # ReachMee career sites (webNNN.reachmee.com/ext/...).
-    REACHMEE = "reachmee"
     RECRUITEE = "recruitee"
     TALEO = "taleo"
-    # Oracle Taleo Enterprise Edition career sections ({zone}.taleo.net);
-    # "taleo" is the Business Edition (*.tbe.taleo.net).
-    TALEO_ENTERPRISE = "taleo_enterprise"
-    # Cegid Talentsoft career sites ({site}.talent-soft.com).
-    TALENTSOFT = "talentsoft"
-    # Radancy TalentBrew career sites on the employer's own domain.
-    TALENTBREW = "talentbrew"
     TEAMTAILOR = "teamtailor"
-    # Employers' own career sites whose sitemaps list job pages that carry
-    # schema.org JobPosting data.
-    CAREER_SITE = "career_site"
     CUSTOM = "custom"
 
 
 SalaryPeriod = Literal["HOUR", "DAY", "WEEK", "MONTH", "YEAR"]
-
-_COMPENSATION_PERIODS: dict[str, SalaryPeriod] = {
-    "HOUR": "HOUR", "HOURLY": "HOUR", "DAY": "DAY", "DAILY": "DAY",
-    "WEEK": "WEEK", "WEEKLY": "WEEK", "MONTH": "MONTH", "MONTHLY": "MONTH",
-    "YEAR": "YEAR", "YEARLY": "YEAR", "ANNUAL": "YEAR", "ANNUALLY": "YEAR",
-}
-
-
-def normalize_compensation_period(value: object) -> SalaryPeriod | None:
-    """Map single-period pay rates such as '1 YEAR' to a salary period."""
-    if not isinstance(value, str):
-        return None
-    token = value.strip().upper()
-    return _COMPENSATION_PERIODS.get(re.sub(r"^(?:1|PER)\s+", "", token))
 
 
 class Salary(BaseModel):
@@ -268,105 +137,7 @@ class Company(BaseModel):
     website: HttpUrl | None = None
 
 
-class CompensationComponent(BaseModel):
-    """One source-reported pay component in one compensation tier."""
-
-    model_config = ConfigDict(frozen=True)
-
-    kind: Literal["base_salary", "bonus", "commission", "equity", "allowance", "other"]
-    source_label: str | None = None
-    unit: Literal["money", "percent", "shares"] | None = None
-    currency: str | None = None
-    period: SalaryPeriod | None = None
-    minimum: FiniteFloat | None = None
-    maximum: FiniteFloat | None = None
-    tier: str | None = Field(default=None, description="Source name of the applicable tier or package.")
-    summary: str | None = None
-
-
-RequirementLevel = Literal["required", "preferred", "optional", "unspecified"]
-
-
-class _Requirement(BaseModel):
-    """Original wording and the priority explicitly indicated by the source."""
-
-    model_config = ConfigDict(frozen=True, str_strip_whitespace=True)
-
-    label: str = Field(min_length=1)
-    requirement: RequirementLevel = "unspecified"
-
-
-class EducationRequirement(_Requirement):
-    """An educational qualification attached to the posting."""
-
-
-class SkillRequirement(_Requirement):
-    """A skill attached to the posting."""
-
-
-# Codes some sources use in place of ISO 3166-1 (Eurostat writes Greece EL and the United Kingdom UK).
-_COUNTRY_CODE_ALIASES = {"UK": "GB", "EL": "GR"}
-
-
-def _country_code(value: object) -> object:
-    if isinstance(value, str):
-        code = value.strip().upper()
-        return _COUNTRY_CODE_ALIASES.get(code, code) or None
-    return value
-
-
-class JobLocation(BaseModel):
-    """One advertised place of work as identified by the source."""
-
-    model_config = ConfigDict(frozen=True, str_strip_whitespace=True)
-
-    label: str = Field(min_length=1)
-    city: str | None = None
-    region: str | None = Field(default=None, description="Administrative area of this location.")
-    country_iso: str | None = Field(default=None, pattern=r"^[A-Z]{2}$")
-    is_primary: bool | None = Field(default=None, strict=True)
-
-    _read_country = field_validator("country_iso", mode="before")(_country_code)
-
-
-def primary_country(places: list[JobLocation] | None) -> str | None:
-    """The country of the place marked primary. A source that marks places but
-    none as primary (its primary was a bare "Remote") gives none; a source that
-    marks none gives the first country its places name."""
-    places = places or []
-    if any(p.is_primary is not None for p in places):
-        return next((p.country_iso for p in places if p.is_primary), None)
-    return next((p.country_iso for p in places if p.country_iso), None)
-
-
-WorkplaceType = Literal["onsite", "hybrid", "remote", "onsite_or_remote"]
-WorkloadPercentage = Annotated[float, Field(strict=True, ge=0, le=100)]
-
-
-class WorkloadPercentages(BaseModel):
-    """Advertised percentages as discrete values or a range with inclusive bounds."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    values: list[WorkloadPercentage] | None = Field(default=None, min_length=1)
-    minimum: WorkloadPercentage | None = None
-    maximum: WorkloadPercentage | None = None
-
-    @model_validator(mode="after")
-    def _check_representation(self) -> Self:
-        has_bounds = self.minimum is not None or self.maximum is not None
-        if (self.values is not None) == has_bounds:
-            raise ValueError("Supply discrete values or a minimum or maximum")
-        if self.minimum is not None and self.maximum is not None and self.minimum > self.maximum:
-            raise ValueError("Minimum workload exceeds maximum workload")
-        return self
-
-
 EmploymentType = Literal["FULL_TIME", "PART_TIME", "CONTRACT", "INTERN", "TEMPORARY"]
-EngagementType = Literal[
-    "permanent", "fixed_term", "independent_contractor", "temporary", "apprenticeship", "internship",
-]
-SourceTimestamp = Annotated[AwareDatetime, AfterValidator(lambda value: value.astimezone(UTC))]
 
 
 # Control characters that would corrupt a CSV / JSON line if they
@@ -383,14 +154,14 @@ class Job(BaseModel):
     on field names is part of the public contract** — renaming a field
     is a breaking change.
 
-    The fields fall into six groups, listed in the order they appear
+    The fields fall into four groups, listed in the order they appear
     below:
 
-    1. **Identity** (``global_id``, ``uuid``, ``url``, ``title``, ``company``,
+    1. **Identity** (``global_id``, ``url``, ``title``, ``company``,
        ``ats_type``, ``ats_id``). What the row *is*.
 
     2. **Location** (``location``, ``country_iso``, ``region``,
-       ``lat``, ``lon``, ``is_remote``, ``locations``, ``workplace_type``). Where the role lives.
+       ``lat``, ``lon``, ``is_remote``). Where the role lives.
        ``is_remote`` is *narrowly* inferred from the ``title`` by
        ``ats_scrapers.enrichment.infer_is_remote`` when the ATS doesn't
        surface a flag — it only ever returns ``True`` (never
@@ -400,24 +171,19 @@ class Job(BaseModel):
        by the downstream LLM enrichment pass / a geocoding service.
 
     3. **Compensation** (``salary_currency``, ``salary_period``,
-       ``salary_summary``, ``salary_min``, ``salary_max``, ``compensation_components``).
+       ``salary_summary``, ``salary_min``, ``salary_max``).
        ``salary_min`` / ``salary_max`` are *derived* from
        ``salary_summary`` via ``ats_scrapers.enrichment.parse_salary_range``
        when the ATS exposes only free text.
 
     4. **Classification** (``experience``, ``employment_type``,
        ``department``, ``team``, ``requisition_id``, ``apply_url``,
-       ``company_website``, ``commitment``, ``workload_percentages``, ``job_category``,
-       ``engagement_type``, ``education_requirements``, ``skill_requirements``). Optional — set when the source API exposes
+       ``commitment``). Optional — set when the source API exposes
        them, ``None`` otherwise.
 
     5. **Content & timing** (``description``, ``posted_at``,
-       ``source_created_at``, ``source_updated_at``, ``fetched_at``,
-       ``application_deadline``, ``language``).
-       ``application_deadline`` is an explicit deadline the ATS exposes
-       (``None`` when unavailable, never inferred from other timestamps).
-       ``language`` is the listing's locale code (ISO 639-1, e.g.
-       ``en`` / ``fr``).
+       ``fetched_at``, ``language``). ``language`` is the listing's
+       locale code (ISO 639-1, e.g. ``en`` / ``fr``).
 
     6. **Provider-specific overflow** (``raw``): a JSON dict captured
        at scrape-time so we don't lose ATS-specific fields the
@@ -444,28 +210,13 @@ class Job(BaseModel):
         description=(
             "Globally unique identifier for the posting, formatted as "
             "``{ats_type}:{ats_id}`` when both are set (e.g. "
-            "``ashby:engineer-2026`` or "
-            "``workday:acme.wd1.myworkdayjobs.com/job/USA/Engineer_R-1``). "
-            "Providers whose ids repeat across employers (iCIMS, BambooHR, "
-            "Phenom, ...) add the board taken from ``url``: "
-            "``{ats_type}:{board}:{ats_id}`` (e.g. "
-            "``icims:careers-acme.icims.com:1234``). The separator is a "
-            "colon; split on the first colon only and treat the rest as "
-            "opaque. When "
+            "``ashby:engineer-2026`` or ``workday:R0136150``). The "
+            "separator is a colon — parsers should split on the FIRST "
+            "colon since ``ats_id`` may itself contain colons. When "
             "``ats_id`` is missing, malformed, or contains control "
             "characters, falls back to a random UUID4 and an error is "
             "logged. Populated automatically by a model validator; do "
             "not pass this field to ``Job(...)`` constructors."
-        ),
-    )
-    uuid: str | None = Field(
-        default=None,
-        pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-        description=(
-            "UUIDv7 the hosted dataset gives a posting the first time it "
-            "publishes it, kept for as long as the posting keeps its "
-            "``global_id``. Its timestamp is that first publication. "
-            "``None`` on jobs read with a scraper."
         ),
     )
     url: HttpUrl = Field(
@@ -505,7 +256,7 @@ class Job(BaseModel):
         default=None,
         description=(
             "Per-ATS identifier for the posting — Greenhouse numeric "
-            "id, Workday tenant host and posting path, Lever UUID, etc. Unique "
+            "id, Workday requisition slug, Lever UUID, etc. Unique "
             "within ``ats_type`` but not globally (use ``global_id`` "
             "for that). Optional defensively: when null/empty/malformed, "
             "``global_id`` falls back to UUID4 instead of crashing the "
@@ -519,23 +270,21 @@ class Job(BaseModel):
     location: str | None = Field(
         default=None,
         description=(
-            "Every advertised place as text (e.g. ``Paris, France``, "
-            "``Remote — US``, ``Berlin or Remote``). With several places, "
-            "the source's own text first, then each place in ``locations`` "
-            "it does not name yet, joined with ``; `` (`` | `` or ``, `` by "
-            "a few sources); a single place often holds commas itself."
+            "Free-form location string as posted (e.g. ``Paris, France``, "
+            "``Remote — US``, ``Berlin or Remote``). Multi-location "
+            "postings are rendered as comma-joined when the ATS "
+            "exposes a list."
         ),
     )
     country_iso: str | None = Field(
         default=None,
         description=(
             "ISO 3166-1 alpha-2 country code (``US``, ``FR``, ``DE``, "
-            "``BR``, …). The country the source states for the job; "
-            "else the ``locations`` entry marked primary, none when the "
-            "source marks places but none as primary; else, when no place "
-            "is marked, the first country the places name. ``UK`` becomes "
-            "``GB`` and ``EL`` becomes ``GR``; any other value that is not "
-            "two letters is dropped."
+            "``BR``, …). Set by the scraper when the source ATS "
+            "exposes a structured country (Bundesagentur, EURES, "
+            "SuccessFactors). Otherwise ``None`` and the LLM "
+            "enrichment pass downstream is expected to derive it from "
+            "``location`` text. Always uppercase 2 letters."
         ),
     )
     region: str | None = Field(
@@ -584,12 +333,6 @@ class Job(BaseModel):
         ),
     )
 
-    workplace_type: WorkplaceType | None = Field(default=None, description="Source-stated attendance arrangement.")
-    locations: list[JobLocation] | None = Field(
-        default=None,
-        description="Every advertised place of work in source order, when the source lists them in structured form.",
-    )
-
     # --- Compensation -----------------------------------------------------
 
     salary_currency: str | None = Field(
@@ -634,27 +377,8 @@ class Job(BaseModel):
         ),
     )
 
-    compensation_components: list[CompensationComponent] | None = Field(
-        default=None, description="Source pay components, with their original unit, bounds and applicable tier.",
-    )
-
     # --- Classification ---------------------------------------------------
 
-    workload_percentages: WorkloadPercentages | None = Field(
-        default=None, description="Explicit percentages of a full-time role, given individually or as a range.",
-    )
-    job_category: str | None = Field(
-        default=None, min_length=1, description="Category label assigned to the posting by its source.",
-    )
-    engagement_type: EngagementType | None = Field(
-        default=None, description="Explicit contractual relationship or duration, independent of working hours.",
-    )
-    education_requirements: list[EducationRequirement] | None = Field(
-        default=None, description="Educational qualifications the source attaches to the job and their stated status.",
-    )
-    skill_requirements: list[SkillRequirement] | None = Field(
-        default=None, description="Source-listed skills and their stated priority.",
-    )
     experience: int | None = Field(
         default=None,
         description=(
@@ -692,8 +416,7 @@ class Job(BaseModel):
         default=None,
         description=(
             "Employer-internal requisition identifier (Greenhouse "
-            "``requisition_id``, a Workday bullet field embedded in the "
-            "posting path, Lever's "
+            "``requisition_id``, Workday ``bulletFields[0]``, Lever's "
             "private id, Bundesagentur ``hashId``). Distinct from "
             "``ats_id`` which is platform-side. Same role mirrored on "
             "two different ATSes shares the same ``requisition_id`` "
@@ -708,18 +431,6 @@ class Job(BaseModel):
             "``url``. Some ATSes (Workable widget, Bundesagentur "
             "external boards, YC's workatastartup) redirect to a "
             "separate apply destination."
-        ),
-    )
-    company_website: HttpUrl | None = Field(
-        default=None,
-        description=(
-            "The employer's own website as its board links it: the logo "
-            "or website link of the board, or a website field in the "
-            "board's data (JOIN, JazzHR, Eightfold, Ashby, Breezy, iCIMS). "
-            "Breezy and iCIMS set it on each job whose page was read, the "
-            "others on every job of a board. Never an ATS, job board, "
-            "social profile or link shortener; may be a careers page of "
-            "the employer's site. ``None`` when the board shows none."
         ),
     )
     commitment: str | None = Field(
@@ -753,27 +464,9 @@ class Job(BaseModel):
             "on aggregator sites and some legacy ATSes."
         ),
     )
-    source_created_at: SourceTimestamp | None = Field(
-        default=None, description="UTC time at which the source says this posting record was created.",
-    )
-    source_updated_at: SourceTimestamp | None = Field(
-        default=None, description="UTC time at which the source says this posting record was last edited.",
-    )
     fetched_at: datetime | None = Field(
         default=None,
         description="When ats-scrapers last saw this posting (UTC).",
-    )
-    application_deadline: datetime | None = Field(
-        default=None,
-        description=(
-            "Source-provided date after which the posting should no longer be "
-            "treated as open (e.g. "
-            "SuccessFactors ``g:expiration_date`` in the Google Merchant "
-            "namespace, schema.org JobPosting ``validThrough``). This may be "
-            "an employer-stated application deadline or a platform-generated "
-            "validity horizon. ``None`` when unavailable — never inferred "
-            "locally from ``posted_at`` or ``fetched_at``."
-        ),
     )
     language: str | None = Field(
         default=None,
@@ -804,35 +497,9 @@ class Job(BaseModel):
         ),
     )
 
-    @field_validator("country_iso", mode="before")
-    @classmethod
-    def _read_country(cls, value: object) -> object:
-        """Upper-case ISO 3166-1 alpha-2; anything else is no country."""
-        code = _country_code(value)
-        return code if isinstance(code, str) and len(code) == 2 and code.isascii() and code.isalpha() else None
-
-    @model_validator(mode="after")
-    def _place_from_locations(self) -> Self:
-        """A job without a stated country takes ``primary_country`` of its places,
-        and a blank ``location`` names every place."""
-        if not self.locations:
-            return self
-        if self.country_iso is None:
-            object.__setattr__(self, "country_iso", primary_country(self.locations))
-        if not (self.location or "").strip():
-            object.__setattr__(self, "location", "; ".join(dict.fromkeys(p.label for p in self.locations)))
-        return self
-
-    @field_validator("workload_percentages", mode="before")
-    @classmethod
-    def _read_workload_list(cls, value: object) -> object:
-        if isinstance(value, list):
-            return {"values": value} if value else None
-        return value
-
     @model_validator(mode="after")
     def _populate_global_id(self) -> Self:
-        """Compute ``global_id`` from ``ats_type`` + ``ats_id`` (+ the board in ``url``).
+        """Compute ``global_id`` from ``ats_type`` + ``ats_id``.
 
         Runs after the rest of the model is validated so we can read
         the validated values. ``ats_id`` may be missing, empty, or
@@ -861,8 +528,7 @@ class Job(BaseModel):
             if normalized_id != self.ats_id:
                 object.__setattr__(self, "ats_id", normalized_id)
             object.__setattr__(
-                self, "global_id",
-                compose_global_id(self.ats_type.value, normalized_id, str(self.url)),
+                self, "global_id", f"{self.ats_type.value}:{normalized_id}"
             )
         return self
 

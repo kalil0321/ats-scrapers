@@ -23,13 +23,11 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 from pydantic import HttpUrl
 
-from ats_scrapers.exceptions import ScraperError
+from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType, EmploymentType, Job, SalaryPeriod
-from ats_scrapers.scrapers._job_places import _ALPHA2, COUNTRY_NAMES
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
     from typing import Any
 
     from ats_scrapers.fetch import Fetcher
@@ -47,6 +45,15 @@ _SUPPORTED_HOSTS = {
     "workforcenow.cloud.adp.com",
 }
 
+_domain_sem: asyncio.Semaphore | None = None
+
+
+def _get_domain_sem() -> asyncio.Semaphore:
+    global _domain_sem
+    if _domain_sem is None:
+        _domain_sem = asyncio.Semaphore(4)
+    return _domain_sem
+
 _EMPLOYMENT_TYPE_PATTERNS: tuple[tuple[str, EmploymentType], ...] = (
     ("intern", "INTERN"),
     ("temporary", "TEMPORARY"),
@@ -58,10 +65,6 @@ _EMPLOYMENT_TYPE_PATTERNS: tuple[tuple[str, EmploymentType], ...] = (
     ("full time", "FULL_TIME"),
     ("regular", "FULL_TIME"),
 )
-
-# Employers type some ranges backwards (68000 to 65000). Bounds further
-# apart than this usually mix two pay periods (60000 to 28.85 hourly).
-_SWAPPED_RANGE_MAX_RATIO = 2
 
 _SALARY_PERIODS: dict[str, SalaryPeriod] = {
     "AN": "YEAR",
@@ -80,28 +83,6 @@ _SALARY_PERIODS: dict[str, SalaryPeriod] = {
     "MO": "MONTH",
     "MONTHLY": "MONTH",
     "MONTH": "MONTH",
-}
-
-_US_STATES = frozenset({
-    "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DC", "DE", "FL", "GA", "HI", "ID",
-    "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD", "MA", "MI", "MN", "MS", "MO",
-    "MT", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA",
-    "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY",
-})
-_CA_PROVINCES = frozenset({
-    "AB", "BC", "MB", "NB", "NL", "NS", "NT", "NU", "ON", "PE", "QC", "SK", "YT",
-})
-# Large cities in countries whose code is also a US state or Canadian
-# province code, so "Berlin, DE" is not read as Delaware.
-_KNOWN_CITIES = {
-    "berlin": "DE", "munich": "DE", "hamburg": "DE", "frankfurt": "DE",
-    "mumbai": "IN", "bangalore": "IN", "bengaluru": "IN", "delhi": "IN", "new delhi": "IN",
-    "hyderabad": "IN", "chennai": "IN", "pune": "IN", "noida": "IN", "gurugram": "IN",
-    "gurgaon": "IN", "kolkata": "IN", "buenos aires": "AR", "bogota": "CO", "bogotá": "CO",
-    "medellin": "CO", "medellín": "CO", "tel aviv": "IL", "jerusalem": "IL", "jakarta": "ID",
-    "casablanca": "MA", "rabat": "MA", "amsterdam": "NL", "rotterdam": "NL", "lima": "PE",
-    "bratislava": "SK", "panama city": "PA", "tunis": "TN", "valletta": "MT", "baku": "AZ",
-    "tirana": "AL", "la": "US", "los angeles": "US",
 }
 
 _REGION_BY_COUNTRY = {
@@ -203,20 +184,21 @@ class ADPWorkforceNowScraper(BaseScraper):
         self.company_name = company_name
 
     def get_description(self, job: Job) -> str | None:
-        if job.description:
+        if job.description and len(job.description) >= 100:
+            return job.description
+        return self._run_sync(self.aget_description(job))
+
+    async def aget_description(self, job: Job) -> str | None:
+        if job.description and len(job.description) >= 100:
             return job.description
         target = _parse_target(self.company_slug)
         copy = job.model_copy()
-
-        async def run() -> str | None:
-            async with self.make_fetcher(
-                headers=_headers(target),
-            ) as fetch:
-                semaphore = asyncio.Semaphore(1)
-                await self._enrich_detail(fetch, semaphore, target, copy)
-            return copy.description
-
-        return self._run_sync(run())
+        async with self.make_fetcher(
+            headers=_headers(target),
+        ) as fetch:
+            semaphore = asyncio.Semaphore(1)
+            await self._enrich_detail(fetch, semaphore, target, copy)
+        return copy.description
 
     async def afetch(self) -> list[Job]:
         target = _parse_target(self.company_slug)
@@ -226,7 +208,8 @@ class ADPWorkforceNowScraper(BaseScraper):
 
         async with self.make_fetcher(headers=_headers(target)) as fetch:
             while True:
-                payload = await fetch.get_json(
+                payload = await self._fetch_listing_with_retry(
+                    fetch,
                     target.listing_url,
                     params={
                         **target.query(),
@@ -266,7 +249,6 @@ class ADPWorkforceNowScraper(BaseScraper):
                 offset += len(items)
                 if offset >= total:
                     break
-            _settle_countries(jobs)
 
             if self.include_descriptions and jobs:
                 semaphore = asyncio.Semaphore(DETAIL_CONCURRENCY)
@@ -277,6 +259,81 @@ class ADPWorkforceNowScraper(BaseScraper):
 
         return jobs
 
+    async def _fetch_listing_with_retry(
+        self,
+        fetch: Fetcher,
+        url: str,
+        *,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        sem = _get_domain_sem()
+        max_429_retries = 5
+        for attempt in range(max_429_retries + 1):
+            async with sem:
+                await asyncio.sleep(0.08)
+                try:
+                    response = await fetch.request(
+                        "GET",
+                        url,
+                        params=params,
+                        handled={404, 403, 410, 429, 500, 502, 503},
+                    )
+                except Exception as exc:
+                    err_s = str(exc).lower()
+                    if "404" in err_s or "410" in err_s or "not found" in err_s:
+                        raise CompanyNotFoundError(
+                            f"ADP career center {self.company_slug!r} not found: {exc}"
+                        ) from exc
+                    raise
+
+            if response.status_code == 429:
+                if attempt >= max_429_retries:
+                    raise ScraperError(
+                        f"ADP {self.company_slug!r}: rate limited (429) after "
+                        f"{max_429_retries} retries"
+                    )
+                retry_after = response.headers.get("Retry-After") or response.headers.get("retry-after")
+                try:
+                    wait = float(retry_after)
+                except (TypeError, ValueError):
+                    wait = 4.0 * (attempt + 1)
+                wait = min(wait, 40.0)
+                await asyncio.sleep(wait)
+                continue
+
+            if response.status_code in {404, 410}:
+                raise CompanyNotFoundError(
+                    f"ADP career center {self.company_slug!r} returned {response.status_code}"
+                )
+            if response.status_code == 403:
+                raise CompanyNotFoundError(
+                    f"ADP career center {self.company_slug!r} returned 403 (inactive/forbidden)"
+                )
+            if response.status_code in {502, 503}:
+                if attempt >= max_429_retries:
+                    raise ScraperError(
+                        f"ADP {self.company_slug!r}: server error {response.status_code}"
+                    )
+                await asyncio.sleep(2.0 * (2 ** attempt))
+                continue
+
+            if response.status_code != 200:
+                raise ScraperError(
+                    f"ADP returned {response.status_code} for {self.company_slug!r}"
+                )
+
+            try:
+                payload = response.json()
+            except ValueError as exc:
+                raise ScraperError(
+                    f"ADP returned malformed JSON for {self.company_slug!r}: {exc}"
+                ) from exc
+            if not isinstance(payload, dict):
+                raise ScraperError("ADP listing response was not an object")
+            return payload
+
+        raise ScraperError(f"ADP {self.company_slug!r}: exhausted retries")
+
     async def _enrich_detail(
         self,
         fetch: Fetcher,
@@ -284,28 +341,46 @@ class ADPWorkforceNowScraper(BaseScraper):
         target: ADPTarget,
         job: Job,
     ) -> None:
-        if job.description:
+        if job.description and len(job.description) >= 100:
             return
-        external_job_id = _raw_string(job, "external_job_id")
         item_id = _raw_string(job, "item_id")
-        if not external_job_id:
+        external_job_id = _raw_string(job, "external_job_id")
+        req_id = item_id or external_job_id
+        if not req_id:
             return
+        domain_sem = _get_domain_sem()
         async with semaphore:
-            try:
-                detail = await fetch.get_json(
-                    target.detail_url(external_job_id),
-                    params=target.query(),
-                )
-            except ScraperError:
-                return
-        if not isinstance(detail, dict):
+            async with domain_sem:
+                try:
+                    response = await fetch.request(
+                        "GET",
+                        target.detail_url(req_id),
+                        params=target.query(),
+                        handled={404, 403, 410, 429, 500, 502, 503},
+                    )
+                    if response.status_code == 429:
+                        await asyncio.sleep(3.0)
+                        response = await fetch.request(
+                            "GET",
+                            target.detail_url(req_id),
+                            params=target.query(),
+                            handled={404, 403, 410, 429, 500, 502, 503},
+                        )
+                except Exception:
+                    return
+        if response.status_code != 200:
             return
-        detail_item_id = _string(detail.get("itemID"))
-        if not item_id or detail_item_id != item_id:
+        try:
+            detail = response.json()
+        except ValueError:
+            return
+        if not isinstance(detail, dict):
             return
         description = detail.get("requisitionDescription")
         if isinstance(description, str) and description.strip():
-            job.description = _strip_html(description)[:25_000] or None
+            job.description = description.strip()
+            if hasattr(job, 'raw') and isinstance(job.raw, dict):
+                job.raw["description_html"] = description.strip()
 
     def _parse_job(self, item: dict[str, Any], target: ADPTarget) -> Job:
         item_id = _required_string(item, "itemID")
@@ -316,16 +391,13 @@ class ADPWorkforceNowScraper(BaseScraper):
         country_iso = _country_iso(item, locations)
         worker_category = _nested_string(item, "workLevelCode", "shortName")
         employment_type = _employment_type(worker_category)
-        salary = _salary_range(item)
-        salary_min, salary_max, salary_currency = salary or (None, None, None)
+        salary_min, salary_max, salary_currency = _salary_range(item)
         salary_type_code, salary_type_label = _code_field(
             item,
             "SalaryType",
         )
-        salary_period = (
-            _salary_period(salary_type_code, salary_type_label) if salary else None
-        )
-        salary_summary = _string_field(item, "SalaryRange") if salary else None
+        salary_period = _salary_period(salary_type_code, salary_type_label)
+        salary_summary = _string_field(item, "SalaryRange")
         external_job_id = _string_field(item, "ExternalJobID")
         department = _string_field(item, "HomeDepartment")
         job_class = _string_field(item, "JobClass")
@@ -409,8 +481,12 @@ def _unwrap_listing(payload: object) -> tuple[list[object], int]:
     if not isinstance(payload, dict):
         raise ScraperError("ADP listing response was not an object")
     items = payload.get("jobRequisitions")
+    if not isinstance(items, list):
+        raise ScraperError("ADP listing response omitted jobRequisitions or meta")
+    if not items and "meta" not in payload:
+        return [], 0
     meta = payload.get("meta")
-    if not isinstance(items, list) or not isinstance(meta, dict):
+    if not isinstance(meta, dict):
         raise ScraperError("ADP listing response omitted jobRequisitions or meta")
     total = meta.get("totalNumber")
     if not isinstance(total, int) or total < 0:
@@ -444,99 +520,16 @@ def _country_iso(item: dict[str, Any], locations: list[str]) -> str | None:
             country = _nested_string(address, "countryCode", "codeValue")
             if country and len(country) == 2:
                 return country.upper()
-    return _places_country(locations, frozenset())
-
-
-def _settle_countries(jobs: list[Job]) -> None:
-    """Give a country to jobs whose places could not tell it alone, from what
-    the board's other places settle."""
-    places = [_job_places(job) for job in jobs]
-    board = _board_codes(place for job_places in places for place in job_places)
-    for job, job_places in zip(jobs, places, strict=True):
-        if job.country_iso is None and (country := _places_country(job_places, board)):
-            job.country_iso = country
-            job.region = _REGION_BY_COUNTRY.get(country)
-
-
-def _job_places(job: Job) -> list[str]:
-    places = (job.raw or {}).get("all_locations")
-    if isinstance(places, list):
-        return [place for place in places if isinstance(place, str)]
-    return [job.location] if job.location else []
-
-
-def _board_codes(places: Iterable[str]) -> frozenset[str]:
-    """What a board's places settle on their own: each country ("DE") and
-    each US state or Canadian province ("US:PA", "CA:NL")."""
-    seen: set[str] = set()
-    for place in places:
-        if not (country := _place_country(place, frozenset())):
-            continue
-        seen.add(country)
-        parts = [part.strip().upper() for part in place.split(",")]
-        division = parts[-2] if len(parts) >= 2 and parts[-1] == country else parts[-1]
-        if division in {"US": _US_STATES, "CA": _CA_PROVINCES}.get(country, ()):
-            seen.add(f"{country}:{division}")
-    return frozenset(seen)
-
-
-def _places_country(locations: list[str], board: frozenset[str]) -> str | None:
     for location in locations:
-        if country := _place_country(location, board):
-            return country
+        tail = location.rsplit(",", 1)[-1].strip().upper()
+        if len(tail) == 2 and tail.isalpha():
+            return tail
     return None
-
-
-def _place_country(location: str, board: frozenset[str]) -> str | None:
-    """The country of one place name, or None when it cannot be told.
-
-    ADP writes a country last ("Calgary, AB, CA", "VA, US", "IN"). A place
-    the employer named itself ("Philadelphia, PA", "Toronto, ON") ends in a
-    state or province instead, and some of those codes are countries too.
-    ``board`` holds what the board's other places settle (see ``_board_codes``).
-    """
-    parts = [part.strip() for part in location.split(",")]
-    head, tail = parts[0], parts[-1].upper()
-    if len(parts) != 2:
-        return tail if tail in _ALPHA2 else None
-    if head.upper() in _CA_PROVINCES and tail == "CA":
-        return "CA"
-    if head.upper() in _US_STATES and tail == "US":
-        return "US"
-    candidates = {
-        country
-        for country, codes in (("US", _US_STATES), ("CA", _CA_PROVINCES))
-        if tail in codes
-    }
-    if tail in _ALPHA2:
-        candidates.add(tail)
-    if len(candidates) <= 1:
-        return next(iter(candidates), None)
-    # "Berlin, DE", "Remote India, IN" or "LA, CA": the city or the head's own
-    # words settle it.
-    city = _KNOWN_CITIES.get(head.casefold())
-    if city in candidates:
-        return city
-    words = head.casefold()
-    named = {
-        code for name, code in COUNTRY_NAMES.items()
-        if re.search(rf"\b{re.escape(name)}\b", words)
-    }
-    if len(named & candidates) == 1:
-        return next(iter(named & candidates))
-    # "Philadelphia, PA" where the board writes "Pittsburgh, PA, US" elsewhere.
-    # A board's other countries alone say nothing about this place.
-    on_board = {
-        country for country in candidates
-        if (country if country == tail else f"{country}:{tail}") in board
-    }
-    return next(iter(on_board)) if len(on_board) == 1 else None
 
 
 def _salary_range(
     item: dict[str, Any],
-) -> tuple[float | None, float | None, str | None] | None:
-    """Bounds and currency, or None when there is no bound or they contradict."""
+) -> tuple[float | None, float | None, str | None]:
     pay_range = item.get("payGradeRange")
     if not isinstance(pay_range, dict):
         return None, None, None
@@ -551,16 +544,13 @@ def _salary_range(
             if raw_currency and len(raw_currency) == 3:
                 currency = raw_currency.upper()
                 break
-    if min_value is None and max_value is None:
-        return None
     if (
         min_value is not None
         and max_value is not None
+        and max_value > 0
         and min_value > max_value
     ):
-        if min_value > max_value * _SWAPPED_RANGE_MAX_RATIO:
-            return None
-        min_value, max_value = max_value, min_value
+        raise ScraperError("ADP returned an inverted positive salary range")
     return min_value, max_value, currency
 
 
@@ -569,9 +559,6 @@ def _amount(value: object) -> float | None:
         return None
     amount = value.get("amountValue")
     if isinstance(amount, bool) or not isinstance(amount, (int, float)):
-        return None
-    # A bound the employer left out comes as 0: "Up to 18.50" is 0 to 18.50.
-    if amount <= 0:
         return None
     return float(amount)
 

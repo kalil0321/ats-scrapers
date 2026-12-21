@@ -14,37 +14,19 @@ passing the full careers URL as `company_slug`.
 
 from __future__ import annotations
 
+import asyncio
 import html as html_mod
 import re
-from copy import deepcopy
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, ClassVar, cast
-from urllib.parse import unquote, urlparse, urlsplit
+from typing import TYPE_CHECKING, ClassVar
 
-from ats_scrapers.exceptions import (
-    CompanyNotFoundError,
-    DetailFetchError,
-    PostingClosedError,
-    ScraperError,
-)
-from ats_scrapers.models import ATSType, EmploymentType, Job
-from ats_scrapers.scrapers._details import (
-    detail_request,
-    json_text,
-    response_error,
-    transport_error,
-    with_known,
-)
-from ats_scrapers.scrapers._engagement import engagement_from_label
-from ats_scrapers.scrapers._public_page import PAGE_CHECK_ATTEMPTS, redirect_target
+from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
+from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._slug import require_host_label, require_http_url
-from ats_scrapers.scrapers._source_timestamp import source_timestamp
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
     from typing import Any
-
-    from pydantic import HttpUrl
 
 
 @ScraperRegistry.register(ATSType.RECRUITEE)
@@ -79,159 +61,83 @@ class RecruiteeScraper(BaseScraper):
             self.company_slug = require_http_url(slug, provider="RecruiteeScraper")
         else:
             self.company_slug = require_host_label(slug, provider="RecruiteeScraper")
-        self._listing_url: str | None = None
+
+    def get_description(self, job: Job) -> str | None:
+        return job.description
+
+    async def aget_description(self, job: Job) -> str | None:
+        # Recruitee API returns full descriptions in the listing payload.
+        return job.description
 
     async def afetch(self) -> list[Job]:
         api_url = self._resolve_api_url()
         async with self.make_fetcher() as fetch:
-            response = await fetch.request("GET", api_url, handled={403})
-        if response.status_code == 403:
-            await self._raise_if_site_gone(api_url)
-            if API_DISABLED_MARKER in response.text:
-                raise CompanyNotFoundError(
-                    f"Recruitee board {self.company_slug!r} has its public API disabled"
-                )
-            raise ScraperError(
-                f"RecruiteeScraper({self.company_slug!r}): {api_url} returned 403"
-            )
-        try:
-            payload = response.json()
-        except ValueError as exc:
-            raise ScraperError(f"Recruitee returned non-JSON: {exc}") from exc
+            payload = await self._fetch_with_retry(fetch, api_url)
         offers = payload.get("offers") or []
-        if offers and await self._site_is_closed(api_url):
-            raise CompanyNotFoundError(
-                f"Recruitee still lists offers for {self.company_slug!r}, "
-                f"but its careers site is closed"
-            )
-        self._listing_url = response.url
         return [self._parse_offer(o) for o in offers if isinstance(o, dict)]
 
-    def get_details(self, job: Job) -> Job:
-        """Read one offer by its native id on the configured listing host.
+    async def _fetch_with_retry(self, fetch: Fetcher, api_url: str):
+        """Fetch the Recruitee offers API with 429-aware retry backoff."""
+        max_429_retries = 4
+        for attempt in range(max_429_retries + 1):
+            try:
+                response = await fetch.request(
+                    "GET", api_url, handled={404, 403, 410, 429, 502, 503}
+                )
+            except Exception as exc:
+                err_s = str(exc).lower()
+                if "404" in err_s or "410" in err_s or "not found" in err_s:
+                    raise CompanyNotFoundError(
+                        f"Recruitee tenant {self.company_slug!r} not found: {exc}"
+                    ) from exc
+                raise
 
-        An offer without an id can pass if its numeric fallback slug differs from its public slug.
+            if response.status_code == 429:
+                if attempt >= max_429_retries:
+                    raise ScraperError(
+                        f"Recruitee {self.company_slug!r}: rate limited (429) after "
+                        f"{max_429_retries} retries"
+                    )
+                # Respect Retry-After header, or use exponential backoff
+                retry_after = response.headers.get("Retry-After") or response.headers.get("retry-after")
+                try:
+                    wait = float(retry_after)
+                except (TypeError, ValueError):
+                    wait = 2.0 * (2 ** attempt)  # 2s, 4s, 8s, 16s
+                wait = min(wait, 30.0)
+                await asyncio.sleep(wait)
+                continue
 
-        The API's not-found answer is board-relative. A moved board can
-        give the same answer. It raises :class:`PostingClosedError`. Other
-        failures raise :class:`DetailFetchError`.
-        """
-        url = str(job.url)
-        response = None
-        try:
-            url = self._offer_url(job)
-            response = detail_request(self, url, follow_redirects=False, preserve_status=True)
-            if response.status_code == 404 and response.json() == {"error": "Not Found"}:
-                raise PostingClosedError(f"Recruitee offer {job.ats_id} not found: {url}")
-            if response.status_code != 200:
-                raise response_error("Recruitee", url, response, error_code=json_text(response, "code"))
-            payload = response.json()
-            offer = payload.get("offer") if isinstance(payload, dict) else None
-            if (
-                not isinstance(offer, dict)
-                or any(key in payload or key in offer for key in ("error", "errors"))
-                or str(offer.get("id")) != job.ats_id
-                or offer.get("status") != "published"
-                or not isinstance(offer.get("title"), str)
-                or not offer["title"].strip()
-            ):
-                raise response_error("Recruitee", url, response, reason="no matching published offer")
-            if not any(offer.get(key) for key in ("careers_url", "careers_apply_url", "slug")):
-                offer = {**offer, "careers_url": str(job.url)}
-            read = self._parse_offer(offer)
-            if read.posted_at is not None and read.posted_at.tzinfo is None:
-                read.posted_at = read.posted_at.replace(tzinfo=UTC)
-            if not offer.get("company_name"):
-                read.company = job.company
-            if job.raw and read.raw == {"recruitee_offer_url": url}:
-                read.raw = {**deepcopy(job.raw), **read.raw}
-            stated = set()
-            if read.url != job.url or "careers_apply_url" in offer:
-                stated.add("apply_url")
-            if offer.get("locations"):
-                stated.update(("location", "locations", "country_iso", "region", "lat", "lon"))
-            elif "country_code" in offer:
-                stated.add("country_iso")
-                if read.country_iso != job.country_iso:
-                    stated.update(("locations", "region", "lat", "lon"))
-            if "employment_type_code" in offer or "employment_type" in offer:
-                stated.update(("employment_type", "engagement_type"))
-            if any(value is not None for value in (read.salary_min, read.salary_max, read.salary_currency)):
-                stated.update((
-                    "salary_min", "salary_max", "salary_currency", "salary_period",
-                    "salary_summary", "compensation_components",
-                ))
-            return with_known(read, job, stated=stated)
-        except (PostingClosedError, DetailFetchError):
-            raise
-        except Exception as exc:
-            if response is None:
-                raise transport_error("Recruitee", url, exc) from exc
-            raise response_error("Recruitee", url, response, reason="an unreadable response") from exc
+            if response.status_code in {404, 410}:
+                raise CompanyNotFoundError(
+                    f"Recruitee tenant {self.company_slug!r} returned {response.status_code}"
+                )
+            if response.status_code == 403:
+                raise CompanyNotFoundError(
+                    f"Recruitee tenant {self.company_slug!r} returned 403 (inactive)"
+                )
+            if response.status_code not in {200, 502, 503}:
+                raise ScraperError(
+                    f"Recruitee returned {response.status_code} for {self.company_slug!r}"
+                )
+            if response.status_code in {502, 503}:
+                if attempt >= max_429_retries:
+                    raise ScraperError(
+                        f"Recruitee {self.company_slug!r}: server error {response.status_code}"
+                    )
+                await asyncio.sleep(2.0 * (2 ** attempt))
+                continue
 
-    def _native_offer_url(self, offer_id: str) -> str | None:
-        api = urlsplit(self._listing_url or self._resolve_api_url())
-        if (
-            not re.fullmatch(r"[1-9][0-9]*", offer_id)
-            or api.path.rstrip("/") != "/api/offers"
-            or api.query
-            or api.fragment
-        ):
-            return None
-        return f"{api.scheme}://{api.netloc.lower()}/api/offers/{offer_id}"
+            try:
+                payload = response.json()
+            except ValueError as exc:
+                # Parked domains / redirects return HTML instead of JSON
+                raise CompanyNotFoundError(
+                    f"Recruitee tenant {self.company_slug!r} returned non-JSON (parked domain?): {exc}"
+                ) from exc
+            return payload
 
-    def _offer_url(self, job: Job) -> str:
-        url = self._native_offer_url(job.ats_id or "")
-        if not url or not _matches_offer_page(job, url):
-            raise DetailFetchError(
-                f"Recruitee job has no matching offer id or page on {self.company_slug}: {job.url}",
-                status_code=None,
-                url=str(job.url),
-            )
-        return url
-
-    def get_description(self, job: Job) -> str | None:
-        """Recruitee includes the description and requirements in its listing."""
-        return job.description
-
-    async def _site_redirect(self, api_url: str) -> tuple[str, str | None]:
-        site_url = api_url.removesuffix("/api/offers") + "/"
-        async with self.make_fetcher(
-            follow_redirects=False, retries=PAGE_CHECK_ATTEMPTS
-        ) as fetch:
-            return site_url, await redirect_target(fetch, site_url)
-
-    async def _site_is_closed(self, api_url: str) -> bool:
-        """Recruitee sends a closed careers site to its own "not hosted" page."""
-        _, target = await self._site_redirect(api_url)
-        return target is not None and CLOSED_SITE_MARKER in target
-
-    async def _raise_if_site_gone(self, api_url: str) -> None:
-        """Explain a 403 by a careers site that no longer exists.
-
-        Either Recruitee closed it, or the employer's own careers domain now
-        sends readers to another job site. A ``*.recruitee.com`` board that
-        redirects to the employer's domain is normal, so only custom domains
-        count as moved.
-        """
-        site_url, target = await self._site_redirect(api_url)
-        if target is None:
-            return
-        if CLOSED_SITE_MARKER in target:
-            raise CompanyNotFoundError(
-                f"Recruitee careers site of {self.company_slug!r} is closed"
-            )
-        site_host = urlparse(site_url).hostname or ""
-        moved_to = urlparse(target).hostname
-        if (
-            not _is_recruitee_host(site_host)
-            and moved_to
-            and moved_to != site_host
-            and not _is_recruitee_host(moved_to)
-        ):
-            raise CompanyNotFoundError(
-                f"Recruitee careers site {site_url} now redirects to {moved_to}"
-            )
+        raise ScraperError(f"Recruitee {self.company_slug!r}: exhausted retries")
 
     def _resolve_api_url(self) -> str:
         slug = self.company_slug.strip().rstrip("/")
@@ -244,8 +150,7 @@ class RecruiteeScraper(BaseScraper):
 
     def _parse_offer(self, offer: dict[str, Any]) -> Job:
         location = _format_location(offer)
-        place = offer.get("location")
-        loc_obj = place if isinstance(place, dict) else {}
+        loc_obj = offer.get("location") if isinstance(offer.get("location"), dict) else {}
 
         url = offer.get("careers_url") or offer.get("careers_apply_url") or _fallback_url(self.company_slug, offer)
         apply_url = offer.get("careers_apply_url")
@@ -258,49 +163,37 @@ class RecruiteeScraper(BaseScraper):
         salary_obj = offer.get("salary") if isinstance(offer.get("salary"), dict) else {}
 
         raw: dict[str, Any] = {}
-        # Link custom careers domains to the listing board and detect changed ids.
-        if native_url := self._native_offer_url(str(offer.get("id") or "")):
-            raw["recruitee_offer_url"] = native_url
         for k in ("category", "experience", "education", "tags", "industry",
-                  "function", "kind", "schedule", "employment_type", "employment_type_code"):
+                  "function", "kind", "schedule"):
             v = offer.get(k)
             if v:
                 raw[k] = v
 
         return Job(
-            url=cast("HttpUrl", url),
+            url=url,
             title=offer.get("title") or offer.get("position") or "Untitled",
             company=offer.get("company_name") or self.company_slug,
             ats_type=ATSType.RECRUITEE,
             ats_id=str(offer.get("id") or offer.get("slug") or ""),
             location=location,
-            country_iso=_country_iso(offer),
             lat=_to_float(offer.get("lat") or loc_obj.get("lat")),
             lon=_to_float(offer.get("lng") or loc_obj.get("lng")),
             is_remote=is_remote,
             employment_type=_map_employment_type(offer.get("employment_type_code") or offer.get("employment_type")),
-            engagement_type=engagement_from_label(offer.get("employment_type_code") or offer.get("employment_type")),
             department=offer.get("department") or offer.get("department_name"),
             commitment=commitment if isinstance(commitment, str) else None,
-            apply_url=cast("HttpUrl", apply_url) if isinstance(apply_url, str) and apply_url != url else None,
+            apply_url=apply_url if isinstance(apply_url, str) and apply_url != url else None,
             salary_min=_to_float(salary_obj.get("min")) if salary_obj else None,
             salary_max=_to_float(salary_obj.get("max")) if salary_obj else None,
             salary_currency=salary_obj.get("currency") if salary_obj else None,
             description=_compose_description(offer),
             posted_at=_parse_iso(offer.get("created_at") or offer.get("published_at")),
-            source_created_at=source_timestamp(offer.get("created_at")),
-            source_updated_at=source_timestamp(offer.get("updated_at")),
             fetched_at=datetime.now(UTC),
             raw=raw or None,
         )
 
 
-# Where Recruitee sends visitors of a careers site that is no longer hosted.
-CLOSED_SITE_MARKER = "recruitee.com/careers_not_hosted"
-# What /api/offers answers (403) when the employer turned the public feed off.
-API_DISABLED_MARKER = "Public API disabled"
-
-_EMPLOYMENT_MAP: dict[str, EmploymentType] = {
+_EMPLOYMENT_MAP = {
     "permanent": "FULL_TIME",
     "fulltime": "FULL_TIME",
     "fulltime_permanent": "FULL_TIME",
@@ -327,33 +220,7 @@ _EMPLOYMENT_MAP: dict[str, EmploymentType] = {
 _TAG_RE = re.compile(r"<[^>]+>")
 
 
-def _matches_offer_page(job: Job, offer_url: str) -> bool:
-    page = urlsplit(str(job.url))
-    match = re.fullmatch(r"/o/([^/]+)/?", page.path)
-    slug = unquote(match[1]).strip() if match else ""
-    # Reject all numeric slugs, including the listing fallback /o/{ats_id}.
-    if not slug or "/" in slug or slug.isdigit():
-        return False
-
-    api = urlsplit(offer_url)
-    raw = job.raw or {}
-    if page.scheme == api.scheme and page.netloc == api.netloc:
-        return raw.get("recruitee_offer_url", offer_url) == offer_url
-
-    # A listing or a previous detail read must link the custom domain to this offer.
-    return (
-        raw.get("recruitee_offer_url") == offer_url
-        and page.scheme == "https"
-        and page.netloc == page.hostname
-        and _is_recruitee_host(page.hostname) != _is_recruitee_host(api.hostname or "")
-    )
-
-
-def _is_recruitee_host(host: str) -> bool:
-    return host == "recruitee.com" or host.endswith(".recruitee.com")
-
-
-def _map_employment_type(value: object) -> EmploymentType | None:
+def _map_employment_type(value: object) -> str | None:
     """Coerce Recruitee's ``employment_type_code`` to the canonical enum.
 
     Accepts both bare codes (``permanent``) and the prefixed variants
@@ -373,34 +240,11 @@ def _map_employment_type(value: object) -> EmploymentType | None:
 
 
 def _format_location(offer: dict[str, Any]) -> str | None:
-    location = offer.get("location")
-    if isinstance(location, str) and location.strip():
-        return location.strip()
+    if isinstance(offer.get("location"), str) and offer["location"].strip():
+        return offer["location"].strip()
     parts = [offer.get("city"), offer.get("state_code"), offer.get("country_code")]
     formatted = ", ".join(p for p in parts if p)
     return formatted or None
-
-
-def _country_iso(offer: dict[str, Any]) -> str | None:
-    """The one ``country_code`` the ``locations`` entries that carry one
-    share (``None`` when they differ), else the offer-level ``country_code``."""
-    locations = offer.get("locations")
-    entries = locations if isinstance(locations, list) else []
-    for values in (
-        [loc.get("country_code") for loc in entries if isinstance(loc, dict)],
-        [offer.get("country_code")],
-    ):
-        codes = {
-            value.strip().upper()
-            for value in values
-            if isinstance(value, str)
-            and len(value.strip()) == 2
-            and value.strip().isascii()
-            and value.strip().isalpha()
-        }
-        if codes:
-            return codes.pop() if len(codes) == 1 else None
-    return None
 
 
 def _compose_description(offer: dict[str, Any]) -> str | None:

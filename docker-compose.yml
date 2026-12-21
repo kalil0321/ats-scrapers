@@ -1,0 +1,65 @@
+version: "3.8"
+
+services:
+  # Standalone ATS Scraper Pipeline Runner / Worker
+  ats-scrapers:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ats_scrapers_worker
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - ./ats-companies:/app/ats-companies
+      - ./cache:/app/.cache
+    environment:
+      - PYTHONUNBUFFERED=1
+      - REDIS_URL=redis://redis:6379
+      - DATABASE_URL=postgresql://worksphere:worksphere_pass@postgres:5432/worksphere_db
+      - ELASTICSEARCH_URL=http://elasticsearch:9200
+    depends_on:
+      - redis
+      - postgres
+      - elasticsearch
+    command: ["python", "scripts/run_pipeline.py", "greenhouse", "--concurrency", "5"]
+
+  # Redis instance for BullMQ / WorkSphere worker queue
+  redis:
+    image: redis:7-alpine
+    container_name: ats_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+
+  # PostgreSQL database for WorkSphere persistent storage
+  postgres:
+    image: postgres:16-alpine
+    container_name: ats_postgres
+    environment:
+      POSTGRES_USER: worksphere
+      POSTGRES_PASSWORD: worksphere_pass
+      POSTGRES_DB: worksphere_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  # Elasticsearch for full-text job search indexing
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.12.0
+    container_name: ats_elasticsearch
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - "ES_JAVA_OPTS=-Xms512m -Xm512m"
+    ports:
+      - "9200:9200"
+    volumes:
+      - es_data:/usr/share/elasticsearch/data
+
+volumes:
+  redis_data:
+  postgres_data:
+  es_data:
