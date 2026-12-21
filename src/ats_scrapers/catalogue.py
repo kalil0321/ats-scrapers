@@ -83,6 +83,7 @@ _NAMED = frozenset(
         "paradox",
         "paradox_olivia",
         "paycom",
+        "paycor",
         "paylocity",
         "peopleadmin",
         "reachmee",

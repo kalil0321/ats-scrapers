@@ -362,6 +362,12 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
             return None
         return ResolvedCareersUrl(ATSType.GUSTO, slug)
 
+    if host in ("recruitingbypaycor.com", "newton.newtonsoftware.com"):
+        cid = (parse_qs(parsed.query).get("clientId") or parse_qs(parsed.query).get("clientid") or [""])[0].strip()
+        if re.fullmatch(r"[A-Za-z0-9]{16,40}", cid):
+            return ResolvedCareersUrl(ATSType.PAYCOR, cid)
+        return None
+
     if host in _PATH_HOSTS:
         slug = _first_path_segment(parsed)
         if slug and _SLUG_RE.match(slug):

@@ -1,6 +1,6 @@
 # Provider Description Matrix
 
-This table covers the 107 providers listed below.
+This table covers the 108 providers listed below.
 `API/feed` means the data comes from a machine-readable endpoint such as JSON,
 XML, RSS, GraphQL, or a markdown endpoint. `HTML` means the scraper parses a
 page/rendered page rather than a structured job payload.
@@ -78,6 +78,7 @@ page/rendered page rather than a structured job payload.
 | `paradox` | Yes | No | XML sitemap + HTML (JSON-LD) | HTML (JSON-LD) |
 | `paradox_olivia` | No | No | API | None (the list gives only a preview) |
 | `paycom` | Yes | Yes | HTML bootstrap + API | API |
+| `paycor` | Yes | No | API/feed (Atom XML) | API/feed (Atom XML) |
 | `peopleadmin` | Yes | Yes | HTML | HTML |
 | `personio` | Yes | Yes | API | HTML |
 | `phenom` | Yes | No | API/feed + HTML bootstrap | API/feed |

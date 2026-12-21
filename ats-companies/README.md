@@ -73,6 +73,7 @@ carry (`locale` and `country` for Phenom, `domain` for Eightfold).
 | pandape | `https://<slug>.pandape.infojobs.com.br` |
 | paradox | `https://<career host>` (the slug is this address) |
 | paradox_olivia | `https://olivia.paradox.ai/co/<slug>/jobs` (keep the slug's case) |
+| paycor | `https://recruitingbypaycor.com/career/CareerHome.action?clientId=<slug>` (the slug is the clientId) |
 | career_site | `https://<host>/<path of the job pages>/` (`url` is the sitemap that lists them) |
 | personio | `https://<slug>.jobs.personio.com` |
 | pinpoint | `https://<slug>.pinpointhq.com` |

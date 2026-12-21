@@ -83,6 +83,16 @@ RESOLVES = [
     ("https://recruiterflow.com/thegiantbullseye/jobs/235", ATSType.RECRUITERFLOW, "thegiantbullseye"),
     ("https://www.recruiterflow.com/DB_6797D6/jobs/", ATSType.RECRUITERFLOW, "db_6797d6"),
     ("https://recruiterflow.com/apttalent.co.uk/jobs/12", ATSType.RECRUITERFLOW, "apttalent.co.uk"),
+    (
+        "https://recruitingbypaycor.com/career/CareerHome.action?clientId=8a7883c67ce7e82c017d2a86de7b1592",
+        ATSType.PAYCOR,
+        "8a7883c67ce7e82c017d2a86de7b1592",
+    ),
+    (
+        "https://recruitingbypaycor.com/career/JobIntroduction.action?clientId=8a7883c67ce7e82c017d2a86de7b1592&id=8a7887a1a0f425da01a0fe78d63121e0",
+        ATSType.PAYCOR,
+        "8a7883c67ce7e82c017d2a86de7b1592",
+    ),
     ("https://apply.clearcompany.com/avifoodsystems", ATSType.CLEARCOMPANY, "avifoodsystems"),
     (
         "https://apply.clearcompany.com/peopleinc-fr?jobId=dc63d201-4976-93f9-e3a0-27b849fc30d3",

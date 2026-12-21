@@ -7,6 +7,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- Paycor Recruiting (formerly Newton Software) Atom job feeds (`paycor`) on
+  `recruitingbypaycor.com/career/CareerAtomFeed.action?clientId={client_id}`,
+  with full descriptions, Newton location/department/salary metadata, employer
+  website extraction, and a seed catalogue of 2,079 live employers.
 - Paradox Olivia job lists (`paradox_olivia`) on
   `olivia.paradox.ai/co/{slug}/jobs`. Each job takes its employer name from
   the catalogue row or `company_name`. The reader skips disabled applications
