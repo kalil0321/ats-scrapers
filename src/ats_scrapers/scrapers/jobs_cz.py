@@ -362,9 +362,12 @@ class JobsCzScraper(BaseScraper):
     def _rest_career(self, why: str) -> None:
         """No request to career sites for ``CAREER_REST`` seconds: they refused
         this address. Raises, so the posting is read again later."""
+        self._start_career_rest(why)
+        raise _CareerRefusedError(f"jobs.cz: {why}")
+
+    def _start_career_rest(self, why: str) -> None:
         self._career_rest_until = time.monotonic() + CAREER_REST
         log.warning("jobs.cz: %s; career sites rest %.0f s", why, CAREER_REST)
-        raise _CareerRefusedError(f"jobs.cz: {why}")
 
     async def _render_career_text(self, job: Job, site: str, html: str) -> str | None:
         """The text of ``job``'s career page ``site``, rendered from its HTML
@@ -401,10 +404,15 @@ class JobsCzScraper(BaseScraper):
                     alive = scraper()
                     return alive is not None and alive._career_resting()
 
+                def refused(status: int) -> None:
+                    if (alive := scraper()) is not None:
+                        alive._start_career_rest(f"a career page's request answered {status}")
+
                 self._career_pages = cb.CloakPages(
                     hosts=_CAREER_PAGE_HOSTS, proxy=proxy, pages=CAREER_PAGES,
                     spacing=CAREER_SPACING, timeout=max(self.timeout, CAREER_RENDER_SECONDS),
                     refuse=_similar_postings, pacer=self._career_pacer, resting=resting,
+                    refused=refused,
                 )
                 self._career_closer = weakref.finalize(self, self._career_pages.close)
             return self._career_pages

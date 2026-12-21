@@ -893,6 +893,16 @@ def test_a_career_page_that_fails_every_attempt_fails_the_read(httpx_mock, pages
         scraper.get_description(job)
 
 
+def test_a_request_the_browser_sees_refused_rests_the_career_sites(httpx_mock, pages) -> None:
+    scraper, (job,) = _listed(httpx_mock, "detail-28")
+    site = _career_posting(httpx_mock, "28", _BROWSER_SHELL)
+    pages.answers[site] = _BROWSER_RENDERED
+    assert scraper.get_description(job)
+
+    pages.made[0]["refused"](429)
+    assert scraper._career_resting()
+
+
 def test_a_scraper_left_unclosed_is_collected_with_its_browser(httpx_mock, pages) -> None:
     import gc
     import weakref

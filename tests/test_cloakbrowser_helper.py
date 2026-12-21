@@ -146,8 +146,12 @@ class _Page:
         return SimpleNamespace(status=self.site.answers.get(url, (200, b""))[0])
 
     async def wait_for_function(self, ready: str, timeout: float) -> None:
+        import asyncio
+
         if ready == "never":
             raise TimeoutError("waited")
+        if ready == "slow":
+            await asyncio.sleep(5)
 
     async def content(self) -> str:
         return self.html
@@ -296,6 +300,28 @@ def test_a_page_whose_data_request_is_refused_raises_even_when_it_shows_somethin
     finally:
         pages.close()
     assert refused.value.status == 429
+
+
+def test_a_refused_request_is_told_at_once_and_ends_the_wait_for_the_page(
+    site: _Site, httpx_mock,
+) -> None:
+    import asyncio
+    import time
+
+    from ats_scrapers.cloud_browser import PageStatusError
+
+    httpx_mock.add_response(url="https://acme.jobs.cz/app.js", content=b"script")
+    site.answers["https://api.lmc.cz/graphql"] = (403, b"")
+    told: list[int] = []
+    pages = _pages(refused=told.append)
+    started = time.monotonic()
+    try:
+        with pytest.raises(PageStatusError):
+            asyncio.run(pages.render("https://acme.jobs.cz/job?id=1", "slow", html="<p>read</p>"))
+    finally:
+        pages.close()
+    assert time.monotonic() - started < 2
+    assert told == [403]
 
 
 def test_a_page_whose_data_request_fails_raises(site: _Site, httpx_mock) -> None:

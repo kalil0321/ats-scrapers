@@ -163,6 +163,7 @@ class CloakPages:
     once per process, through ``proxy`` too. Page starts are ``spacing``
     seconds apart, ``pages`` at once at most, and each request a page sends
     waits for ``pacer``, then is turned away while ``resting()`` is true.
+    ``refused(status)`` is called as soon as a request is refused.
     """
 
     _SENT_TYPES = frozenset({"document", "script", "xhr", "fetch"})
@@ -178,10 +179,12 @@ class CloakPages:
         refuse: Callable[[Any], bool] | None = None,
         pacer: HostPacer | None = None,
         resting: Callable[[], bool] | None = None,
+        refused: Callable[[int], None] | None = None,
     ) -> None:
         self.browser = CloakBrowserBrowser(proxy, timeout=timeout)
         self.pacer = pacer
         self.resting = resting
+        self.on_refused = refused
         self.hosts = hosts
         self.pages = max(1, pages)
         self.spacing = spacing
@@ -222,6 +225,7 @@ class CloakPages:
                 await self._route(route, url, html, turned_away)
 
             refused: list[int] = []
+            refusal = asyncio.Event()
             failed: list[str] = []
             # A data request's server error can render as a message in the page.
             server_errors: list[str] = []
@@ -229,6 +233,9 @@ class CloakPages:
             def answered(answer: Any) -> None:
                 if answer.status in _REFUSALS:
                     refused.append(answer.status)
+                    refusal.set()
+                    if self.on_refused is not None:
+                        self.on_refused(answer.status)
                 elif answer.status >= 500:
                     server_errors.append(f"{answer.url} answered {answer.status}")
 
@@ -247,7 +254,7 @@ class CloakPages:
                     f"cloakbrowser: answered {response.status} for {url}", status=response.status,
                 )
             try:
-                await page.wait_for_function(ready, timeout=self.timeout * 1000)
+                await self._ready_or_refused(page, ready, refusal)
             except Exception as exc:
                 if not (refused or failed or server_errors):
                     raise ScraperError(f"cloakbrowser: {url} did not render: {exc}") from exc
@@ -260,6 +267,20 @@ class CloakPages:
             if server_errors:
                 raise ScraperError(f"cloakbrowser: a request of {url}: {server_errors[0]}")
             return RenderedPage(html=await page.content(), url=page.url)
+
+    async def _ready_or_refused(self, page: Any, ready: str, refusal: asyncio.Event) -> None:
+        """Until ``ready`` is true in ``page``, or a request of it is refused."""
+        rendered = asyncio.ensure_future(page.wait_for_function(ready, timeout=self.timeout * 1000))
+        stop = asyncio.ensure_future(refusal.wait())
+        try:
+            await asyncio.wait({rendered, stop}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            stop.cancel()
+            if not rendered.done():
+                rendered.cancel()
+                await asyncio.gather(rendered, return_exceptions=True)
+        if not rendered.cancelled():
+            rendered.result()
 
     async def _route(
         self, route: Any, url: str, html: str | None, turned_away: set[int],
