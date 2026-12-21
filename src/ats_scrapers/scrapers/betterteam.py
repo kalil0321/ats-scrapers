@@ -125,7 +125,8 @@ class BetterteamScraper(SitemapPostingScraper):
         if "?" in url or "#" in url or path.count("/") != 1:
             return None
         slug = unquote(path[1:])
-        return None if slug in {"", ".", "..", "apply", "resumes", "cdn-cgi"} else slug
+        # The boards answer a slug that starts with a dot with their security check.
+        return None if not slug or slug.startswith(".") or slug in {"apply", "resumes", "cdn-cgi"} else slug
 
     def _fill(self, job: Job, posting: dict[str, Any], page: str, posting_id: str) -> None:
         fill_posting(job, posting, None)

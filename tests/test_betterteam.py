@@ -21,7 +21,7 @@ ROBOTS = f"{SITE}/robots.txt"
 SITEMAP = f"{SITE}/feed-static/sitemap.22ee0382-a989-462d-aa95-9f34df44ee3e.xml"
 BOARD_A = "https://zipstaff.betterteam.com"
 BOARD_B = "https://north-1.betterteam.com"
-PAGE_A = f"{BOARD_A}/.net-developer"
+PAGE_A = f"{BOARD_A}/net-developer"
 PAGE_B = f"{BOARD_B}/armed-security-o%EF%AC%83cer-ccw-required"
 LASTMOD = "2026-12-20T03:10:15Z"
 
@@ -57,7 +57,7 @@ def _page(**fields: object) -> str:
         "@type": "JobPosting",
         "title": ".Net Developer",
         "description": "<div><strong>Title:</strong> .Net Developer</div>",
-        "identifier": {"@type": "PropertyValue", "name": "ZipStaff Inc.", "value": ".net-developer"},
+        "identifier": {"@type": "PropertyValue", "name": "ZipStaff Inc.", "value": "net-developer"},
         "datePosted": "2026-12-20T02:11:57.505593Z",
         "employmentType": "CONTRACTOR",
         "hiringOrganization": {"@type": "Organization", "name": "ZipStaff Inc.", "sameAs": "https://zipstaff.com/"},
@@ -89,7 +89,7 @@ def test_reads_every_board_from_the_sitemap_named_in_robots_txt(httpx_mock: HTTP
     first, second = BetterteamScraper("ignored").fetch()
 
     assert [str(r.url) for r in httpx_mock.get_requests()][:2] == [ROBOTS, SITEMAP]
-    assert (str(first.url), first.ats_id) == (PAGE_A, "zipstaff.betterteam.com:.net-developer")
+    assert (str(first.url), first.ats_id) == (PAGE_A, "zipstaff.betterteam.com:net-developer")
     assert first.requisition_id is None
     assert (first.title, first.company) == (".Net Developer", "ZipStaff Inc.")
     assert str(first.company_website) == "https://zipstaff.com/"
@@ -121,9 +121,9 @@ def test_reads_each_feed_and_only_children_on_the_app_host_once(httpx_mock: HTTP
     httpx_mock.add_response(url=ROBOTS, text=f"Sitemap: {SITEMAP}\nSitemap: {other}\n")
     httpx_mock.add_response(url=SITEMAP, text=_index(child, f"{BOARD_A}/jobs.xml"))
     httpx_mock.add_response(url=child, text=_urlset(PAGE_A))
-    httpx_mock.add_response(url=other, text=_urlset(PAGE_A, f"{BOARD_B}/.net-developer", lastmod="2026-12-19"))
+    httpx_mock.add_response(url=other, text=_urlset(PAGE_A, f"{BOARD_B}/net-developer", lastmod="2026-12-19"))
     httpx_mock.add_response(url=PAGE_A, text=_page())
-    httpx_mock.add_response(url=f"{BOARD_B}/.net-developer", text=_page())
+    httpx_mock.add_response(url=f"{BOARD_B}/net-developer", text=_page())
 
     first, second = BetterteamScraper().fetch()
 
@@ -145,7 +145,7 @@ def test_only_posting_pages_are_read(httpx_mock: HTTPXMock) -> None:
         "https://-bad.betterteam.com/x", "https://other.com/x", "http://zipstaff.betterteam.com/x",
         f"{BOARD_A}:8443/x", f"{BOARD_A}/", f"{BOARD_A}/x/y", f"{BOARD_A}/x/apply", f"{BOARD_A}/apply",
         f"{BOARD_A}/resumes", f"{BOARD_A}/cdn-cgi", f"{BOARD_A}/x?q=1", f"{BOARD_A}/x#top",
-        f"{BOARD_A}:443/.net-developer",
+        f"{BOARD_A}:443/net-developer", f"{BOARD_A}/.net-developer", f"{BOARD_A}/%2Enet-developer",
     )
     httpx_mock.add_response(url=PAGE_A, text=_page())
 
@@ -199,7 +199,7 @@ def test_a_board_whose_robots_txt_keeps_a_posting_closed_fails_the_read(httpx_mo
 def _listed() -> Job:
     return Job(
         url=HttpUrl(PAGE_A), title="Developer", company="ZipStaff", ats_type=ATSType.BETTERTEAM,
-        ats_id="zipstaff.betterteam.com:.net-developer",
+        ats_id="zipstaff.betterteam.com:net-developer",
     )
 
 
