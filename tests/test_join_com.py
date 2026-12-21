@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import UTC, datetime
+from email.utils import format_datetime
 
 import pytest
 
-from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
+from ats_scrapers.exceptions import CompanyNotFoundError, NotModifiedError, ScraperError
 from ats_scrapers.scrapers import JoinComScraper
 
 GRAPHQL = "https://join.com/candidate-api/graphql"
@@ -336,10 +338,13 @@ def test_join_com_deleted_company_is_not_found(httpx_mock) -> None:
         JoinComScraper("gone").fetch()
 
 
-def _company_page_with_search(httpx_mock, total: int, filters: str = "{}") -> None:
+def _company_page_with_search(
+    httpx_mock, total: int, filters: str = "{}", headers: dict[str, str] | None = None
+) -> None:
     items = ",".join(json.dumps(_item(100 + n)) for n in range(min(total, 5)))
     httpx_mock.add_response(
         url="https://join.com/companies/acme",
+        headers=headers,
         text=(
             '<html><script>{"jobs":{"items":[' + items + '],"pagination":'
             '{"page":1,"pageCount":1,"pageSize":5,"perPage":5,"total":'
@@ -498,3 +503,65 @@ def test_join_com_workplace_type_is_kept(httpx_mock, workplace: object, expected
     [job] = _scraper().fetch()
 
     assert job.workplace_type == expected
+
+
+def _cached(seconds_ago: int) -> dict[str, str]:
+    return {"cf-cache-status": "HIT", "age": str(seconds_ago)}
+
+
+def _stamp(seconds_ago: int) -> dict[str, str]:
+    moment = datetime.fromtimestamp(time.time() - seconds_ago, UTC)
+    return {"last_modified": format_datetime(moment, usegmt=True)}
+
+
+def test_join_com_full_read_records_when_its_page_was_cached(httpx_mock) -> None:
+    _company_page_with_search(httpx_mock, 1, headers=_cached(86_400))
+    httpx_mock.add_response(method="POST", url=GRAPHQL, json=_listing([_item(100)]))
+    scraper = _scraper()
+
+    assert [job.ats_id for job in scraper.fetch()] == ["100"]
+
+    assert scraper.validators is not None
+    cached = datetime.strptime(scraper.validators["last_modified"], "%a, %d %b %Y %H:%M:%S GMT")
+    assert abs(cached.replace(tzinfo=UTC).timestamp() - (time.time() - 86_400)) < 5
+
+
+def test_join_com_page_cached_before_the_last_read_is_not_queried(httpx_mock) -> None:
+    _company_page_with_search(httpx_mock, 1, headers=_cached(86_400 + 4 * 3_600))
+    sent = _stamp(86_400)
+    scraper = JoinComScraper("acme", include_descriptions=False, validators=sent)
+
+    with pytest.raises(NotModifiedError):
+        scraper.fetch()
+
+    assert httpx_mock.get_requests(method="POST", url=GRAPHQL) == []
+    assert scraper.validators == sent
+
+
+@pytest.mark.parametrize("headers", [_cached(3_600), {"cf-cache-status": "MISS"}, {}])
+def test_join_com_page_refreshed_since_the_last_read_is_queried(httpx_mock, headers) -> None:
+    _company_page_with_search(httpx_mock, 1, headers=headers)
+    httpx_mock.add_response(method="POST", url=GRAPHQL, json=_listing([_item(100)]))
+    scraper = JoinComScraper("acme", include_descriptions=False, validators=_stamp(86_400))
+
+    assert [job.ats_id for job in scraper.fetch()] == ["100"]
+
+
+@pytest.mark.parametrize("headers", [_cached(60), {"cf-cache-status": "MISS"}])
+def test_join_com_page_cached_just_before_its_read_records_nothing(httpx_mock, headers) -> None:
+    # A fresh copy may be ahead of the jobs query: the next read queries again.
+    _company_page_with_search(httpx_mock, 1, headers=headers)
+    httpx_mock.add_response(method="POST", url=GRAPHQL, json=_listing([_item(100)]))
+    scraper = JoinComScraper("acme", include_descriptions=False, validators=_stamp(86_400))
+
+    scraper.fetch()
+
+    assert scraper.validators is None
+
+
+def test_join_com_page_counting_no_job_is_read_whole_with_validators(httpx_mock) -> None:
+    _company_page_with_search(httpx_mock, 0, headers=_cached(86_400 + 3_600))
+    scraper = JoinComScraper("acme", include_descriptions=False, validators=_stamp(86_400))
+
+    assert scraper.fetch() == []
+    assert httpx_mock.get_requests(method="POST", url=GRAPHQL) == []

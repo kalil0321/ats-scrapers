@@ -23,6 +23,13 @@ with its ``status``: ``ONLINE``, or ``ARCHIVED`` or ``OFFLINE`` with a
 ``closedAt`` once taken down, when the page answers 410 with a "no longer
 available" notice. A page under an older ``idParam`` redirects to the latest
 one.
+
+The company page is cached by Cloudflare, and join.com refreshes it whenever
+the company's jobs open, close or change; only the ad number in a job's URL
+moves without a refresh, and the older URL redirects. A board read again with
+``validators`` raises :class:`NotModifiedError` instead of querying
+``publicJobs`` while its page is the copy the last read saw: ``last_modified``
+is when that copy was cached (the answer's time less its ``Age``).
 """
 
 from __future__ import annotations
@@ -31,7 +38,9 @@ import asyncio
 import html as html_mod
 import json
 import re
+import time
 from datetime import UTC, datetime
+from email.utils import format_datetime, parsedate_to_datetime
 from typing import TYPE_CHECKING
 
 import httpx
@@ -39,6 +48,7 @@ import httpx
 from ats_scrapers.exceptions import (
     CompanyNotFoundError,
     DetailFetchError,
+    NotModifiedError,
     PostingClosedError,
     ScraperError,
 )
@@ -63,6 +73,11 @@ BASE_URL = "https://join.com"
 GRAPHQL_URL = f"{BASE_URL}/candidate-api/graphql"
 PAGE_SIZE = 100
 DETAIL_CONCURRENCY = 8
+# A copy cached this soon before a read may be ahead of what ``publicJobs``
+# gave it: the next read queries again.
+_SETTLE_SECONDS = 600
+# ``Age`` is in whole seconds and read at our clock: one copy seen twice.
+_SAME_COPY_SECONDS = 10
 
 # Category and employment type names are localized by this header.
 _GRAPHQL_HEADERS = {"content-language": "en-us"}
@@ -139,13 +154,21 @@ _SPACE_RE = re.compile(r"\s+")
 @ScraperRegistry.register(ATSType.JOIN_COM)
 class JoinComScraper(BaseScraper):
     ats = ATSType.JOIN_COM
+    conditional_reads = True
     # The website the company page names, read with the company id.
     _website: str | None = None
+    # When the company page read was cached, and when it was read.
+    _cached_at: float = 0.0
+    _read_at: float = 0.0
 
     async def afetch(self) -> list[Job]:
         async with self.make_fetcher() as fetch:
             self._website = None
             company_id, listed = await self._resolve_company(fetch)
+            if listed and _same_copy(self.validators, self._cached_at):
+                raise NotModifiedError(
+                    f"join.com: the page of {self.company_slug} is the copy the last read saw"
+                )
             items = [] if listed == 0 else await self._list_items(fetch, company_id)
             all_jobs = [self._parse_job(item) for item in items]
             with_company_website(all_jobs, self._website)
@@ -155,6 +178,10 @@ class JoinComScraper(BaseScraper):
                 await asyncio.gather(*(
                     self._enrich_with_detail(fetch, sem, j) for j in all_jobs
                 ))
+        settled = self._cached_at <= self._read_at - _SETTLE_SECONDS
+        self.validators = {"last_modified": format_datetime(
+            datetime.fromtimestamp(self._cached_at, UTC), usegmt=True
+        )} if settled else None
         return all_jobs
 
     def get_details(self, job: Job) -> Job:
@@ -251,6 +278,8 @@ class JoinComScraper(BaseScraper):
         response = await fetch.request(
             "GET", f"{BASE_URL}/companies/{self.company_slug}", handled={410}
         )
+        self._read_at = time.time()
+        self._cached_at = _cache_time(response.headers, self._read_at)
         # join.com answers 410 "Resource deleted" for a company it removed.
         if response.status_code == 410:
             raise CompanyNotFoundError(
@@ -444,6 +473,28 @@ def _page_job(page: str) -> dict[str, Any] | None:
     page_data = data.get("pageData") if isinstance(data, dict) else None
     item = page_data.get("job") if isinstance(page_data, dict) else None
     return item if isinstance(item, dict) else None
+
+
+def _cache_time(headers: dict[str, str], received: float) -> float:
+    """When Cloudflare cached the page answered at ``received``."""
+    lower = {name.lower(): value for name, value in headers.items()}
+    age = lower.get("age", "").strip()
+    if lower.get("cf-cache-status", "").upper() == "HIT" and age.isdigit():
+        return received - int(age)
+    return received
+
+
+def _same_copy(validators: dict[str, str] | None, cached_at: float) -> bool:
+    """Whether the page cached at ``cached_at`` is no newer than the copy
+    ``validators`` describe."""
+    stamp = (validators or {}).get("last_modified")
+    if not stamp:
+        return False
+    try:
+        last = parsedate_to_datetime(stamp).timestamp()
+    except (TypeError, ValueError):
+        return False
+    return cached_at <= last + _SAME_COPY_SECONDS
 
 
 def _company_url(body: str, start: int) -> str | None:
