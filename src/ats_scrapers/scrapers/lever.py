@@ -33,6 +33,7 @@ import httpx
 from ats_scrapers.exceptions import (
     CompanyNotFoundError,
     DetailFetchError,
+    NotModifiedError,
     PostingClosedError,
     ScraperError,
 )
@@ -146,6 +147,11 @@ class LeverScraper(BaseScraper):
         async with self.make_fetcher() as fetch:
             try:
                 response = await conditional_get(fetch, url, self.validators)
+            except NotModifiedError:
+                # Lever keeps listing the postings of a board whose page is
+                # closed: a listing kept from an earlier read is checked too.
+                await self._check_listed_board()
+                raise
             except CompanyNotFoundError as exc:
                 if self.region != DEFAULT_REGION:
                     raise
@@ -156,18 +162,19 @@ class LeverScraper(BaseScraper):
                     f"jobs.eu.lever.co needs region='eu')"
                 ) from exc
             payload = response.json()
-        if payload and await self._board_page_is_gone():
-            raise CompanyNotFoundError(
-                f"Lever still lists postings for {self.tenant!r}, "
-                f"but its board page is closed"
-            )
+        if payload:
+            await self._check_listed_board()
         jobs = [self._parse_job(item) for item in payload]
         self.validators = response_validators(response)
         return jobs
 
-    async def _board_page_is_gone(self) -> bool:
+    async def _check_listed_board(self) -> None:
         async with self.make_fetcher(retries=PAGE_CHECK_ATTEMPTS) as probe:
-            return await page_is_gone(probe, self._board_url())
+            if await page_is_gone(probe, self._board_url()):
+                raise CompanyNotFoundError(
+                    f"Lever still lists postings for {self.tenant!r}, "
+                    f"but its board page is closed"
+                )
 
     def _board_url(self, region: str | None = None) -> str:
         wanted = region or self.region
