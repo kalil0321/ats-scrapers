@@ -249,8 +249,8 @@ class JobsCzScraper(BaseScraper):
         self._career_pacer = HostPacer(CAREER_REQUESTS_PER_SECOND, key=lambda _host: "career")
 
     def get_description(self, job: Job) -> str | None:
-        """Reads the posting on its career site too. Raises when that page
-        refused this address or could not be rendered."""
+        """Reads the posting on its career site too. Raises when a page could
+        not be read, was refused or could not be rendered."""
         if not job.description:
             self._run_sync(self._enrich_descriptions([job], career_pages=True))
         return job.description
@@ -307,6 +307,9 @@ class JobsCzScraper(BaseScraper):
                 except _CareerRefusedError:
                     raise
                 except ScraperError as exc:
+                    # A failed read is not a posting without text.
+                    if career_pages:
+                        raise
                     log.debug("jobs.cz: no detail page for %s: %s", job.url, exc)
                     return
                 site = _career_site(url)

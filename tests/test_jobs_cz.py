@@ -880,6 +880,19 @@ def test_each_attempt_at_a_career_page_waits_for_the_pace(httpx_mock, pages) -> 
     assert paced == [site, site]
 
 
+def test_a_career_page_that_fails_every_attempt_fails_the_read(httpx_mock, pages) -> None:
+    scraper, (job,) = _listed(httpx_mock, "detail-27")
+    site = "https://acme.jobs.cz/detail-pozice?r=detail&id=detail-27"
+    httpx_mock.add_response(
+        url="https://www.jobs.cz/rpd/detail-27/", status_code=302, headers={"Location": site},
+    )
+    httpx_mock.add_response(url=site, status_code=503, is_reusable=True)
+
+    # Not a posting without text: it is read again later.
+    with pytest.raises(ScraperError):
+        scraper.get_description(job)
+
+
 def test_a_scraper_left_unclosed_is_collected_with_its_browser(httpx_mock, pages) -> None:
     import gc
     import weakref
