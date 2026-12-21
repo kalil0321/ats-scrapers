@@ -559,7 +559,7 @@ def test_join_com_old_copy_showing_other_jobs_is_queried(httpx_mock) -> None:
     assert [job.ats_id for job in scraper.fetch()] == ["100"]
 
 
-@pytest.mark.parametrize("headers", [_cached(60), {"cf-cache-status": "MISS"}])
+@pytest.mark.parametrize("headers", [_cached(60), _cached(3_600), {"cf-cache-status": "MISS"}])
 def test_join_com_page_cached_just_before_its_read_records_nothing(httpx_mock, headers) -> None:
     # A fresh copy may be ahead of the jobs query: the next read queries again.
     _company_page_with_search(httpx_mock, 1, headers=headers)

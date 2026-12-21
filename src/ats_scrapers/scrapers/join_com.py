@@ -78,8 +78,9 @@ GRAPHQL_URL = f"{BASE_URL}/candidate-api/graphql"
 PAGE_SIZE = 100
 DETAIL_CONCURRENCY = 8
 # A copy cached this soon before a read may be ahead of what ``publicJobs``
-# gave it: the next read queries again.
-_SETTLE_SECONDS = 600
+# gave it: the next read queries again. The page's total is no check, as it
+# also counts entries without a job (above the listing on most pages).
+_SETTLE_SECONDS = 7_200
 # ``Age`` is in whole seconds and read at our clock: one copy seen twice.
 _SAME_COPY_SECONDS = 10
 # A record stands this long after its read: a closure join.com would not
