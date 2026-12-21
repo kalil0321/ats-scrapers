@@ -7,6 +7,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- rexx systems job portals (`rexx`), on the employer's own host or a
+  `*.rexx-systems.com` / `*.rexx-recruitment.com` one: one JSON list request per
+  portal, descriptions from each job page's schema.org posting, and a seed
+  catalogue of 571 portals.
 - Paycor Recruiting (formerly Newton Software) Atom job feeds (`paycor`) on
   `recruitingbypaycor.com/career/CareerAtomFeed.action?clientId={client_id}`,
   with full descriptions, Newton location/department/salary metadata, employer
