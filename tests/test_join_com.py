@@ -565,3 +565,33 @@ def test_join_com_page_counting_no_job_is_read_whole_with_validators(httpx_mock)
 
     assert scraper.fetch() == []
     assert httpx_mock.get_requests(method="POST", url=GRAPHQL) == []
+
+
+def test_join_com_read_short_of_null_entries_records_nothing(httpx_mock) -> None:
+    # The search index was out of sync: the next read queries again.
+    _company_page_with_search(httpx_mock, 2, headers=_cached(86_400))
+    httpx_mock.add_response(method="POST", url=GRAPHQL, json=_listing([_item(100), None]))
+    scraper = _scraper()
+
+    assert [job.ats_id for job in scraper.fetch()] == ["100"]
+    assert scraper.validators is None
+
+
+def test_join_com_page_counting_jobs_the_query_does_not_give_records_nothing(httpx_mock) -> None:
+    _company_page_with_search(httpx_mock, 1, headers=_cached(86_400))
+    httpx_mock.add_response(method="POST", url=GRAPHQL, json=_listing([], row_count=0))
+    scraper = _scraper()
+
+    assert scraper.fetch() == []
+    assert scraper.validators is None
+
+
+@pytest.mark.parametrize("status", [200, 429])
+def test_join_com_read_whose_job_page_failed_records_nothing(httpx_mock, status) -> None:
+    _company_page_with_search(httpx_mock, 1, headers=_cached(86_400))
+    httpx_mock.add_response(method="POST", url=GRAPHQL, json=_listing([_item(100)]))
+    httpx_mock.add_response(url="https://join.com/companies/acme/jobs/100-designer", status_code=status, text="<html></html>")
+    scraper = JoinComScraper("acme")
+
+    assert [job.ats_id for job in scraper.fetch()] == ["100"]
+    assert (scraper.validators is not None) == (status == 200)

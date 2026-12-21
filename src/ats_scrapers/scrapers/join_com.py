@@ -160,10 +160,13 @@ class JoinComScraper(BaseScraper):
     # When the company page read was cached, and when it was read.
     _cached_at: float = 0.0
     _read_at: float = 0.0
+    # Whether the listing dropped null entries of an out-of-sync search index.
+    _dropped: bool = False
 
     async def afetch(self) -> list[Job]:
         async with self.make_fetcher() as fetch:
             self._website = None
+            self._dropped = False
             company_id, listed = await self._resolve_company(fetch)
             if listed and _same_copy(self.validators, self._cached_at):
                 raise NotModifiedError(
@@ -173,15 +176,18 @@ class JoinComScraper(BaseScraper):
             all_jobs = [self._parse_job(item) for item in items]
             with_company_website(all_jobs, self._website)
 
+            described = True
             if self.include_descriptions and all_jobs:
                 sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
-                await asyncio.gather(*(
+                described = all(await asyncio.gather(*(
                     self._enrich_with_detail(fetch, sem, j) for j in all_jobs
-                ))
+                )))
+        # Only a whole read stands for its page copy: a short one is read again.
+        whole = described and not self._dropped and (bool(all_jobs) or not listed)
         settled = self._cached_at <= self._read_at - _SETTLE_SECONDS
         self.validators = {"last_modified": format_datetime(
             datetime.fromtimestamp(self._cached_at, UTC), usegmt=True
-        )} if settled else None
+        )} if whole and settled else None
         return all_jobs
 
     def get_details(self, job: Job) -> Job:
@@ -254,10 +260,10 @@ class JoinComScraper(BaseScraper):
         fetch: Fetcher,
         sem: asyncio.Semaphore,
         job: Job,
-    ) -> None:
+    ) -> bool:
         """Per-job detail fetch — pull JSON-LD (description, salary,
         remote flag) from each job page. Best-effort: any error keeps
-        the listing-derived row."""
+        the listing-derived row, and returns False."""
         async with sem:
             try:
                 response = await fetch.request(
@@ -267,10 +273,11 @@ class JoinComScraper(BaseScraper):
                     handled=_DETAIL_HANDLED,
                 )
             except ScraperError:
-                return
+                return False
         if response.status_code != 200:
-            return
+            return False
         _apply_jsonld_to_job(job, response.text)
+        return True
 
     async def _resolve_company(self, fetch: Fetcher) -> tuple[str, int | None]:
         """The company id, and the number of jobs its page counts (None when
@@ -355,6 +362,7 @@ class JoinComScraper(BaseScraper):
                 headers=_GRAPHQL_HEADERS,
             )
             items, raw_len, page_count, row_count = self._read_listing(body)
+            self._dropped = self._dropped or len(items) < raw_len
             for item in items:
                 by_id.setdefault(str(item["id"]), item)
             if page >= page_count:
