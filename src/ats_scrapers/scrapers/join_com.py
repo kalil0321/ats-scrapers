@@ -23,15 +23,28 @@ with its ``status``: ``ONLINE``, or ``ARCHIVED`` or ``OFFLINE`` with a
 ``closedAt`` once taken down, when the page answers 410 with a "no longer
 available" notice. A page under an older ``idParam`` redirects to the latest
 one.
+
+The company page is cached by Cloudflare, and join.com refreshes it whenever
+the company's jobs open, close or change; only the ad number in a job's URL
+moves without a refresh, and the older URL redirects. A board read again with
+``validators`` raises :class:`NotModifiedError` instead of querying
+``publicJobs`` while its page is the copy the last read saw: ``last_modified``
+is when that copy was cached (the answer's time less its ``Age``), ``etag`` a
+hash of the jobs and total its search shows, with the read's time. Only a
+whole read records them, and they stand for a day: a closure join.com would
+not refresh the page for still shows within one.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import html as html_mod
 import json
 import re
+import time
 from datetime import UTC, datetime
+from email.utils import format_datetime, parsedate_to_datetime
 from typing import TYPE_CHECKING
 
 import httpx
@@ -39,6 +52,7 @@ import httpx
 from ats_scrapers.exceptions import (
     CompanyNotFoundError,
     DetailFetchError,
+    NotModifiedError,
     PostingClosedError,
     ScraperError,
 )
@@ -63,6 +77,15 @@ BASE_URL = "https://join.com"
 GRAPHQL_URL = f"{BASE_URL}/candidate-api/graphql"
 PAGE_SIZE = 100
 DETAIL_CONCURRENCY = 8
+# A copy cached this soon before a read may be ahead of what ``publicJobs``
+# gave it: the next read queries again. The page's total is no check, as it
+# also counts entries without a job (above the listing on most pages).
+_SETTLE_SECONDS = 7_200
+# ``Age`` is in whole seconds and read at our clock: one copy seen twice.
+_SAME_COPY_SECONDS = 10
+# A record stands this long after its read: a closure join.com would not
+# refresh the page for still shows within a day.
+_RECORD_SECONDS = 86_400
 
 # Category and employment type names are localized by this header.
 _GRAPHQL_HEADERS = {"content-language": "en-us"}
@@ -125,6 +148,7 @@ _SEARCH_RE = re.compile(
     re.DOTALL,
 )
 _TOTAL_RE = re.compile(r'"total"\s*:\s*(\d+)')
+_SEARCH_ITEMS_RE = re.compile(r'"jobs"\s*:\s*\{\s*"items"\s*:\s*\[(.*?)\]\s*,\s*"pagination"', re.DOTALL)
 _PAGE_DATA_RE = re.compile(
     r'<script[^>]*\bid=["\']island-page-data["\'][^>]*>(.*?)</script\s*>', re.DOTALL
 )
@@ -139,22 +163,52 @@ _SPACE_RE = re.compile(r"\s+")
 @ScraperRegistry.register(ATSType.JOIN_COM)
 class JoinComScraper(BaseScraper):
     ats = ATSType.JOIN_COM
+    conditional_reads = True
     # The website the company page names, read with the company id.
     _website: str | None = None
+    # When the company page read was cached, and when it was read.
+    _cached_at: float = 0.0
+    _read_at: float = 0.0
+    # What the company page's search shows: its first jobs and their total.
+    _search: str | None = None
+    # The ids of those first jobs, None when they cannot be read.
+    _shown: set[str] | None = None
+    # Whether the listing came back short: null entries of an out-of-sync
+    # search index, or a job repeated across offset pages that moved.
+    _short: bool = False
 
     async def afetch(self) -> list[Job]:
         async with self.make_fetcher() as fetch:
             self._website = None
+            self._short = False
             company_id, listed = await self._resolve_company(fetch)
+            tag = _search_tag(self._search, self.include_descriptions)
+            if listed and _same_copy(self.validators, self._cached_at, tag, self._read_at):
+                raise NotModifiedError(
+                    f"join.com: the page of {self.company_slug} is the copy the last read saw"
+                )
             items = [] if listed == 0 else await self._list_items(fetch, company_id)
             all_jobs = [self._parse_job(item) for item in items]
             with_company_website(all_jobs, self._website)
 
+            described = True
             if self.include_descriptions and all_jobs:
                 sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
-                await asyncio.gather(*(
+                described = all(await asyncio.gather(*(
                     self._enrich_with_detail(fetch, sem, j) for j in all_jobs
-                ))
+                )))
+        # Only a whole read stands for its page copy: a short one is read again.
+        # The page's total also counts entries without a job, its first jobs do not.
+        read = {job.ats_id for job in all_jobs}
+        whole = (
+            described and not self._short and (bool(all_jobs) or not listed)
+            and self._shown is not None and self._shown <= read
+        )
+        settled = self._cached_at <= self._read_at - _SETTLE_SECONDS
+        self.validators = {
+            "last_modified": format_datetime(datetime.fromtimestamp(self._cached_at, UTC), usegmt=True),
+            "etag": f'{tag[:-1]}@{int(self._read_at)}"' if tag else None,
+        } if whole and settled and self._search else None
         return all_jobs
 
     def get_details(self, job: Job) -> Job:
@@ -227,10 +281,10 @@ class JoinComScraper(BaseScraper):
         fetch: Fetcher,
         sem: asyncio.Semaphore,
         job: Job,
-    ) -> None:
+    ) -> bool:
         """Per-job detail fetch — pull JSON-LD (description, salary,
         remote flag) from each job page. Best-effort: any error keeps
-        the listing-derived row."""
+        the listing-derived row, and returns False."""
         async with sem:
             try:
                 response = await fetch.request(
@@ -240,10 +294,10 @@ class JoinComScraper(BaseScraper):
                     handled=_DETAIL_HANDLED,
                 )
             except ScraperError:
-                return
+                return False
         if response.status_code != 200:
-            return
-        _apply_jsonld_to_job(job, response.text)
+            return False
+        return _apply_jsonld_to_job(job, response.text)
 
     async def _resolve_company(self, fetch: Fetcher) -> tuple[str, int | None]:
         """The company id, and the number of jobs its page counts (None when
@@ -251,6 +305,11 @@ class JoinComScraper(BaseScraper):
         response = await fetch.request(
             "GET", f"{BASE_URL}/companies/{self.company_slug}", handled={410}
         )
+        self._read_at = time.time()
+        self._cached_at = _cache_time(response.headers, self._read_at)
+        search = _SEARCH_RE.search(response.text)
+        self._search = _SPACE_RE.sub("", search.group(0)) if search else None
+        self._shown = _shown_ids(search.group(0)) if search else None
         # join.com answers 410 "Resource deleted" for a company it removed.
         if response.status_code == 410:
             raise CompanyNotFoundError(
@@ -326,7 +385,9 @@ class JoinComScraper(BaseScraper):
                 headers=_GRAPHQL_HEADERS,
             )
             items, raw_len, page_count, row_count = self._read_listing(body)
+            self._short = self._short or len(items) < raw_len
             for item in items:
+                self._short = self._short or str(item["id"]) in by_id
                 by_id.setdefault(str(item["id"]), item)
             if page >= page_count:
                 break
@@ -446,6 +507,54 @@ def _page_job(page: str) -> dict[str, Any] | None:
     return item if isinstance(item, dict) else None
 
 
+def _cache_time(headers: dict[str, str], received: float) -> float:
+    """When Cloudflare cached the page answered at ``received``."""
+    lower = {name.lower(): value for name, value in headers.items()}
+    age = lower.get("age", "").strip()
+    if lower.get("cf-cache-status", "").upper() == "HIT" and age.isdigit():
+        return received - int(age)
+    return received
+
+
+def _shown_ids(search: str) -> set[str] | None:
+    """The ids of the jobs a page search shows, None when it cannot be read."""
+    items = _SEARCH_ITEMS_RE.match(search)
+    try:
+        shown = json.loads(f"[{items.group(1)}]") if items else None
+    except ValueError:
+        return None
+    if not isinstance(shown, list):
+        return None
+    return {str(item["id"]) for item in shown if isinstance(item, dict) and "id" in item}
+
+
+def _search_tag(search: str | None, described: bool) -> str | None:
+    """What the page search shows, and whether the read also took the job pages."""
+    if search is None:
+        return None
+    mode = "described" if described else "listed"
+    return f'W/"join-search:{mode}:{hashlib.sha256(search.encode()).hexdigest()[:16]}"'
+
+
+def _same_copy(
+    validators: dict[str, str] | None, cached_at: float, tag: str | None, now: float
+) -> bool:
+    """Whether the page cached at ``cached_at`` is no newer than the copy
+    ``validators`` describe, its search tagged ``tag`` as then, in a record
+    under a day old."""
+    stamp = (validators or {}).get("last_modified")
+    recorded, _, read_at = ((validators or {}).get("etag") or "").rpartition("@")
+    if not stamp or tag is None or recorded != tag[:-1] or not read_at[:-1].isdigit():
+        return False
+    if now - int(read_at[:-1]) >= _RECORD_SECONDS:
+        return False
+    try:
+        last = parsedate_to_datetime(stamp).timestamp()
+    except (TypeError, ValueError):
+        return False
+    return cached_at <= last + _SAME_COPY_SECONDS
+
+
 def _company_url(body: str, start: int) -> str | None:
     """The website of the company object at ``start`` (its ``"company"`` key)."""
     brace = body.find("{", start)
@@ -457,7 +566,7 @@ def _company_url(body: str, start: int) -> str | None:
     return url if isinstance(url, str) else None
 
 
-def _apply_jsonld_to_job(job: Job, html_text: str) -> None:
+def _apply_jsonld_to_job(job: Job, html_text: str) -> bool:
     """Hydrate ``job`` from the ``JobPosting`` JSON-LD on a join.com detail page.
 
     join.com renders one LD block per detail page with:
@@ -467,10 +576,12 @@ def _apply_jsonld_to_job(job: Job, html_text: str) -> None:
     * ``baseSalary`` — ``MonetaryAmount`` with ``min/maxValue`` + ``unitText``.
     * ``jobLocationType`` — ``"TELECOMMUTE"`` for remote roles.
     * ``directApply`` — boolean (informational, kept in raw).
+
+    Returns whether the page had the block.
     """
     posting = _find_job_posting(html_text)
     if posting is None:
-        return
+        return False
 
     if not job.description:
         desc = posting.get("description")
@@ -500,6 +611,7 @@ def _apply_jsonld_to_job(job: Job, html_text: str) -> None:
             job.salary_period = period  # type: ignore[assignment]
         if summary and not job.salary_summary:
             job.salary_summary = summary
+    return True
 
 
 def _find_job_posting(html_text: str) -> dict | None:

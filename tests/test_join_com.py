@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import UTC, datetime
 
 import pytest
 
-from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
+from ats_scrapers.exceptions import CompanyNotFoundError, NotModifiedError, ScraperError
 from ats_scrapers.scrapers import JoinComScraper
 
 GRAPHQL = "https://join.com/candidate-api/graphql"
@@ -336,10 +337,13 @@ def test_join_com_deleted_company_is_not_found(httpx_mock) -> None:
         JoinComScraper("gone").fetch()
 
 
-def _company_page_with_search(httpx_mock, total: int, filters: str = "{}") -> None:
+def _company_page_with_search(
+    httpx_mock, total: int, filters: str = "{}", headers: dict[str, str] | None = None
+) -> None:
     items = ",".join(json.dumps(_item(100 + n)) for n in range(min(total, 5)))
     httpx_mock.add_response(
         url="https://join.com/companies/acme",
+        headers=headers,
         text=(
             '<html><script>{"jobs":{"items":[' + items + '],"pagination":'
             '{"page":1,"pageCount":1,"pageSize":5,"perPage":5,"total":'
@@ -498,3 +502,160 @@ def test_join_com_workplace_type_is_kept(httpx_mock, workplace: object, expected
     [job] = _scraper().fetch()
 
     assert job.workplace_type == expected
+
+
+def _cached(seconds_ago: int) -> dict[str, str]:
+    return {"cf-cache-status": "HIT", "age": str(seconds_ago)}
+
+
+def _recorded(httpx_mock, total: int = 1, seconds_ago: int = 86_400) -> dict[str, str]:
+    """The validators of a full read of a page cached ``seconds_ago``."""
+    _company_page_with_search(httpx_mock, total, headers=_cached(seconds_ago))
+    httpx_mock.add_response(method="POST", url=GRAPHQL, json=_listing([_item(100 + n) for n in range(total)]))
+    scraper = _scraper()
+    scraper.fetch()
+    assert scraper.validators is not None
+    return scraper.validators
+
+
+def test_join_com_full_read_records_when_its_page_was_cached(httpx_mock) -> None:
+    validators = _recorded(httpx_mock)
+
+    cached = datetime.strptime(validators["last_modified"], "%a, %d %b %Y %H:%M:%S GMT")
+    assert abs(cached.replace(tzinfo=UTC).timestamp() - (time.time() - 86_400)) < 5
+    assert validators["etag"].startswith('W/"join-search:listed:')
+
+
+def test_join_com_page_cached_before_the_last_read_is_not_queried(httpx_mock) -> None:
+    sent = _recorded(httpx_mock)
+    _company_page_with_search(httpx_mock, 1, headers=_cached(86_400 + 4 * 3_600))
+    scraper = JoinComScraper("acme", include_descriptions=False, validators=sent)
+
+    with pytest.raises(NotModifiedError):
+        scraper.fetch()
+
+    assert len(httpx_mock.get_requests(method="POST", url=GRAPHQL)) == 1
+    assert scraper.validators == sent
+
+
+@pytest.mark.parametrize("headers", [_cached(3_600), {"cf-cache-status": "MISS"}, {}])
+def test_join_com_page_refreshed_since_the_last_read_is_queried(httpx_mock, headers) -> None:
+    sent = _recorded(httpx_mock)
+    _company_page_with_search(httpx_mock, 1, headers=headers)
+    httpx_mock.add_response(method="POST", url=GRAPHQL, json=_listing([_item(100)]))
+    scraper = JoinComScraper("acme", include_descriptions=False, validators=sent)
+
+    assert [job.ats_id for job in scraper.fetch()] == ["100"]
+    assert len(httpx_mock.get_requests(method="POST", url=GRAPHQL)) == 2
+
+
+def test_join_com_old_copy_showing_other_jobs_is_queried(httpx_mock) -> None:
+    # The Age says the copy is old, but its search shows other jobs.
+    sent = _recorded(httpx_mock, total=2)
+    _company_page_with_search(httpx_mock, 1, headers=_cached(86_400 + 3_600))
+    httpx_mock.add_response(method="POST", url=GRAPHQL, json=_listing([_item(100)]))
+    scraper = JoinComScraper("acme", include_descriptions=False, validators=sent)
+
+    assert [job.ats_id for job in scraper.fetch()] == ["100"]
+
+
+@pytest.mark.parametrize("headers", [_cached(60), _cached(3_600), {"cf-cache-status": "MISS"}])
+def test_join_com_page_cached_just_before_its_read_records_nothing(httpx_mock, headers) -> None:
+    # A fresh copy may be ahead of the jobs query: the next read queries again.
+    _company_page_with_search(httpx_mock, 1, headers=headers)
+    httpx_mock.add_response(method="POST", url=GRAPHQL, json=_listing([_item(100)]))
+    scraper = _scraper()
+
+    scraper.fetch()
+
+    assert scraper.validators is None
+
+
+def test_join_com_page_counting_no_job_is_read_whole_with_validators(httpx_mock) -> None:
+    sent = _recorded(httpx_mock)
+    _company_page_with_search(httpx_mock, 0, headers=_cached(86_400 + 3_600))
+    scraper = JoinComScraper("acme", include_descriptions=False, validators=sent)
+
+    assert scraper.fetch() == []
+    assert len(httpx_mock.get_requests(method="POST", url=GRAPHQL)) == 1
+
+
+def test_join_com_read_short_of_null_entries_records_nothing(httpx_mock) -> None:
+    # The search index was out of sync: the next read queries again.
+    _company_page_with_search(httpx_mock, 2, headers=_cached(86_400))
+    httpx_mock.add_response(method="POST", url=GRAPHQL, json=_listing([_item(100), None]))
+    scraper = _scraper()
+
+    assert [job.ats_id for job in scraper.fetch()] == ["100"]
+    assert scraper.validators is None
+
+
+def test_join_com_read_repeating_a_job_across_pages_records_nothing(httpx_mock) -> None:
+    # A job came in between the pages: one shifted out of both.
+    _company_page_with_search(httpx_mock, 3, headers=_cached(86_400))
+    for items in ([_item(100), _item(101)], [_item(101)]):
+        httpx_mock.add_response(method="POST", url=GRAPHQL, json=_listing(items, page_count=2, row_count=3))
+    scraper = _scraper()
+
+    assert [job.ats_id for job in scraper.fetch()] == ["100", "101"]
+    assert scraper.validators is None
+
+
+def test_join_com_page_counting_jobs_the_query_does_not_give_records_nothing(httpx_mock) -> None:
+    _company_page_with_search(httpx_mock, 1, headers=_cached(86_400))
+    httpx_mock.add_response(method="POST", url=GRAPHQL, json=_listing([], row_count=0))
+    scraper = _scraper()
+
+    assert scraper.fetch() == []
+    assert scraper.validators is None
+
+
+POSTING_PAGE = '<html><script type="application/ld+json">{"@type": "JobPosting", "description": "Design."}</script></html>'
+
+
+@pytest.mark.parametrize(
+    ("status", "text", "recorded"),
+    [(200, POSTING_PAGE, True), (200, "<html></html>", False), (429, "", False)],
+)
+def test_join_com_read_whose_job_page_failed_records_nothing(httpx_mock, status, text, recorded) -> None:
+    _company_page_with_search(httpx_mock, 1, headers=_cached(86_400))
+    httpx_mock.add_response(method="POST", url=GRAPHQL, json=_listing([_item(100)]))
+    httpx_mock.add_response(url="https://join.com/companies/acme/jobs/100-designer", status_code=status, text=text)
+    scraper = JoinComScraper("acme")
+
+    assert [job.ats_id for job in scraper.fetch()] == ["100"]
+    assert (scraper.validators is not None) == recorded
+
+
+def test_join_com_read_missing_a_job_its_page_shows_records_nothing(httpx_mock) -> None:
+    # The page shows a job the query does not give yet: the next read queries again.
+    _company_page_with_search(httpx_mock, 2, headers=_cached(86_400))
+    httpx_mock.add_response(method="POST", url=GRAPHQL, json=_listing([_item(100)]))
+    scraper = _scraper()
+
+    assert [job.ats_id for job in scraper.fetch()] == ["100"]
+    assert scraper.validators is None
+
+
+def test_join_com_read_with_descriptions_queries_a_listing_only_record(httpx_mock) -> None:
+    # A listing-only read took no job page: its record does not stand for one that does.
+    sent = _recorded(httpx_mock)
+    _company_page_with_search(httpx_mock, 1, headers=_cached(86_400 + 3_600))
+    httpx_mock.add_response(method="POST", url=GRAPHQL, json=_listing([_item(100)]))
+    httpx_mock.add_response(url="https://join.com/companies/acme/jobs/100-designer", text=POSTING_PAGE)
+    scraper = JoinComScraper("acme", validators=sent)
+
+    assert [job.ats_id for job in scraper.fetch()] == ["100"]
+
+
+def test_join_com_record_older_than_a_day_is_queried(httpx_mock) -> None:
+    # A closure join.com would not refresh the page for still shows within a day.
+    sent = _recorded(httpx_mock)
+    tag, _, _ = sent["etag"].rpartition("@")
+    old = {**sent, "etag": f'{tag}@{int(time.time()) - 86_400 - 60}"'}
+    _company_page_with_search(httpx_mock, 1, headers=_cached(86_400 + 3_600))
+    httpx_mock.add_response(method="POST", url=GRAPHQL, json=_listing([_item(100)]))
+    scraper = JoinComScraper("acme", include_descriptions=False, validators=old)
+
+    assert [job.ats_id for job in scraper.fetch()] == ["100"]
+    assert scraper.validators is not None and scraper.validators["etag"] != old["etag"]
