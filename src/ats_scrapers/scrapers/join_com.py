@@ -30,9 +30,9 @@ moves without a refresh, and the older URL redirects. A board read again with
 ``validators`` raises :class:`NotModifiedError` instead of querying
 ``publicJobs`` while its page is the copy the last read saw: ``last_modified``
 is when that copy was cached (the answer's time less its ``Age``), ``etag`` a
-hash of the jobs and total its search shows. Only a whole read records them,
-and they describe the listing alone: a caller still reads whole now and then
-for a closure join.com would not refresh the page for.
+hash of the jobs and total its search shows, with the read's time. Only a
+whole read records them, and they stand for a day: a closure join.com would
+not refresh the page for still shows within one.
 """
 
 from __future__ import annotations
@@ -82,6 +82,9 @@ DETAIL_CONCURRENCY = 8
 _SETTLE_SECONDS = 600
 # ``Age`` is in whole seconds and read at our clock: one copy seen twice.
 _SAME_COPY_SECONDS = 10
+# A record stands this long after its read: a closure join.com would not
+# refresh the page for still shows within a day.
+_RECORD_SECONDS = 86_400
 
 # Category and employment type names are localized by this header.
 _GRAPHQL_HEADERS = {"content-language": "en-us"}
@@ -179,7 +182,7 @@ class JoinComScraper(BaseScraper):
             self._short = False
             company_id, listed = await self._resolve_company(fetch)
             tag = _search_tag(self._search, self.include_descriptions)
-            if listed and _same_copy(self.validators, self._cached_at, tag):
+            if listed and _same_copy(self.validators, self._cached_at, tag, self._read_at):
                 raise NotModifiedError(
                     f"join.com: the page of {self.company_slug} is the copy the last read saw"
                 )
@@ -203,7 +206,7 @@ class JoinComScraper(BaseScraper):
         settled = self._cached_at <= self._read_at - _SETTLE_SECONDS
         self.validators = {
             "last_modified": format_datetime(datetime.fromtimestamp(self._cached_at, UTC), usegmt=True),
-            "etag": tag,
+            "etag": f'{tag[:-1]}@{int(self._read_at)}"' if tag else None,
         } if whole and settled and self._search else None
         return all_jobs
 
@@ -532,11 +535,17 @@ def _search_tag(search: str | None, described: bool) -> str | None:
     return f'W/"join-search:{mode}:{hashlib.sha256(search.encode()).hexdigest()[:16]}"'
 
 
-def _same_copy(validators: dict[str, str] | None, cached_at: float, tag: str | None) -> bool:
+def _same_copy(
+    validators: dict[str, str] | None, cached_at: float, tag: str | None, now: float
+) -> bool:
     """Whether the page cached at ``cached_at`` is no newer than the copy
-    ``validators`` describe, its search tagged ``tag`` as then."""
+    ``validators`` describe, its search tagged ``tag`` as then, in a record
+    under a day old."""
     stamp = (validators or {}).get("last_modified")
-    if not stamp or tag is None or (validators or {}).get("etag") != tag:
+    recorded, _, read_at = ((validators or {}).get("etag") or "").rpartition("@")
+    if not stamp or tag is None or recorded != tag[:-1] or not read_at[:-1].isdigit():
+        return False
+    if now - int(read_at[:-1]) >= _RECORD_SECONDS:
         return False
     try:
         last = parsedate_to_datetime(stamp).timestamp()

@@ -646,3 +646,16 @@ def test_join_com_read_with_descriptions_queries_a_listing_only_record(httpx_moc
     scraper = JoinComScraper("acme", validators=sent)
 
     assert [job.ats_id for job in scraper.fetch()] == ["100"]
+
+
+def test_join_com_record_older_than_a_day_is_queried(httpx_mock) -> None:
+    # A closure join.com would not refresh the page for still shows within a day.
+    sent = _recorded(httpx_mock)
+    tag, _, _ = sent["etag"].rpartition("@")
+    old = {**sent, "etag": f'{tag}@{int(time.time()) - 86_400 - 60}"'}
+    _company_page_with_search(httpx_mock, 1, headers=_cached(86_400 + 3_600))
+    httpx_mock.add_response(method="POST", url=GRAPHQL, json=_listing([_item(100)]))
+    scraper = JoinComScraper("acme", include_descriptions=False, validators=old)
+
+    assert [job.ats_id for job in scraper.fetch()] == ["100"]
+    assert scraper.validators is not None and scraper.validators["etag"] != old["etag"]
