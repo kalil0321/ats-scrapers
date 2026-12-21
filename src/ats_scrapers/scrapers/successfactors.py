@@ -38,6 +38,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import html
+import itertools
 import os
 import re
 import socket
@@ -796,11 +797,13 @@ def _legacy_row_location(page: str, requisition_id: str) -> tuple[str, str | Non
         if (value := html.unescape(raw).strip())
     ]
     for value in values:
-        parts = value.split("-", 3)
+        parts = value.split("-")
         if len(parts) < 3:
             continue
-        code, region, city = parts[:3]
-        city = city.strip()
+        code, region, *rest = parts
+        # The city ends where the street address starts with its number.
+        city_parts = list(itertools.takewhile(lambda part: not part.strip()[:1].isdigit(), rest))
+        city = "-".join(city_parts).strip()
         # The country lookup also accepts names and aliases.
         if code.upper() in ISO3_TO_ISO2 and region.isalnum() and city:
             return f"{city}, {region}", country_from_name(code, alpha3=True)
