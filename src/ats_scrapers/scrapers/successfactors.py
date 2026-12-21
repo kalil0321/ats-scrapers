@@ -38,6 +38,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import html
+import itertools
 import os
 import re
 import socket
@@ -63,6 +64,7 @@ from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
 from ats_scrapers.scrapers._engagement import engagement_from_label
 from ats_scrapers.scrapers._job_places import (
+    ISO3_TO_ISO2,
     US_STATE_CODES,
     country_from_name,
     job_location,
@@ -662,14 +664,21 @@ class SuccessFactorsScraper(BaseScraper):
         return detail
 
     def get_description(self, job: Job) -> str | None:
-        """The listing's description, else the one on the job's page;
-        ``None`` when the page cannot be read or the posting is closed."""
+        """Return the listing or page text, or ``None`` for a closed or unreadable page.
+        A page read fills in any missing location, country or posting date on ``job``."""
         if job.description:
             return job.description
         try:
-            return self.get_details(job).description
+            detail = self.get_details(job)
         except (DetailFetchError, PostingClosedError):
             return None
+        if job.location is None and detail.location:
+            job.location = detail.location
+        if job.country_iso is None and detail.country_iso:
+            job.country_iso = detail.country_iso
+        if job.posted_at is None and detail.posted_at:
+            job.posted_at = detail.posted_at
+        return detail.description
 
     def _detail_response(self, url: str) -> httpx.Response:
         """GET one job page without following redirects.
@@ -719,11 +728,9 @@ class SuccessFactorsScraper(BaseScraper):
         title = re.sub(rf"\s*\({re.escape(requisition_id)}\)$", "", title)
         title = title.split(": ", 1)[-1]
         job.title, title_location = _split_legacy_title_location(title)
-        row_location = _legacy_row_location(page, requisition_id)
+        row_location, row_country = _legacy_row_location(page, requisition_id) or (None, None)
         job.location = title_location or row_location or job.location
-        job.country_iso = (
-            label_country(title_location) or label_country(row_location) or job.country_iso
-        )
+        job.country_iso = label_country(title_location) or row_country or job.country_iso
         job.company = self.company_name or job.company
         job.ats_id = job.ats_id or f"{company_id}:{requisition_id}"
         job.requisition_id = requisition_id
@@ -779,14 +786,32 @@ def _apply_site_page(job: Job, url: str, response: httpx.Response) -> None:
         job.ats_id = urlparse(url).path.rstrip("/").rsplit("/", 1)[-1] or None
 
 
-def _legacy_row_location(page: str, requisition_id: str) -> str | None:
-    """The place in a legacy page's requisition row, the first bold value after
-    the requisition id: ``<b>29113</b> - Posted <b id=...></b> - <b>Peoria, AZ</b>``."""
+def _legacy_row_location(page: str, requisition_id: str) -> tuple[str, str | None] | None:
+    """The place and country in a requisition row whose fields vary by employer."""
     row = re.search(rf"<b>\s*{re.escape(requisition_id)}\s*</b>(.*?)</div>", page, re.DOTALL)
     if row is None:
         return None
-    values = (_first_text(html.unescape(v)) for v in re.findall(r"<b>([^<]*)</b>", row[1]))
-    return next((v for v in values if v), None)
+    values = [
+        value
+        for raw in re.findall(r"<b>([^<]*)</b>", row[1])
+        if (value := html.unescape(raw).strip())
+    ]
+    for value in values:
+        parts = value.split("-")
+        if len(parts) < 3:
+            continue
+        code, region, *rest = parts
+        # The city ends where the street address starts with its number.
+        city_parts = list(itertools.takewhile(lambda part: not part.strip()[:1].isdigit(), rest))
+        city = "-".join(city_parts).strip()
+        # The country lookup also accepts names and aliases.
+        if code.upper() in ISO3_TO_ISO2 and region.isalnum() and city:
+            return f"{city}, {region}", country_from_name(code, alpha3=True)
+    for value in values:
+        country = label_country(value)
+        if country or "," in value:
+            return value, country
+    return (values[0], None) if len(values) == 1 else None
 
 
 def _page_text(value: str | None) -> str | None:

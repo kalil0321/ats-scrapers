@@ -36,6 +36,9 @@ LEGACY_LIVE_URL = (
 LEGACY_CLOSED_URL = (
     "https://career8.successfactors.com/sfcareer/jobreqcareer?jobId=29023&company=amkor"
 )
+AHOLD_SLUG = "https://career2.successfactors.eu/career?company=ADPROD"
+AHOLD_URL = "https://career2.successfactors.eu/sfcareer/jobreqcareer?jobId=573190&company=ADPROD"
+AHOLD_POSTED_AT = datetime(2026, 12, 19, 13, 17, 17, tzinfo=UTC)
 
 
 def _fixture(name: str) -> str:
@@ -63,6 +66,16 @@ def _legacy_job(url: str = LEGACY_LIVE_URL, **fields: Any) -> Job:
         "location": "Peoria, AZ (ATA-PE)",
     }
     return _job(url, **{**values, **fields})
+
+
+def _ahold_job(**fields: Any) -> Job:
+    values: dict[str, Any] = {
+        "title": "Old title",
+        "company": "ADPROD",
+        "ats_id": "ADPROD:573190",
+        "location": None,
+    }
+    return _job(AHOLD_URL, **{**values, **fields})
 
 
 # --- Recruiting-marketing sites ----------------------------------------------
@@ -319,6 +332,76 @@ def test_the_requisition_row_gives_a_missing_location(httpx_mock) -> None:
     assert result.location == "Peoria, AZ (ATA-PE)"
 
 
+def test_requisition_with_a_brand_place_and_category(httpx_mock) -> None:
+    httpx_mock.add_response(url=AHOLD_URL, text=_fixture("legacy_row_brand_place.html"))
+    job = _ahold_job()
+    before = job.model_copy(deep=True)
+
+    result = SuccessFactorsScraper(AHOLD_SLUG, company_name="Ahold Delhaize USA").get_details(job)
+
+    assert result.title == "PT Cake Decorator"
+    assert result.company == "Ahold Delhaize USA"
+    assert result.requisition_id == "573190"
+    assert (result.location, result.country_iso) == ("Augusta, GA", "US")
+    assert result.locations is None
+    assert result.posted_at == AHOLD_POSTED_AT
+    assert job == before
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        (
+            ["Food Lion", "USA-GA-Augusta-365 S. Belair Rd", "Retail Operations"],
+            ("Augusta, GA", "US"),
+        ),
+        (
+            ["Supply Chain Services", "USA-PA-Greencastle-200 Commerce Ave", "Distribution"],
+            ("Greencastle, PA", "US"),
+        ),
+        (["Canada", "USA-MD-Glen Burnie", "USA-GA-Augusta"], ("Glen Burnie, MD", "US")),
+        (["Brand", "USA-NC-Winston-Salem-123 Main St"], ("Winston-Salem, NC", "US")),
+        (["Brand", "USA-NC-Winston-Salem"], ("Winston-Salem, NC", "US")),
+        (["Brand", "USA-NC-123 Main St"], None),
+        (["Peoria, AZ (ATA-PE)", "FRA-75-Paris"], ("Paris, 75", "FR")),
+        (["Brand", "Peoria, AZ (ATA-PE)", "France"], ("Peoria, AZ (ATA-PE)", None)),
+        (["Brand", "Canada", "Distribution"], ("Canada", "CA")),
+        (
+            ["&nbsp;", "Sao Paulo - Avenida Presidente Juscelino"],
+            ("Sao Paulo - Avenida Presidente Juscelino", None),
+        ),
+        (["Food Lion", "Retail Operations"], None),
+        (["Brand", "XYZ-GA-Augusta", "USA-G.A.-Augusta", "UAE-DU-Dubai"], None),
+    ],
+)
+def test_legacy_row_location(values, expected) -> None:
+    fields = " - ".join(f"<b>{value}</b>" for value in values)
+    page = f"<div><b>573190</b> - Posted <b id='postedOnDate'></b> - {fields}</div>"
+
+    assert successfactors._legacy_row_location(page, "573190") == expected
+
+
+def test_requisition_without_a_recognizable_place_keeps_the_listing_location(httpx_mock) -> None:
+    page = _fixture("legacy_row_brand_place.html").replace("USA-GA-Augusta-365 S. Belair Rd", "")
+    httpx_mock.add_response(url=AHOLD_URL, text=page)
+
+    result = SuccessFactorsScraper(AHOLD_SLUG).get_details(_ahold_job(location="Augusta"))
+
+    assert result.location == "Augusta"
+
+
+@pytest.mark.parametrize(
+    ("place", "country"), [("Paris, France", "FR"), ("Augusta, AGS", "US")]
+)
+def test_requisition_title_takes_precedence_over_the_row(httpx_mock, place, country) -> None:
+    page = _fixture("legacy_row_brand_place.html").replace("PT Cake Decorator", f"Baker ({place})")
+    httpx_mock.add_response(url=AHOLD_URL, text=page)
+
+    result = SuccessFactorsScraper(AHOLD_SLUG).get_details(_ahold_job())
+
+    assert (result.location, result.country_iso) == (place, country)
+
+
 def test_an_out_of_range_posting_date_is_left_out(httpx_mock) -> None:
     page = _fixture("legacy_live.html").replace('value="1791402622000"', 'value="99999999999999999999"')
     httpx_mock.add_response(url=LEGACY_LIVE_URL, text=page)
@@ -382,13 +465,56 @@ def test_get_description_keeps_the_listing_text_without_a_request(httpx_mock) ->
 
 def test_get_description_reads_the_page_when_missing(httpx_mock) -> None:
     httpx_mock.add_response(url=LIVE_URL, text=_fixture("site_live.html"))
-    job = _job()
+    job = _job(location=None)
 
     description = SuccessFactorsScraper(SITE).get_description(job)
 
     assert description is not None
     assert description.endswith("Very good command of German and English")
+    assert (job.location, job.country_iso) == ("Zurich, CH", "CH")
+    assert job.posted_at == datetime(2026, 11, 19, 2, tzinfo=UTC)
     assert job.description is None
+
+
+def test_get_description_fills_the_missing_requisition_place_and_date(httpx_mock) -> None:
+    httpx_mock.add_response(url=AHOLD_URL, text=_fixture("legacy_row_brand_place.html"))
+    job = _ahold_job()
+
+    description = SuccessFactorsScraper(AHOLD_SLUG).get_description(job)
+
+    assert description == "pt cake deco"
+    assert (job.location, job.country_iso) == ("Augusta, GA", "US")
+    assert job.posted_at == AHOLD_POSTED_AT
+    assert job.description is None
+
+
+def test_get_description_keeps_the_listing_location_and_fills_the_country(httpx_mock) -> None:
+    httpx_mock.add_response(url=AHOLD_URL, text=_fixture("legacy_row_brand_place.html"))
+    job = _ahold_job(location="Augusta, Georgia")
+
+    SuccessFactorsScraper(AHOLD_SLUG).get_description(job)
+
+    assert (job.location, job.country_iso) == ("Augusta, Georgia", "US")
+
+
+def test_get_description_keeps_the_listing_country_and_date(httpx_mock) -> None:
+    httpx_mock.add_response(url=AHOLD_URL, text=_fixture("legacy_row_brand_place.html"))
+    posted = datetime(2026, 12, 18, tzinfo=UTC)
+    job = _ahold_job(country_iso="CA", posted_at=posted)
+
+    SuccessFactorsScraper(AHOLD_SLUG).get_description(job)
+
+    assert job.location == "Augusta, GA"
+    assert (job.country_iso, job.posted_at) == ("CA", posted)
+
+
+def test_get_description_leaves_a_removed_requisition_unchanged(httpx_mock) -> None:
+    httpx_mock.add_response(url=LEGACY_CLOSED_URL, text=_fixture("legacy_closed.html"))
+    job = _legacy_job(LEGACY_CLOSED_URL, ats_id="amkor:29023")
+    before = job.model_copy(deep=True)
+
+    assert SuccessFactorsScraper(LEGACY_SLUG).get_description(job) is None
+    assert job == before
 
 
 @pytest.mark.parametrize(
@@ -400,5 +526,8 @@ def test_get_description_reads_the_page_when_missing(httpx_mock) -> None:
 )
 def test_get_description_is_none_when_the_page_is_not_the_posting(httpx_mock, answer) -> None:
     httpx_mock.add_response(url=CLOSED_URL, **answer)
+    job = _job(CLOSED_URL)
+    before = job.model_copy(deep=True)
 
-    assert SuccessFactorsScraper(SITE).get_description(_job(CLOSED_URL)) is None
+    assert SuccessFactorsScraper(SITE).get_description(job) is None
+    assert job == before

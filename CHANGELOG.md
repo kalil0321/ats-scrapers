@@ -297,6 +297,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 - TalentBrew: job links are read on sites whose paths are not in English.
 - CareerPlug, jobs.ch, Y Combinator: when the page of one job fails, the reads
   still under way for the others stop with it.
+- SuccessFactors `get_details` reads the place and country from a legacy
+  requisition row even when the brand comes first. When `get_description`
+  reads a job page, it fills in any location, country or posting date
+  missing from the listing.
 - SuccessFactors: a site on the employer's own domain whose certificate has
   lapsed is read from SAP's name for it (`*.jobs2web.com`), whose certificate
   is checked. A site that refuses plain httpx (403/406) is read through
