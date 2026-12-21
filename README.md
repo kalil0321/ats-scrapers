@@ -188,7 +188,7 @@ Bizneo, BrassRing, Breezy HR, CareerPlug, CATS, Cegid Talentsoft, ClearCompany, 
 Dayforce, d.vinci, Eightfold, Emply, Frontline AppliTrack, Gem, GR8 People, Greenhouse, Gusto, Hireology, HireTrue, HiringThing, Homerun,
 iCIMS, iCIMS Jibe, isolved Hire, JazzHR, Jobtoolz, Jobvite, JOIN, Lever, Manatal, Oracle Recruiting,
 PageUp, Paradox, Paradox Olivia job lists, Paycom, Paycor Recruiting, Paylocity, PeopleAdmin, Personio, Phenom, Pinpoint, Radancy TalentBrew,
-ReachMee, Recruitee, Recruiterbox, Recruiterflow, Rippling, SmartRecruiters, Softgarden, SuccessFactors,
+ReachMee, Recruitee, Recruiterbox, Recruiterflow, rexx, Rippling, SmartRecruiters, Softgarden, SuccessFactors,
 Taleo Business Edition, Taleo Enterprise, Teamtailor, UKG Pro, Varbi, Workable,
 Workday, Zoho Recruit.
 

@@ -160,6 +160,9 @@ _SUBDOMAIN_SUFFIXES: dict[str, ATSType] = {
     ".talent-soft.com": ATSType.TALENTSOFT,
 }
 
+# rexx systems hosts its customers' job portals under these domains.
+_REXX_DOMAINS = (".rexx-systems.com", ".rexx-recruitment.com")
+
 # Hosts under a tenant suffix that belong to the platform, not to a tenant.
 _PLATFORM_HOSTS = frozenset({
     "www.applicantstack.com", "www2.applicantstack.com", "public.applicantstack.com",
@@ -405,6 +408,15 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
                 f"https://{host}/ext/{path.group(1)}/{path.group(2)}/main"
                 f"?site={site}&validator={validator}&lang={lang}",
             )
+        return None
+
+    rexx_domain = next((d for d in _REXX_DOMAINS if input_host.endswith(d)), None)
+    if rexx_domain is not None:
+        # A portal on a rexx host ({name}-portal.rexx-systems.com): the
+        # scraper takes the portal's address.
+        label = input_host.removesuffix(rexx_domain)
+        if _DNS_LABEL_RE.fullmatch(label) and label != "www":
+            return ResolvedCareersUrl(ATSType.REXX, f"https://{input_host}")
         return None
 
     if host.endswith(".varbi.com"):
