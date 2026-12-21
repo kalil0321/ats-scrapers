@@ -625,3 +625,13 @@ def test_join_com_read_whose_job_page_failed_records_nothing(httpx_mock, status,
 
     assert [job.ats_id for job in scraper.fetch()] == ["100"]
     assert (scraper.validators is not None) == recorded
+
+
+def test_join_com_read_missing_a_job_its_page_shows_records_nothing(httpx_mock) -> None:
+    # The page shows a job the query does not give yet: the next read queries again.
+    _company_page_with_search(httpx_mock, 2, headers=_cached(86_400))
+    httpx_mock.add_response(method="POST", url=GRAPHQL, json=_listing([_item(100)]))
+    scraper = _scraper()
+
+    assert [job.ats_id for job in scraper.fetch()] == ["100"]
+    assert scraper.validators is None

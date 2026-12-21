@@ -144,6 +144,7 @@ _SEARCH_RE = re.compile(
     re.DOTALL,
 )
 _TOTAL_RE = re.compile(r'"total"\s*:\s*(\d+)')
+_SEARCH_ITEMS_RE = re.compile(r'"jobs"\s*:\s*\{\s*"items"\s*:\s*\[(.*?)\]\s*,\s*"pagination"', re.DOTALL)
 _PAGE_DATA_RE = re.compile(
     r'<script[^>]*\bid=["\']island-page-data["\'][^>]*>(.*?)</script\s*>', re.DOTALL
 )
@@ -166,6 +167,8 @@ class JoinComScraper(BaseScraper):
     _read_at: float = 0.0
     # What the company page's search shows: its first jobs and their total.
     _search: str | None = None
+    # The ids of those first jobs, None when they cannot be read.
+    _shown: set[str] | None = None
     # Whether the listing came back short: null entries of an out-of-sync
     # search index, or a job repeated across offset pages that moved.
     _short: bool = False
@@ -190,7 +193,12 @@ class JoinComScraper(BaseScraper):
                     self._enrich_with_detail(fetch, sem, j) for j in all_jobs
                 )))
         # Only a whole read stands for its page copy: a short one is read again.
-        whole = described and not self._short and (bool(all_jobs) or not listed)
+        # The page's total also counts entries without a job, its first jobs do not.
+        read = {job.ats_id for job in all_jobs}
+        whole = (
+            described and not self._short and (bool(all_jobs) or not listed)
+            and self._shown is not None and self._shown <= read
+        )
         settled = self._cached_at <= self._read_at - _SETTLE_SECONDS
         self.validators = {
             "last_modified": format_datetime(datetime.fromtimestamp(self._cached_at, UTC), usegmt=True),
@@ -296,6 +304,7 @@ class JoinComScraper(BaseScraper):
         self._cached_at = _cache_time(response.headers, self._read_at)
         search = _SEARCH_RE.search(response.text)
         self._search = _SPACE_RE.sub("", search.group(0)) if search else None
+        self._shown = _shown_ids(search.group(0)) if search else None
         # join.com answers 410 "Resource deleted" for a company it removed.
         if response.status_code == 410:
             raise CompanyNotFoundError(
@@ -500,6 +509,18 @@ def _cache_time(headers: dict[str, str], received: float) -> float:
     if lower.get("cf-cache-status", "").upper() == "HIT" and age.isdigit():
         return received - int(age)
     return received
+
+
+def _shown_ids(search: str) -> set[str] | None:
+    """The ids of the jobs a page search shows, None when it cannot be read."""
+    items = _SEARCH_ITEMS_RE.match(search)
+    try:
+        shown = json.loads(f"[{items.group(1)}]") if items else None
+    except ValueError:
+        return None
+    if not isinstance(shown, list):
+        return None
+    return {str(item["id"]) for item in shown if isinstance(item, dict) and "id" in item}
 
 
 def _search_tag(search: str | None) -> str:
