@@ -770,7 +770,7 @@ def test_requests_to_career_sites_wait_for_their_pace(httpx_mock, pages) -> None
     paced: list[str] = []
 
     class Pacer:
-        async def wait(self, url: str) -> None:
+        async def wait(self, url: str, *, timeout: float | None = None) -> None:
             paced.append(url)
 
     scraper._career_pacer = Pacer()  # type: ignore[assignment]
@@ -849,7 +849,7 @@ def test_a_refusal_while_a_request_waits_for_the_pace_keeps_it_from_the_site(htt
     )
 
     class Pacer:
-        async def wait(self, url: str) -> None:
+        async def wait(self, url: str, *, timeout: float | None = None) -> None:
             # Another read is refused meanwhile.
             scraper._career_rest_until = time.monotonic() + 300
 
@@ -857,6 +857,43 @@ def test_a_refusal_while_a_request_waits_for_the_pace_keeps_it_from_the_site(htt
 
     with pytest.raises(ScraperError, match="refused lately"):
         scraper.get_description(job)
+
+
+def test_each_attempt_at_a_career_page_waits_for_the_pace(httpx_mock, pages) -> None:
+    scraper, (job,) = _listed(httpx_mock, "detail-25")
+    site = "https://acme.jobs.cz/detail-pozice?r=detail&id=detail-25"
+    httpx_mock.add_response(
+        url="https://www.jobs.cz/rpd/detail-25/", status_code=302, headers={"Location": site},
+    )
+    httpx_mock.add_response(url=site, status_code=503)
+    httpx_mock.add_response(url=site, text=_SERVER_RENDERED)
+    paced: list[str] = []
+
+    class Pacer:
+        async def wait(self, url: str, *, timeout: float | None = None) -> None:
+            paced.append(url)
+
+    scraper._career_pacer = Pacer()  # type: ignore[assignment]
+
+    assert scraper.get_description(job) == "Náplň práce\nSvařování"
+    # The retry too.
+    assert paced == [site, site]
+
+
+def test_a_scraper_left_unclosed_is_collected_with_its_browser(httpx_mock, pages) -> None:
+    import gc
+    import weakref
+
+    scraper, (job,) = _listed(httpx_mock, "detail-26")
+    site = _career_posting(httpx_mock, "26", _BROWSER_SHELL)
+    pages.answers[site] = _BROWSER_RENDERED
+    assert scraper.get_description(job)
+    left = weakref.ref(scraper)
+
+    del scraper
+    gc.collect()
+    assert left() is None
+    assert pages.closed == 1
 
 
 def test_a_refusal_during_a_render_leaves_the_posting_for_later(
@@ -878,7 +915,7 @@ def test_a_refusal_during_a_render_leaves_the_posting_for_later(
     # The page may be partial: not a posting without text.
     with pytest.raises(ScraperError, match="refused lately"):
         scraper.get_description(job)
-    assert pages.made[0]["resting"] == scraper._career_resting
+    assert pages.made[0]["resting"]() is True
 
 
 def test_a_refused_career_page_fails_the_read_and_rests_the_browser(httpx_mock, pages) -> None:

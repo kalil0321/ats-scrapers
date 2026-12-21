@@ -298,6 +298,9 @@ class JobsCzScraper(BaseScraper):
     async def _enrich_descriptions(self, jobs: list[Job], *, career_pages: bool = False) -> None:
         headers = {**type(self).default_headers, "Cookie": _REDESIGN_COOKIE}
         async with self.make_fetcher(headers=headers, follow_redirects=False) as fetcher:
+            if career_pages:
+                fetcher.pacer = _CareerGate(self)
+
             async def enrich(job: Job) -> None:
                 try:
                     response, url = await self._read_detail(fetcher, str(job.url), career_pages)
@@ -326,15 +329,10 @@ class JobsCzScraper(BaseScraper):
         self, fetcher: Fetcher, url: str, career_pages: bool,
     ) -> tuple[FetchResponse, str]:
         """The page ``url`` leads to and its address. With ``career_pages``,
-        each request to a career site waits for the career pace, and one
-        refused raises."""
+        a request to a career site that is refused raises."""
         for _ in range(_DETAIL_HOPS):
             handled = {*_REDIRECT_STATUSES, 403, 404, 410}
             if career_pages and _career_site(url):
-                self._check_career_rest(url)
-                await self._career_pacer.wait(url)
-                # A refusal may have come in while this request waited.
-                self._check_career_rest(url)
                 handled.add(429)
             response = await fetcher.request("GET", url, handled=handled)
             if career_pages and _career_site(url) and response.status_code in _REFUSALS:
@@ -347,6 +345,12 @@ class JobsCzScraper(BaseScraper):
 
     def _career_resting(self) -> bool:
         return time.monotonic() < self._career_rest_until
+
+    async def _wait_for_career_site(self, url: str, *, timeout: float | None = None) -> None:
+        self._check_career_rest(url)
+        await self._career_pacer.wait(url, timeout=timeout)
+        # A refusal may have come in while this request waited.
+        self._check_career_rest(url)
 
     def _check_career_rest(self, url: str) -> None:
         if self._career_resting():
@@ -387,11 +391,17 @@ class JobsCzScraper(BaseScraper):
             if self._career_pages is None:
                 # The address the posting pages are read through.
                 proxy = self.proxy if self.proxy is not None else proxy_url_from_env()
+                # Weak: the finalizer keeps the pages, which must not keep the scraper.
+                scraper = weakref.ref(self)
+
+                def resting() -> bool:
+                    alive = scraper()
+                    return alive is not None and alive._career_resting()
+
                 self._career_pages = cb.CloakPages(
                     hosts=_CAREER_PAGE_HOSTS, proxy=proxy, pages=CAREER_PAGES,
                     spacing=CAREER_SPACING, timeout=max(self.timeout, CAREER_RENDER_SECONDS),
-                    refuse=_similar_postings, pacer=self._career_pacer,
-                    resting=self._career_resting,
+                    refuse=_similar_postings, pacer=self._career_pacer, resting=resting,
                 )
                 self._career_closer = weakref.finalize(self, self._career_pages.close)
             return self._career_pages
@@ -592,6 +602,20 @@ def _apply_detail(job: Job, page: str) -> None:
         if node.attrs.get("data-test") == "jd-body-richtext":
             job.description = node.lines()[:25_000] or None
             return
+
+
+class _CareerGate(HostPacer):
+    """The detail fetcher's pacer: each attempt to a career site, a retry
+    too, waits for the career pace and none goes while the sites rest. Other
+    hosts go at once."""
+
+    def __init__(self, scraper: JobsCzScraper) -> None:
+        super().__init__(CAREER_REQUESTS_PER_SECOND)
+        self._scraper = scraper
+
+    async def wait(self, url: str, *, timeout: float | None = None) -> None:
+        if _career_site(url):
+            await self._scraper._wait_for_career_site(url, timeout=timeout)
 
 
 def _career_site(url: str | None) -> str | None:
