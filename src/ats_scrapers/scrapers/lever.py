@@ -59,6 +59,7 @@ from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 if TYPE_CHECKING:
     from typing import Any
 
+    from ats_scrapers.fetch import Fetcher, FetchResponse
     from ats_scrapers.models import EmploymentType, JobLocation, SalaryPeriod
 
 API_TEMPLATE = "https://{host}/v0/postings/{slug}?mode=json"
@@ -146,12 +147,7 @@ class LeverScraper(BaseScraper):
         )
         async with self.make_fetcher() as fetch:
             try:
-                response = await conditional_get(fetch, url, self.validators)
-            except NotModifiedError:
-                # Lever keeps listing the postings of a board whose page is
-                # closed: a listing kept from an earlier read is checked too.
-                await self._check_listed_board()
-                raise
+                response, closed = await self._listing(fetch, url)
             except CompanyNotFoundError as exc:
                 if self.region != DEFAULT_REGION:
                     raise
@@ -162,19 +158,32 @@ class LeverScraper(BaseScraper):
                     f"jobs.eu.lever.co needs region='eu')"
                 ) from exc
             payload = response.json()
-        if payload:
-            await self._check_listed_board()
+        if payload and (closed or (closed is None and await self._board_page_is_gone())):
+            raise CompanyNotFoundError(
+                f"Lever still lists postings for {self.tenant!r}, "
+                f"but its board page is closed"
+            )
         jobs = [self._parse_job(item) for item in payload]
         self.validators = response_validators(response)
         return jobs
 
-    async def _check_listed_board(self) -> None:
+    async def _listing(self, fetch: Fetcher, url: str) -> tuple[FetchResponse, bool | None]:
+        """The listing, and whether its board page is closed when a 304 made it known.
+
+        Lever keeps listing the postings of a board whose page is closed, so a
+        304 is checked as a full read is. A closed page needs the listing
+        itself: the page of an empty board is not checked.
+        """
+        try:
+            return await conditional_get(fetch, url, self.validators), None
+        except NotModifiedError:
+            if not await self._board_page_is_gone():
+                raise
+        return await fetch.request("GET", url), True
+
+    async def _board_page_is_gone(self) -> bool:
         async with self.make_fetcher(retries=PAGE_CHECK_ATTEMPTS) as probe:
-            if await page_is_gone(probe, self._board_url()):
-                raise CompanyNotFoundError(
-                    f"Lever still lists postings for {self.tenant!r}, "
-                    f"but its board page is closed"
-                )
+            return await page_is_gone(probe, self._board_url())
 
     def _board_url(self, region: str | None = None) -> str:
         wanted = region or self.region

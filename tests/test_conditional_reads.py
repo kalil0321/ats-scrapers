@@ -109,10 +109,22 @@ def test_lever_unchanged_board_checks_its_page(httpx_mock):
 def test_lever_unchanged_board_with_a_closed_page_is_not_found(httpx_mock):
     httpx_mock.add_response(url=LEVER, status_code=304, match_headers={"If-None-Match": ETAG})
     httpx_mock.add_response(method="HEAD", url=LEVER_BOARD, status_code=404)
+    httpx_mock.add_response(url=LEVER, json=[LEVER_JOB], headers={"ETag": ETAG})
     scraper = LeverScraper("acme", validators={"etag": ETAG})
     with pytest.raises(CompanyNotFoundError, match="board page is closed"):
         scraper.fetch()
     assert scraper.validators == {"etag": ETAG}
+    assert [r.method for r in httpx_mock.get_requests()] == ["GET", "HEAD", "GET"]
+
+
+def test_lever_unchanged_empty_board_with_a_closed_page_stays_empty(httpx_mock):
+    # As on a full read: the page of an empty board is not checked.
+    httpx_mock.add_response(url=LEVER, status_code=304, match_headers={"If-None-Match": ETAG})
+    httpx_mock.add_response(method="HEAD", url=LEVER_BOARD, status_code=404)
+    httpx_mock.add_response(url=LEVER, json=[], headers={"ETag": 'W/"empty"'})
+    scraper = LeverScraper("acme", validators={"etag": ETAG})
+    assert scraper.fetch() == []
+    assert scraper.validators == {"etag": 'W/"empty"'}
 
 
 def test_lever_full_read_keeps_the_new_validators(httpx_mock):
