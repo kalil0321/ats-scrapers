@@ -59,11 +59,12 @@ import random
 import re
 import threading
 import time
+import unicodedata
 import urllib.request
 import weakref
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, ClassVar
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import httpx
 
@@ -1253,14 +1254,15 @@ class WorkdayScraper(BaseScraper):
             raw["externalPath"] = external_path
 
         fetched_at = datetime.now(UTC)
-        places = _listing_places(item.get("locationsText"))
+        listed = item.get("locationsText") or _bullet_place(item.get("bulletFields"), external_path)
+        places = _listing_places(listed)
         return Job(
             url=f"{base_url}{external_path}" if external_path else base_url,
             title=item.get("title") or "Untitled",
             company=company,
             ats_type=ATSType.WORKDAY,
             ats_id=ats_id,
-            location=item.get("locationsText"),
+            location=listed,
             country_iso=places[0].country_iso if places else None,
             locations=places,
             workplace_type=_attendance(remote_type),
@@ -1697,6 +1699,29 @@ def _attendance(value: object) -> WorkplaceType | None:
     if isinstance(value, str) and value.strip().lower() in _REMOTE_TYPE_PATTERNS:
         return "remote" if _REMOTE_TYPE_PATTERNS[value.strip().lower()] else "onsite"
     return workplace_type(value)
+
+
+def _bullet_place(bullet_fields: object, external_path: object) -> str | None:
+    """The bullet field naming the place a posting's path is filed under
+    (``/job/Chennai/...``): a site whose listing has no ``locationsText``
+    (Accenture) shows its place there, beside the requisition id."""
+    if not isinstance(bullet_fields, list) or not isinstance(external_path, str):
+        return None
+    filed = re.match(r"/job/([^/]+)/", external_path)
+    place = _slug(unquote(filed.group(1))) if filed else ""
+    if not place:
+        return None
+    for value in bullet_fields:
+        if isinstance(value, str) and _slug(value) == place:
+            return value.strip()
+    return None
+
+
+def _slug(value: str) -> str:
+    """Letters of any script and digits, accents dropped (``São Paulo`` and
+    ``Sao-Paulo`` agree)."""
+    plain = "".join(c for c in unicodedata.normalize("NFKD", value.casefold()) if not unicodedata.combining(c))
+    return re.sub(r"[\W_]+", "-", plain).strip("-")
 
 
 def _listing_places(label: object) -> list[JobLocation] | None:

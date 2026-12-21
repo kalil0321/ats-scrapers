@@ -248,3 +248,35 @@ def test_listing_places_take_a_country_only_from_their_ending(httpx_mock) -> Non
         "R3": ("3 Locations", None, []),
         "R4": ("Remote", None, []),
     }
+
+
+def test_a_listing_without_a_place_text_takes_the_bullet_its_path_is_filed_under(httpx_mock) -> None:
+    rows = [
+        ("/job/Chennai/Engineer_ATCI-1-S2", ["ATCI-1-S2", "Chennai"]),
+        ("/job/Navi-Mumbai/Engineer_ATCI-2-S3", ["ATCI-2-S3", "Navi Mumbai"]),
+        ("/job/Paris/Engineer_JR3", ["France", "Paris", "JR3"]),
+        ("/job/Sao-Paulo/Engineer_R4", ["R4", "São Paulo"]),
+        ("/job/NA/Engineer_R5", ["R5"]),
+        ("/job/Easley/Engineer_24919", ["24919", "Greenville"]),
+        ("/job/北京/Engineer_R6", ["中国", "北京", "R6"]),
+        ("/job/%E4%B8%8A%E6%B5%B7/Engineer_R7", ["中国", "上海", "R7"]),
+        ("/job/---/Engineer_R8", ["-", "R8"]),
+    ]
+    httpx_mock.add_response(url=f"{ACME_API}/jobs", json={"total": len(rows), "jobPostings": [
+        {"title": "Engineer", "externalPath": path, "bulletFields": bullets} for path, bullets in rows
+    ]})
+
+    jobs = WorkdayScraper(ACME, include_descriptions=False).fetch()
+
+    found = {str(job.url).rsplit("_", 1)[-1]: (job.location, [place.label for place in job.locations or []]) for job in jobs}
+    assert found == {
+        "ATCI-1-S2": ("Chennai", ["Chennai"]),
+        "ATCI-2-S3": ("Navi Mumbai", ["Navi Mumbai"]),
+        "JR3": ("Paris", ["Paris"]),
+        "R4": ("São Paulo", ["São Paulo"]),
+        "R5": (None, []),
+        "24919": (None, []),
+        "R6": ("北京", ["北京"]),
+        "R7": ("上海", ["上海"]),
+        "R8": (None, []),
+    }
