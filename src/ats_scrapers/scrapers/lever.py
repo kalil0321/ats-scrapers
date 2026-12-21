@@ -163,6 +163,8 @@ class LeverScraper(BaseScraper):
                 f"Lever still lists postings for {self.tenant!r}, "
                 f"but its board page is closed"
             )
+        if closed:  # the 304 stands: the board was empty and still is
+            raise NotModifiedError(f"{url} not modified since the last read")
         jobs = [self._parse_job(item) for item in payload]
         self.validators = response_validators(response)
         return jobs
@@ -172,7 +174,8 @@ class LeverScraper(BaseScraper):
 
         Lever keeps listing the postings of a board whose page is closed, so a
         304 is checked as a full read is. A closed page needs the listing
-        itself: the page of an empty board is not checked.
+        itself, as the page of an empty board is not checked: the validators of
+        an empty board cost a HEAD and a GET more when its page answers 404.
         """
         try:
             return await conditional_get(fetch, url, self.validators), None
