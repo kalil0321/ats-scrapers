@@ -1,6 +1,6 @@
 # Provider Description Matrix
 
-This table covers the 107 providers listed below.
+This table covers the 108 providers listed below.
 `API/feed` means the data comes from a machine-readable endpoint such as JSON,
 XML, RSS, GraphQL, or a markdown endpoint. `HTML` means the scraper parses a
 page/rendered page rather than a structured job payload.
