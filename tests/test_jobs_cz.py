@@ -839,6 +839,48 @@ def test_a_career_site_that_refuses_the_read_fails_it_and_rests_them_all(
         scraper.get_description(other)
 
 
+def test_a_refusal_while_a_request_waits_for_the_pace_keeps_it_from_the_site(httpx_mock, pages) -> None:
+    import time
+
+    scraper, (job,) = _listed(httpx_mock, "detail-23")
+    httpx_mock.add_response(
+        url="https://www.jobs.cz/rpd/detail-23/", status_code=302,
+        headers={"Location": "https://acme.jobs.cz/detail-pozice?r=detail&id=detail-23"},
+    )
+
+    class Pacer:
+        async def wait(self, url: str) -> None:
+            # Another read is refused meanwhile.
+            scraper._career_rest_until = time.monotonic() + 300
+
+    scraper._career_pacer = Pacer()  # type: ignore[assignment]
+
+    with pytest.raises(ScraperError, match="refused lately"):
+        scraper.get_description(job)
+
+
+def test_a_refusal_during_a_render_leaves_the_posting_for_later(
+    httpx_mock, pages, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    from ats_scrapers.cloud_browser import RenderedPage
+
+    scraper, (job,) = _listed(httpx_mock, "detail-24")
+    _career_posting(httpx_mock, "24", _BROWSER_SHELL)
+
+    async def render(self: object, url: str, ready: str, *, html: str | None = None) -> RenderedPage:
+        scraper._career_rest_until = time.monotonic() + 300
+        return RenderedPage(html=_BROWSER_RENDERED, url=url)
+
+    monkeypatch.setattr(pages, "render", render)
+
+    # The page may be partial: not a posting without text.
+    with pytest.raises(ScraperError, match="refused lately"):
+        scraper.get_description(job)
+    assert pages.made[0]["resting"] == scraper._career_resting
+
+
 def test_a_refused_career_page_fails_the_read_and_rests_the_browser(httpx_mock, pages) -> None:
     from ats_scrapers.cloud_browser import PageStatusError
 

@@ -139,7 +139,7 @@ class _Page:
             route = _Route(self.site, request)
             await self.handler(route)
             if route.answered is not None:
-                self.listeners["response"](SimpleNamespace(status=route.answered))
+                self.listeners["response"](SimpleNamespace(status=route.answered, url=request.url))
             if route.failure is not None:
                 request.failure = route.failure
                 self.listeners["requestfailed"](request)
@@ -312,6 +312,32 @@ def test_a_page_whose_data_request_fails_raises(site: _Site, httpx_mock) -> None
     finally:
         pages.close()
     assert page.url == "https://acme.jobs.cz/job?id=1"
+
+
+def test_a_page_whose_data_request_answers_a_server_error_raises(site: _Site, httpx_mock) -> None:
+    import asyncio
+
+    httpx_mock.add_response(url="https://acme.jobs.cz/app.js", content=b"script")
+    site.answers["https://api.lmc.cz/graphql"] = (503, b"")
+    pages = _pages()
+    try:
+        # The page renders the error as a message: not a posting without text.
+        with pytest.raises(cb.ScraperError, match=r"graphql answered 503"):
+            asyncio.run(pages.render("https://acme.jobs.cz/job?id=1", "ready", html="<p>error</p>"))
+    finally:
+        pages.close()
+
+
+def test_no_request_goes_out_while_the_sites_rest(site: _Site) -> None:
+    import asyncio
+
+    pages = _pages(resting=lambda: True)
+    try:
+        with pytest.raises(cb.ScraperError, match="failed"):
+            asyncio.run(pages.render("https://acme.jobs.cz/job?id=1", "ready", html="<p>read</p>"))
+    finally:
+        pages.close()
+    assert site.sent == []
 
 
 def test_each_request_a_page_sends_waits_for_the_pacer(site: _Site, httpx_mock) -> None:

@@ -162,7 +162,7 @@ class CloakPages:
     subdomains) go out, and ``refuse`` turns away more. A script is fetched
     once per process, through ``proxy`` too. Page starts are ``spacing``
     seconds apart, ``pages`` at once at most, and each request a page sends
-    waits for ``pacer``.
+    waits for ``pacer``, then is turned away while ``resting()`` is true.
     """
 
     _SENT_TYPES = frozenset({"document", "script", "xhr", "fetch"})
@@ -177,9 +177,11 @@ class CloakPages:
         timeout: float = 30.0,
         refuse: Callable[[Any], bool] | None = None,
         pacer: HostPacer | None = None,
+        resting: Callable[[], bool] | None = None,
     ) -> None:
         self.browser = CloakBrowserBrowser(proxy, timeout=timeout)
         self.pacer = pacer
+        self.resting = resting
         self.hosts = hosts
         self.pages = max(1, pages)
         self.spacing = spacing
@@ -195,9 +197,9 @@ class CloakPages:
         ``html``: the page as already read, run instead of loading it again.
         Raises :class:`ScraperError` when the page answers an HTTP error,
         ``ready`` stays false for ``timeout`` seconds or a request of the page
-        fails, and :class:`PageStatusError` when the page or one of its
-        requests is refused (403, 429): the page may then show an error as
-        its content."""
+        fails or answers a server error, and :class:`PageStatusError` when the
+        page or one of its requests is refused (403, 429): the page may then
+        show an error as its content."""
         return await self.browser.run_page(lambda page: self._render(page, url, ready, html))
 
     def close(self) -> None:
@@ -221,9 +223,16 @@ class CloakPages:
 
             refused: list[int] = []
             failed: list[str] = []
-            page.on("response", lambda answer: (
-                refused.append(answer.status) if answer.status in _REFUSALS else None
-            ))
+            # A data request's server error can render as a message in the page.
+            server_errors: list[str] = []
+
+            def answered(answer: Any) -> None:
+                if answer.status in _REFUSALS:
+                    refused.append(answer.status)
+                elif answer.status >= 500:
+                    server_errors.append(f"{answer.url} answered {answer.status}")
+
+            page.on("response", answered)
             # A request the page cancelled itself does not count.
             page.on("requestfailed", lambda request: (
                 failed.append(request.url)
@@ -240,7 +249,7 @@ class CloakPages:
             try:
                 await page.wait_for_function(ready, timeout=self.timeout * 1000)
             except Exception as exc:
-                if not (refused or failed):
+                if not (refused or failed or server_errors):
                     raise ScraperError(f"cloakbrowser: {url} did not render: {exc}") from exc
             if refused:
                 raise PageStatusError(
@@ -248,6 +257,8 @@ class CloakPages:
                 )
             if failed:
                 raise ScraperError(f"cloakbrowser: a request of {url} failed: {failed[0]}")
+            if server_errors:
+                raise ScraperError(f"cloakbrowser: a request of {url}: {server_errors[0]}")
             return RenderedPage(html=await page.content(), url=page.url)
 
     async def _route(
@@ -269,6 +280,9 @@ class CloakPages:
         if request.resource_type != "script" or request.method != "GET":
             if self.pacer is not None:
                 await self.pacer.wait(request.url)
+            if self.resting is not None and self.resting():
+                await route.abort()
+                return
             await route.continue_()
             return
         kept = self._scripts.get(request.url)
@@ -292,6 +306,8 @@ class CloakPages:
         }
         if self.pacer is not None:
             await self.pacer.wait(request.url)
+        if self.resting is not None and self.resting():
+            raise httpx.RequestError(f"{request.url}: the sites rest", request=None)
         async with httpx.AsyncClient(
             proxy=self.browser.proxy, follow_redirects=True, timeout=self.timeout,
         ) as client:

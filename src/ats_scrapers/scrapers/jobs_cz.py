@@ -333,6 +333,8 @@ class JobsCzScraper(BaseScraper):
             if career_pages and _career_site(url):
                 self._check_career_rest(url)
                 await self._career_pacer.wait(url)
+                # A refusal may have come in while this request waited.
+                self._check_career_rest(url)
                 handled.add(429)
             response = await fetcher.request("GET", url, handled=handled)
             if career_pages and _career_site(url) and response.status_code in _REFUSALS:
@@ -343,8 +345,11 @@ class JobsCzScraper(BaseScraper):
             url = urljoin(url, location)
         raise ScraperError(f"jobs.cz: {url} redirects more than {_DETAIL_HOPS} times")
 
+    def _career_resting(self) -> bool:
+        return time.monotonic() < self._career_rest_until
+
     def _check_career_rest(self, url: str) -> None:
-        if time.monotonic() < self._career_rest_until:
+        if self._career_resting():
             raise _CareerRefusedError(f"jobs.cz: career sites refused lately, {url} left for later")
 
     def _rest_career(self, why: str) -> None:
@@ -367,6 +372,12 @@ class JobsCzScraper(BaseScraper):
             if exc.status in _REFUSALS:
                 self._rest_career(str(exc))
             raise
+        except ScraperError:
+            # Its requests were turned away: the sites rest.
+            self._check_career_rest(site)
+            raise
+        # A refusal during the render may have left the page partial.
+        self._check_career_rest(site)
         return _career_text(page.html) if _posting_id(page.url) == job.ats_id else None
 
     def _career_browser(self) -> cb.CloakPages | None:
@@ -380,6 +391,7 @@ class JobsCzScraper(BaseScraper):
                     hosts=_CAREER_PAGE_HOSTS, proxy=proxy, pages=CAREER_PAGES,
                     spacing=CAREER_SPACING, timeout=max(self.timeout, CAREER_RENDER_SECONDS),
                     refuse=_similar_postings, pacer=self._career_pacer,
+                    resting=self._career_resting,
                 )
                 self._career_closer = weakref.finalize(self, self._career_pages.close)
             return self._career_pages
