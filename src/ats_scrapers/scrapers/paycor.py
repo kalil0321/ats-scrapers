@@ -16,11 +16,24 @@ from datetime import UTC, datetime
 from typing import Any, ClassVar
 from urllib.parse import parse_qs, urlsplit
 
+import httpx
 from pydantic import HttpUrl
 
-from ats_scrapers.exceptions import CompanyNotFoundError, PostingClosedError, ScraperError
+from ats_scrapers.exceptions import (
+    CompanyNotFoundError,
+    DetailFetchError,
+    PostingClosedError,
+    ScraperError,
+)
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._company_website import company_website
+from ats_scrapers.scrapers._details import (
+    detail_request,
+    is_challenge,
+    response_error,
+    transport_error,
+    with_known,
+)
 from ats_scrapers.scrapers._htmltree import collapse, parse_html
 from ats_scrapers.scrapers._job_places import label_country
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -109,28 +122,62 @@ class PaycorScraper(BaseScraper):
     def get_description(self, job: Job) -> str | None:
         if job.description:
             return job.description
-        jobs = self._run_sync(self._fetch_with_descriptions())
-        return next((item.description for item in jobs if item.ats_id == job.ats_id), None)
+        if not job.ats_id:
+            return None
+        try:
+            return self.get_details(job).description
+        except (DetailFetchError, PostingClosedError):
+            return None
 
     def get_details(self, job: Job) -> Job:
-        """Reload the employer's Atom feed and return the matching live posting."""
+        """Reload the employer's Atom feed once and return the matching live posting.
+
+        Raises PostingClosedError when the feed no longer lists it, and
+        DetailFetchError for a failed read. One request, no retries.
+        """
         if not job.ats_id:
             raise ScraperError("Paycor get_details requires job.ats_id")
-        jobs = self._run_sync(self._fetch_with_descriptions())
-        for item in jobs:
+        for item in self._read_feed_once():
             if item.ats_id == job.ats_id:
-                return item
+                if job.company:
+                    item.company = job.company
+                return with_known(item, job)
         raise PostingClosedError(f"Paycor posting {job.ats_id!r} is no longer open")
 
-    async def _fetch_with_descriptions(self) -> list[Job]:
-        prev = self.include_descriptions
-        self.include_descriptions = True
+    def enrich_descriptions(self, jobs: list[Job]) -> list[Job]:
+        """Fill missing descriptions from one feed read for the whole board."""
+        if not any(not job.description and job.ats_id for job in jobs):
+            return jobs
         try:
-            return await self.afetch()
-        finally:
-            self.include_descriptions = prev
+            live = self._read_feed_once()
+        except DetailFetchError:
+            return jobs
+        descriptions = {item.ats_id: item.description for item in live if item.description}
+        for job in jobs:
+            if not job.description and (description := descriptions.get(job.ats_id)):
+                job.description = description[:25_000]
+        return jobs
 
-    def _parse_feed(self, xml_text: str) -> list[Job]:
+    def _read_feed_once(self) -> list[Job]:
+        url = self.feed_url
+        response = None
+        try:
+            response = detail_request(self, url, preserve_status=True)
+            if response.status_code != 200 or is_challenge(response):
+                raise response_error("Paycor", url, response)
+            return self._parse_feed(response.text, descriptions=True)
+        except DetailFetchError:
+            raise
+        except ScraperError as exc:
+            raise response_error("Paycor", url, response, reason="a malformed feed") from exc
+        except (httpx.HTTPError, OSError) as exc:
+            if response is None:
+                raise transport_error("Paycor", url, exc) from exc
+            raise response_error("Paycor", url, response) from exc
+
+    def _parse_feed(self, xml_text: str, *, descriptions: bool | None = None) -> list[Job]:
+        if descriptions is None:
+            descriptions = self.include_descriptions
         text = xml_text.lstrip("\ufeff").strip()
         if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", text, re.I):
             raise ScraperError("Paycor feed contains an unsupported XML declaration")
@@ -189,7 +236,7 @@ class PaycorScraper(BaseScraper):
             updated = _parse_iso_utc(entry.findtext("a:updated", default="", namespaces=_ATOM_NS))
 
             description: str | None = None
-            if self.include_descriptions:
+            if descriptions:
                 summary_raw = entry.findtext("a:summary", default="", namespaces=_ATOM_NS) or ""
                 if summary_raw.strip():
                     description = parse_html(summary_raw).text().strip() or None

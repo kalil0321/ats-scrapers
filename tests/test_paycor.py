@@ -5,7 +5,12 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from ats_scrapers.exceptions import CompanyNotFoundError, PostingClosedError, ScraperError
+from ats_scrapers.exceptions import (
+    CompanyNotFoundError,
+    DetailFetchError,
+    PostingClosedError,
+    ScraperError,
+)
 from ats_scrapers.models import ATSType
 from ats_scrapers.scrapers.paycor import PaycorScraper, parse_paycor_client_id
 
@@ -125,3 +130,87 @@ def test_get_details_returns_live_job_and_raises_when_closed() -> None:
     closed = jobs[0].model_copy(update={"ats_id": "dead0000000000000000000000000000"})
     with pytest.raises(PostingClosedError):
         scraper.get_details(closed)
+
+
+class _CountingTransport(httpx.MockTransport):
+    def __init__(self, status: int = 200, body: str = SAMPLE_FEED) -> None:
+        self.calls = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.calls += 1
+            return httpx.Response(status, text=body, request=request)
+
+        super().__init__(handler)
+
+
+def _listed_jobs():
+    scraper = PaycorScraper(CID, include_descriptions=False)
+    scraper.transport = _mock_transport()
+    return scraper.fetch()
+
+
+def test_get_details_keeps_fields_the_feed_does_not_give() -> None:
+    listed = _listed_jobs()[0].model_copy(
+        update={"uuid": "4f9d7c1e-0000-4000-8000-000000000001", "employment_type": "FULL_TIME", "lat": 38.9}
+    )
+    scraper = PaycorScraper(CID)
+    scraper.transport = _CountingTransport()
+
+    filled = scraper.get_details(listed)
+
+    assert filled.uuid == listed.uuid
+    assert filled.employment_type == "FULL_TIME"
+    assert filled.lat == 38.9
+    assert filled.description and "Lead policy engagement." in filled.description
+    assert scraper.transport.calls == 1
+
+
+def test_a_rate_limited_detail_read_is_one_request_with_its_status() -> None:
+    listed = _listed_jobs()[0]
+    scraper = PaycorScraper(CID)
+    scraper.transport = _CountingTransport(429, "slow down")
+
+    with pytest.raises(DetailFetchError) as raised:
+        scraper.get_details(listed)
+
+    assert (raised.value.status_code, raised.value.body) == (429, "slow down")
+    assert scraper.transport.calls == 1
+
+
+def test_a_malformed_feed_is_a_detail_error() -> None:
+    scraper = PaycorScraper(CID)
+    scraper.transport = _CountingTransport(200, "<html>maintenance</html>")
+
+    with pytest.raises(DetailFetchError):
+        scraper.get_details(_listed_jobs()[0])
+
+
+def test_get_description_is_none_when_the_read_fails() -> None:
+    listed = _listed_jobs()[0]
+    scraper = PaycorScraper(CID)
+    scraper.transport = _CountingTransport(503, "down")
+
+    assert scraper.get_description(listed) is None
+    assert scraper.transport.calls == 1
+
+
+def test_enrich_descriptions_reads_the_feed_once_for_the_board() -> None:
+    jobs = _listed_jobs()
+    assert all(job.description is None for job in jobs)
+    scraper = PaycorScraper(CID, include_descriptions=False)
+    scraper.transport = _CountingTransport()
+
+    enriched = scraper.enrich_descriptions(jobs)
+
+    assert enriched is jobs
+    assert all(job.description for job in jobs)
+    assert scraper.transport.calls == 1
+
+
+def test_enrich_descriptions_keeps_jobs_when_the_read_fails() -> None:
+    jobs = _listed_jobs()
+    scraper = PaycorScraper(CID, include_descriptions=False)
+    scraper.transport = _CountingTransport(429, "slow down")
+
+    assert scraper.enrich_descriptions(jobs) is jobs
+    assert all(job.description is None for job in jobs)
