@@ -5,25 +5,13 @@ Darwinbox's current candidate portal lists jobs through::
     POST https://{tenant}.darwinbox.{in,com}/ms/candidateapi/job/alljobs
 
 The endpoint is Cloudflare-protected and requires the shared ``httpcloak``
-transport. It returns ten jobs per page without their descriptions. The job
-page reads each one from::
-
-    GET https://{tenant}.darwinbox.{in,com}/ms/candidateapi/job/{id}
-
-``afetch`` does so when ``include_descriptions`` is set, and
-``get_description`` on demand.
-
-A tenant can run more than one portal, each at
-``/ms/candidatev2/{portal}/careers``. Both calls take the portal id as
-``companyId``; the default portal is ``main``. A board other than ``main`` is
-given as ``tenant/portal``, ``tenant.com/portal`` or its portal URL.
+transport. It returns ten jobs per page and includes full descriptions in the
+listing payload, so no detail-page fan-out is required.
 """
 
 from __future__ import annotations
 
-import asyncio
 import html
-import logging
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -31,30 +19,19 @@ from urllib.parse import urlparse
 
 from pydantic import HttpUrl
 
-from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
+from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType, EmploymentType, Job
-from ats_scrapers.scrapers._engagement import engagement_from_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
     from ats_scrapers.fetch import Fetcher
 
 PAGE_SIZE = 10
-DETAIL_CONCURRENCY = 4
-# Darwinbox answers 500 with this message for a tenant it does not host.
-_INVALID_SUBDOMAIN = "Invalid subdomain"
 MAX_PAGES = 500
 _DEFAULT_TLD = "in"
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _WHITESPACE_RE = re.compile(r"\s+")
 _TENANT_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
-_PORTAL_RE = re.compile(r"[A-Za-z0-9]{1,40}")
-_PORTAL_PATH_RE = re.compile(r"/ms/candidatev2/([^/?#]+)", re.IGNORECASE)
-_MAIN_PORTAL = "main"
-# The text a posting carries when the employer never wrote one.
-_PLACEHOLDER_DESCRIPTIONS = frozenset({"please enter job description"})
-
-logger = logging.getLogger(__name__)
 
 _TYPE_MAP: dict[str, EmploymentType] = {
     "permanent": "FULL_TIME",
@@ -175,13 +152,13 @@ class DarwinboxScraper(BaseScraper):
         )
 
     async def afetch(self) -> list[Job]:
-        tenant, tld, portal = self._resolve_board()
+        tenant, tld = self._resolve_tenant()
         base_url = f"https://{tenant}.darwinbox.{tld}"
         api_url = f"{base_url}/ms/candidateapi/job/alljobs"
         headers = {
             **self.default_headers,
             "Origin": base_url,
-            "Referer": f"{base_url}/ms/candidatev2/{portal}/careers/allJobs",
+            "Referer": f"{base_url}/ms/candidatev2/main/careers/allJobs",
         }
 
         jobs: list[Job] = []
@@ -189,14 +166,14 @@ class DarwinboxScraper(BaseScraper):
         total: int | None = None
         async with self.make_fetcher(headers=headers) as fetch:
             for page in range(1, MAX_PAGES + 1):
-                payload = await self._fetch_page(fetch, api_url, page, portal)
+                payload = await self._fetch_page(fetch, api_url, page)
                 page_jobs = payload.get("data")
                 if not isinstance(page_jobs, list) or not page_jobs:
                     break
                 for item in page_jobs:
                     if not isinstance(item, dict):
                         continue
-                    job = self._parse_listing(item, tenant, tld, base_url, portal)
+                    job = self._parse_listing(item, tenant, tld, base_url)
                     if job is None or not job.ats_id or job.ats_id in seen:
                         continue
                     seen.add(job.ats_id)
@@ -212,86 +189,24 @@ class DarwinboxScraper(BaseScraper):
                     "Darwinbox pagination reached the safety cap "
                     f"({MAX_PAGES} pages, {len(jobs)} of {total or 'unknown'} jobs)"
                 )
-            if self.include_descriptions:
-                semaphore = asyncio.Semaphore(DETAIL_CONCURRENCY)
-
-                async def fill(job: Job) -> None:
-                    async with semaphore:
-                        try:
-                            job.description = await self._posting_description(
-                                fetch, base_url, job.ats_id, portal
-                            )
-                        except (ScraperError, ValueError) as exc:
-                            logger.warning(
-                                "Darwinbox job %s could not be read: %s", job.url, exc
-                            )
-
-                await asyncio.gather(*(fill(job) for job in jobs if not job.description))
         return jobs
-
-    def get_description(self, job: Job) -> str | None:
-        if job.description:
-            return job.description
-        tenant, tld, portal = self._resolve_board()
-        base_url = f"https://{tenant}.darwinbox.{tld}"
-
-        async def run() -> str | None:
-            async with self.make_fetcher() as fetch:
-                return await self._posting_description(
-                    fetch, base_url, job.ats_id, portal
-                )
-
-        return self._run_sync(run())
-
-    async def _posting_description(
-        self,
-        fetch: Fetcher,
-        base_url: str,
-        job_id: str,
-        portal: str = _MAIN_PORTAL,
-    ) -> str | None:
-        response = await fetch.request(
-            "GET",
-            f"{base_url}/ms/candidateapi/job/{job_id}",
-            params={"companyId": portal} if portal != _MAIN_PORTAL else None,
-            headers={
-                "Origin": base_url,
-                "Referer": f"{base_url}/ms/candidatev2/{portal}/careers/jobDetails/{job_id}",
-            },
-        )
-        payload = response.json()
-        message = payload.get("message") if isinstance(payload, dict) else None
-        postings = message.get("job") if isinstance(message, dict) else None
-        for posting in postings if isinstance(postings, list) else []:
-            if isinstance(posting, dict) and str(posting.get("id") or "") == job_id:
-                return _description(posting.get("jd"))
-        return None
 
     async def _fetch_page(
         self,
         fetch: Fetcher,
         api_url: str,
         page: int,
-        portal: str = _MAIN_PORTAL,
     ) -> dict[str, Any]:
-        body = {
-            "companyId": portal,
-            "page": page,
-            "sort_option": "new",
-            "limit": PAGE_SIZE,
-        }
-        params = {"companyId": portal}
-        response = await fetch.request(
-            "POST", api_url, params=params, json=body, handled={500}
+        payload = await fetch.post_json(
+            api_url,
+            params={"companyId": "main"},
+            json={
+                "companyId": "main",
+                "page": page,
+                "sort_option": "new",
+                "limit": PAGE_SIZE,
+            },
         )
-        if response.status_code == 500:
-            if _INVALID_SUBDOMAIN in response.text:
-                raise CompanyNotFoundError(
-                    f"Darwinbox has no tenant {self.company_slug!r} "
-                    "(invalid subdomain)"
-                )
-            response = await fetch.request("POST", api_url, params=params, json=body)
-        payload = response.json()
         if not isinstance(payload, dict):
             raise ScraperError(f"Darwinbox returned a non-object payload at page={page}")
         if payload.get("status") != "success":
@@ -299,17 +214,11 @@ class DarwinboxScraper(BaseScraper):
         return payload
 
     def _resolve_tenant(self) -> tuple[str, str]:
-        tenant, tld, _portal = self._resolve_board()
-        return tenant, tld
-
-    def _resolve_board(self) -> tuple[str, str, str]:
-        """The tenant, its TLD and the portal the slug names."""
         raw = self.company_slug.strip()
         if not raw:
             raise ScraperError("Darwinbox scraper requires a non-empty company_slug")
         if "://" in raw:
-            parsed = urlparse(raw)
-            host = (parsed.hostname or "").lower()
+            host = (urlparse(raw).hostname or "").lower()
             match = re.fullmatch(
                 rf"({_TENANT_RE.pattern})\.darwinbox\.(in|com)", host
             )
@@ -317,18 +226,7 @@ class DarwinboxScraper(BaseScraper):
                 raise ScraperError(
                     f"Darwinbox slug must be a darwinbox.{{in,com}} URL, got {raw!r}"
                 )
-            portal = _PORTAL_PATH_RE.search(parsed.path)
-            return (
-                match.group(1),
-                match.group(2),
-                _portal(portal.group(1) if portal else _MAIN_PORTAL, raw),
-            )
-        raw, _, portal = raw.partition("/")
-        tenant, tld = self._tenant_from_slug(raw)
-        return tenant, tld, _portal(portal or _MAIN_PORTAL, self.company_slug)
-
-    @staticmethod
-    def _tenant_from_slug(raw: str) -> tuple[str, str]:
+            return match.group(1), match.group(2)
         if raw.endswith(".com"):
             tenant, tld = raw[:-4], "com"
         elif raw.endswith(".in"):
@@ -347,7 +245,6 @@ class DarwinboxScraper(BaseScraper):
         tenant: str,
         tld: str,
         base_url: str,
-        portal: str = _MAIN_PORTAL,
     ) -> Job | None:
         ats_id = str(item.get("id") or "").strip()
         title = _first_string(
@@ -377,8 +274,6 @@ class DarwinboxScraper(BaseScraper):
             item.get("functional_area"),
         )
         raw: dict[str, Any] = {"tenant": tenant, "tld": tld}
-        if portal != _MAIN_PORTAL:
-            raw["portal"] = portal
         for key in (
             "_id",
             "parent_company_id",
@@ -397,11 +292,7 @@ class DarwinboxScraper(BaseScraper):
                 raw[key] = value
 
         return Job(
-            url=HttpUrl(
-                f"{base_url}/ms/candidate/careers/{ats_id}"
-                if portal == _MAIN_PORTAL
-                else f"{base_url}/ms/candidatev2/{portal}/careers/jobDetails/{ats_id}"
-            ),
+            url=HttpUrl(f"{base_url}/ms/candidate/careers/{ats_id}"),
             title=title,
             company=self.company_name or tenant,
             ats_type=ATSType.DARWINBOX,
@@ -418,25 +309,17 @@ class DarwinboxScraper(BaseScraper):
             team=functional_area,
             requisition_id=_coerce_string(item.get("internal_job_code")),
             employment_type=_map_employment_type(commitment),
-            engagement_type=engagement_from_label(commitment),
             commitment=commitment,
             experience=_coerce_int(
                 _first_present(item.get("experience_from"), item.get("experience_from_num"))
             ),
-            description=_description(item.get("jd")),
+            description=_html_to_text(item.get("jd")),
             posted_at=_parse_posted_at(item.get("posted_on"))
             or _parse_iso(item.get("created_on")),
             fetched_at=datetime.now(UTC),
             language="en",
             raw=raw,
         )
-
-
-def _portal(value: str, slug: str) -> str:
-    portal = value.strip()
-    if not _PORTAL_RE.fullmatch(portal):
-        raise ScraperError(f"Darwinbox portal in {slug!r} looks malformed")
-    return portal
 
 
 def _format_location(item: dict[str, Any]) -> str | None:
@@ -510,13 +393,6 @@ def _parse_iso(value: Any) -> datetime | None:
     except ValueError:
         return None
     return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed
-
-
-def _description(value: Any) -> str | None:
-    text = _html_to_text(value)
-    if text is None or text.casefold() in _PLACEHOLDER_DESCRIPTIONS:
-        return None
-    return text
 
 
 def _html_to_text(value: Any) -> str | None:

@@ -12,7 +12,6 @@ Implementation notes:
 
 from __future__ import annotations
 
-import json
 from functools import lru_cache
 from importlib.util import find_spec
 from io import BytesIO
@@ -20,13 +19,11 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import httpx
-import numpy as np
 import pandas as pd
 
 from ats_scrapers.exceptions import StorageError
-from ats_scrapers.identity import TENANT_SCOPED_ATS, compose_global_id
-from ats_scrapers.manifest import DEFAULT_MANIFEST_URL, USER_AGENT, Manifest
-from ats_scrapers.models import ATSType, normalize_compensation_period
+from ats_scrapers.manifest import DEFAULT_MANIFEST_URL, Manifest
+from ats_scrapers.models import ATSType
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -51,7 +48,7 @@ class Client:
         self._manifest_url = manifest_url
         self._prefer_parquet = _has_parquet_engine() if prefer_parquet is None else prefer_parquet
         self._http_client = http_client or httpx.Client(
-            timeout=120.0, follow_redirects=True, headers={"User-Agent": USER_AGENT}
+            timeout=120.0, follow_redirects=True
         )
         self._owns_http = http_client is None
         self._manifest: Manifest | None = None
@@ -102,7 +99,7 @@ class Client:
         return self._snapshot
 
     def companies(self) -> pd.DataFrame:
-        """Load the companies directory (``ats``, ``name``, ``slug``, ``url``, ``options``).
+        """Load the companies directory (``ats``, ``name``, ``slug``, ``url``).
 
         One row per tracked tenant. Cached in memory for the client's
         lifetime — it's a few MB, far smaller than any jobs slice.
@@ -124,8 +121,8 @@ class Client:
         0  ashby  OpenAI  openai  https://jobs.ashbyhq.com/openai
 
         Rows whose slug matches exactly sort first, then exact name
-        matches, then everything else. Pass a row to
-        :func:`~ats_scrapers.scraper_for` to scrape it.
+        matches, then everything else. Feed ``ats``/``slug`` straight
+        into ``get_scraper``.
         """
         df = self.companies()
         needle = name.strip().lower()
@@ -225,7 +222,7 @@ class Client:
                     "is installed. Install with `pip install ats-scrapers[parquet]`, "
                     "or load a per-ATS CSV slice with `Client(prefer_parquet=False).load(ats=...)`."
                 ) from exc
-        return pd.read_csv(buffer, dtype={"job_category": "string"})
+        return pd.read_csv(buffer)
 
 
 @lru_cache(maxsize=1)
@@ -237,95 +234,15 @@ def _has_parquet_engine() -> bool:
     return find_spec("pyarrow") is not None or find_spec("fastparquet") is not None
 
 
-def _nested_cell(value: object) -> object:
-    if isinstance(value, str):
-        return json.loads(value)
-    return _native_nested(value)
-
-
-def _native_nested(value: object) -> object:
-    if isinstance(value, np.ndarray):
-        value = value.tolist()
-    if isinstance(value, list):
-        return [_native_nested(item) for item in value]
-    if isinstance(value, dict):
-        return {key: _native_nested(item) for key, item in value.items()}
-    return value
-
-
-def _workload_cell(value: object) -> object:
-    value = _nested_cell(value)
-    if isinstance(value, list):
-        return {"values": value} if value else None
-    if isinstance(value, dict):
-        return {key: item for key, item in value.items() if item is not None}
-    return value
-
-
-def _compensation_cell(value: object) -> object:
-    value = _nested_cell(value)
-    if isinstance(value, list):
-        for component in value:
-            if isinstance(component, dict) and "period" in component:
-                component["period"] = normalize_compensation_period(component["period"])
-    return value
-
-
-def _archived_category(value: object) -> str | None:
-    if isinstance(value, str):
-        try:
-            value = json.loads(value)
-        except ValueError:
-            return None
-    label = value.get("label") if isinstance(value, dict) else None
-    if isinstance(label, str):
-        return label.strip() or None
-    return None
-
-
-def _source_times(values: pd.Series) -> pd.Series:
-    if isinstance(values.dtype, pd.DatetimeTZDtype):
-        normalized: pd.Series = values.dt.tz_convert("UTC")
-        return normalized
-    text = values.astype("string")
-    has_offset = text.str.contains(r"(?:Z|[+-]\d{2}:?\d{2})$", na=False)
-    return pd.to_datetime(text.where(has_offset), utc=True, format="ISO8601", errors="coerce")
-
-
 def _normalize_dataset(df: pd.DataFrame) -> pd.DataFrame:
     """Bring older hosted slices up to the current client schema.
 
-    Dataset schema v2 predates ``Job.global_id``. Derive it the way the model
-    does, board included for tenant-scoped providers. Invalid identifiers
-    receive the model's UUID fallback instead of producing malformed
-    composite IDs.
+    Dataset schema v2 predates ``Job.global_id``. Derive it with the current
+    model's composite format so callers get a stable public column while old
+    hosted artifacts are phased out. Invalid identifiers receive the model's
+    UUID fallback instead of producing malformed composite IDs.
     """
-    if not {"ats_type", "ats_id"}.issubset(df.columns):
-        return df
-    df = df.copy(deep=False)
-    if "occupation" in df:
-        labels = df.pop("occupation").map(_archived_category)
-        df["job_category"] = df["job_category"].fillna(labels) if "job_category" in df else labels
-    for name, decode in (
-        ("workload_percentages", _workload_cell), ("compensation_components", _compensation_cell),
-        ("education_requirements", _nested_cell),
-        ("skill_requirements", _nested_cell), ("locations", _nested_cell),
-    ):
-        if name in df:
-            df[name] = df[name].map(decode, na_action="ignore")
-        else:
-            df[name] = None
-    for name in ("engagement_type", "workplace_type", "job_category"):
-        if name not in df:
-            df[name] = None
-    for name in ("source_created_at", "source_updated_at"):
-        if name in df:
-            df[name] = _source_times(df[name])
-        else:
-            df[name] = pd.Series(pd.NaT, index=df.index, dtype="datetime64[us, UTC]")
-    if "uuid" not in df:
-        df["uuid"] = None
-    if "global_id" in df:
+    if "global_id" in df.columns or not {"ats_type", "ats_id"}.issubset(df.columns):
         return df
 
     ats_types = df["ats_type"].astype("string").str.strip()
@@ -340,13 +257,6 @@ def _normalize_dataset(df: pd.DataFrame) -> pd.DataFrame:
 
     global_ids = pd.Series(index=df.index, dtype="string")
     global_ids.loc[valid] = ats_types.loc[valid].str.cat(ats_ids.loc[valid], sep=":")
-    scoped = valid & ats_types.isin(TENANT_SCOPED_ATS)
-    if scoped.any() and "url" in df:
-        urls = df.loc[scoped, "url"].astype("string")
-        global_ids.loc[scoped] = [
-            compose_global_id(ats, ats_id, None if pd.isna(url) else url)
-            for ats, ats_id, url in zip(ats_types.loc[scoped], ats_ids.loc[scoped], urls, strict=True)
-        ]
     invalid_count = int((~valid).sum())
     if invalid_count:
         global_ids.loc[~valid] = [str(uuid4()) for _ in range(invalid_count)]
@@ -399,7 +309,7 @@ def find_company(name: str, *, limit: int = 10) -> pd.DataFrame:
     "which ATS is this company on?" so you can scrape it without
     knowing the ATS landscape:
 
-    >>> row = find_company("openai").iloc[0]
-    >>> scraper_for(row).fetch()
+    >>> find_company("openai")
+    >>> get_scraper("ashby", "openai")  # from the ats/slug columns
     """
     return _default_client().find_company(name, limit=limit)

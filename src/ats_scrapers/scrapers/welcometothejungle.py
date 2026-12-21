@@ -23,14 +23,12 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from ats_scrapers.models import ATSType, Job
-from ats_scrapers.scrapers._engagement import engagement_from_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
     from typing import Any
 
     from ats_scrapers.fetch import Fetcher
-    from ats_scrapers.models import WorkplaceType
 
 logger = logging.getLogger(__name__)
 
@@ -194,8 +192,7 @@ class WTTJScraper(BaseScraper):
     def _parse_hit(self, hit: dict[str, Any]) -> Job:
         org = hit.get("organization") or {}
         org_name = org.get("name") if isinstance(org, dict) else str(org)
-        fallback_slug = self.company_slug if self.company_slug not in ("*", "all", "") else ""
-        org_slug = (org.get("slug") or fallback_slug) if isinstance(org, dict) else fallback_slug
+        org_ref = org.get("reference") if isinstance(org, dict) else self.company_slug
 
         offices = hit.get("offices") or []
         first_office = offices[0] if offices and isinstance(offices[0], dict) else {}
@@ -220,7 +217,7 @@ class WTTJScraper(BaseScraper):
         department = sectors[0].get("name") if sectors and isinstance(sectors[0], dict) else None
 
         slug = hit.get("slug") or hit.get("objectID", "")
-        url = f"https://www.welcometothejungle.com/{self.language}/companies/{org_slug}/jobs/{slug}"
+        url = f"https://www.welcometothejungle.com/{self.language}/companies/{org_ref}/jobs/{slug}"
 
         raw: dict[str, Any] = {}
         for k in ("contract_type", "remote", "education_level",
@@ -230,7 +227,6 @@ class WTTJScraper(BaseScraper):
             if v:
                 raw[k] = v
 
-        is_remote, workplace = _remote(hit.get("remote"))
         return Job(
             url=url,
             title=hit.get("name") or "Untitled",
@@ -240,8 +236,7 @@ class WTTJScraper(BaseScraper):
             location=location,
             lat=lat,
             lon=lon,
-            is_remote=is_remote,
-            workplace_type=workplace,
+            is_remote=_remote_to_bool(hit.get("remote")),
             salary_currency=hit.get("salary_currency"),
             salary_period=SALARY_PERIOD_MAP.get(hit.get("salary_period") or "yearly", "YEAR"),
             salary_min=salary_min,
@@ -249,7 +244,6 @@ class WTTJScraper(BaseScraper):
             salary_summary=_compose_salary_summary(salary_min, salary_max, hit.get("salary_currency")),
             experience=_to_int(hit.get("experience_level_minimum")),
             employment_type=CONTRACT_TYPE_MAP.get(hit.get("contract_type") or ""),
-            engagement_type=engagement_from_label(hit.get("contract_type")),
             department=department,
             commitment=hit.get("contract_type") if isinstance(hit.get("contract_type"), str) else None,
             requisition_id=hit.get("reference") if isinstance(hit.get("reference"), str) else None,
@@ -260,23 +254,17 @@ class WTTJScraper(BaseScraper):
         )
 
 
-# WTTJ's ``remote`` label: "partial" is frequent remote days, "punctual" only
-# occasional ones, which says too little about attendance to name a workplace.
-_REMOTE_LABELS: dict[str, tuple[bool | None, WorkplaceType | None]] = {
-    "full": (True, "remote"),
-    "fulltime": (True, "remote"),
-    "full_remote": (True, "remote"),
-    "partial": (None, "hybrid"),
-    "no": (False, "onsite"),
-    "none": (False, "onsite"),
-}
-
-
-def _remote(value: object) -> tuple[bool | None, WorkplaceType | None]:
-    """``(is_remote, workplace_type)`` for a WTTJ ``remote`` label."""
+def _remote_to_bool(value: object) -> bool | None:
     if not isinstance(value, str):
-        return None, None
-    return _REMOTE_LABELS.get(value.strip().lower(), (None, None))
+        return None
+    v = value.strip().lower()
+    if v in ("full", "fulltime", "full_remote"):
+        return True
+    if v in ("partial", "punctual", "occasional", "punctually"):
+        return True
+    if v in ("no", "none", ""):
+        return False
+    return None
 
 
 def _to_int(value: object) -> int | None:

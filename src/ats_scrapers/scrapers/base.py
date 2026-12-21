@@ -32,13 +32,11 @@ from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
 
 from ats_scrapers.exceptions import ScraperError
-from ats_scrapers.fetch import Engine, Fetcher, Routes
+from ats_scrapers.fetch import Engine, Fetcher
 from ats_scrapers.models import ATSType
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine, Sequence
-
-    import httpx
+    from collections.abc import Callable, Coroutine
 
     from ats_scrapers.models import Job
 
@@ -67,24 +65,6 @@ class BaseScraper(ABC):
     #: Headers sent on every request (per-request headers merge over).
     default_headers: ClassVar[dict[str, str] | None] = None
 
-    #: Sends the requests of :meth:`make_fetcher` fetchers instead of a direct
-    #: connection or ``proxy`` (see :class:`ats_scrapers.fetch.Fetcher`).
-    #: Scrapers whose constructor does not take it accept it as an attribute.
-    transport: httpx.AsyncBaseTransport | None = None
-
-    #: Other addresses that :meth:`make_fetcher` fetchers move a refused or
-    #: failed request to at once (see ``routes`` of
-    #: :class:`ats_scrapers.fetch.Fetcher`). Set as an attribute.
-    retry_routes: Sequence[str] | None = None
-    _routes_cache: tuple[tuple[str | None, tuple[str, ...]], Routes] | None = None
-
-    #: The listing read honours ``validators``: given those of the last read
-    #: (``etag``, ``last_modified``), it raises
-    #: :class:`~ats_scrapers.exceptions.NotModifiedError` while the listing is
-    #: unchanged. Once a full read returns its jobs, ``validators`` holds the
-    #: board's new ones; a read that raises leaves them as they were.
-    conditional_reads: ClassVar[bool] = False
-
     def __init__(
         self,
         company_slug: str,
@@ -92,15 +72,11 @@ class BaseScraper(ABC):
         timeout: float = 30.0,
         include_descriptions: bool = True,
         proxy: str | None = None,
-        transport: httpx.AsyncBaseTransport | None = None,
-        validators: dict[str, str] | None = None,
     ) -> None:
         self.company_slug = company_slug
         self.timeout = timeout
         self.include_descriptions = include_descriptions
         self.proxy = proxy
-        self.transport = transport
-        self.validators = validators
 
     @abstractmethod
     async def afetch(self) -> list[Job]:
@@ -122,28 +98,13 @@ class BaseScraper(ABC):
         config: dict[str, Any] = {
             "label": f"{type(self).__name__}({self.company_slug!r})",
             "timeout": self.timeout,
-            # A caller's transport carries the requests, so the httpx engine.
-            "engine": "httpx" if self.transport is not None else type(self).fetch_engine,
+            "engine": type(self).fetch_engine,
             "escalate": type(self).fetch_escalate,
             "headers": type(self).default_headers,
             "proxy": self.proxy,
-            "transport": self.transport,
-            # A fetcher sent through another proxy does not share the others' turn.
-            "routes": self.retry_routes if "proxy" in overrides else self.shared_routes(),
         }
         config.update(overrides)
         return Fetcher(**config)
-
-    def shared_routes(self) -> Routes:
-        """The addresses this scraper sends through: its ``proxy``, then its
-        ``retry_routes``. Its fetchers share them, so a move made after a
-        refusal holds for every one of them."""
-        key = (self.proxy, tuple(self.retry_routes or ()))
-        if self._routes_cache is None or self._routes_cache[0] != key:
-            self._routes_cache = (
-                key, Routes(f"{type(self).__name__}({self.company_slug!r})", *key),
-            )
-        return self._routes_cache[1]
 
     @staticmethod
     def _run_sync(coro: Coroutine[Any, Any, T]) -> T:
@@ -161,18 +122,6 @@ class BaseScraper(ABC):
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
             return pool.submit(asyncio.run, coro).result()
 
-    @staticmethod
-    def _adopt_detail(job: Job, read: Job) -> None:
-        """Copy onto ``job`` every field but the description that its detail
-        read set on ``read``, the copy it was read into: a job described later,
-        alone, ends up as a full read leaves it. The caller sets the text."""
-        for name in type(job).model_fields:
-            if name == "description":
-                continue
-            value = getattr(read, name)
-            if value != getattr(job, name):
-                setattr(job, name, value)
-
     def get_description(self, job: Job) -> str | None:
         """Fetch or return the best-known description for one job.
 
@@ -182,40 +131,12 @@ class BaseScraper(ABC):
         """
         return job.description
 
-    def get_details(self, job: Job) -> Job:
-        """Return an enriched copy of ``job`` from the provider's per-job detail
-        request (description, and for providers that expose them a resolved
-        top-level ``location`` and posting dates); never mutates the input.
-
-        Contract: providers that override this method raise
-        :class:`~ats_scrapers.exceptions.PostingClosedError` when the source
-        says the posting is closed (a marker in its answer, or a redirect
-        that only removed postings get), and
-        :class:`~ats_scrapers.exceptions.DetailFetchError` when the detail
-        request fails, with the answer's status (``None`` when no HTTP
-        response was received), the start of its body and the source's
-        error code, so callers can tell a 404 (posting gone) from a 429
-        (rate-limited). They send as few requests as the source allows and
-        never retry. The default implementation adapts
-        :meth:`get_description` and therefore returns ``job`` unchanged when
-        the provider could not fetch, because existing ``get_description``
-        implementations swallow errors.
-
-        Implementers: one helper owns the detail request. A provider with a
-        native ``get_details`` also defines ``get_description`` on top of
-        that same helper, catching ``DetailFetchError`` and
-        ``PostingClosedError`` and returning ``None``; a provider with only
-        ``get_description`` inherits this default. Never let ``get_details``
-        and ``get_description`` call each other in a cycle.
-        """
-        # Legacy get_description overrides may mutate their argument in place
-        # (HERP fills description, location and dates), so the hook gets a
-        # detached copy and the caller's job is never touched.
-        candidate = job.model_copy(deep=True)
-        description = self.get_description(candidate) or candidate.description
-        if description and description != job.description:
-            candidate = candidate.model_copy(update={"description": description[:25_000]})
-        return candidate if candidate != job else job
+    async def aget_description(self, job: Job) -> str | None:
+        """Fetch or return the best-known description asynchronously for one job."""
+        if job.description:
+            return job.description
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, self.get_description, job)
 
     def enrich_descriptions(self, jobs: list[Job]) -> list[Job]:
         """Fill missing descriptions in ``jobs`` when the provider supports it.

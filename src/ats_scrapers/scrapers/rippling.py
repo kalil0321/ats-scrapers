@@ -80,6 +80,15 @@ class RipplingScraper(BaseScraper):
 
         return self._run_sync(run())
 
+    async def aget_description(self, job: Job) -> str | None:
+        if job.description:
+            return job.description
+        copy = job.model_copy()
+        async with self.make_fetcher() as fetch:
+            sem = asyncio.Semaphore(1)
+            await self._enrich_detail(fetch, sem, copy)
+        return copy.description
+
     async def afetch(self) -> list[Job]:
         url = API_TEMPLATE.format(slug=self.company_slug)
         async with self.make_fetcher() as fetch:
@@ -212,12 +221,6 @@ def _apply_detail_to_job(job: Job, detail: dict[str, Any]) -> None:
                 label = first.get("label") or first.get("displayName")
                 if isinstance(label, str):
                     job.location = label.strip() or None
-
-    pay = detail.get("payRangeDetails")
-    if isinstance(pay, list) and pay:
-        raw = dict(job.raw or {})
-        raw["payRangeDetails"] = pay
-        job.raw = raw
 
 
 def _extract_location(item: dict[str, Any]) -> str | None:

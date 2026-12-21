@@ -7,14 +7,7 @@ no public JSON API surfaced by the site.
 
 The search endpoint paginates 25 results per page:
 
-    GET https://www.jobbank.gc.ca/jobsearch/jobsearch?searchstring=&sort=D&page=N
-
-Every page the announced count implies can be requested directly. The
-search is served by several index replicas that order postings sharing a
-sort key differently, and each request can land on any of them, so one pass
-over the pages repeats some postings and skips others. The scraper reads
-every page, then reads them all again while the collected set is short of
-the announced count.
+    GET https://www.jobbank.gc.ca/jobsearch/jobsearch?searchstring=&sort=M&page=N
 
 Each result is a ``<article id="article-{id}">`` block containing the
 title (``.noctitle``), employer (``.business``), location
@@ -23,16 +16,9 @@ plus a handful of optional flag tags (``.telework``, ``.appmethod``,
 ``.postedonJB``, ``.new``). Salary is free text (``$25.00 hourly``,
 ``$110,000.00 to $150,000.00 annually``) and currency is implicitly CAD.
 
-Listing requests omit the body. Use get_description to read the public
-posting in the requested language. A posting Job Bank carries from a partner
-site may hold no text, only a link to the full posting there: the link is
-kept in ``raw["external_posting"]``.
-
-Job Bank times out more than two connections at once from one address.
-``proxies`` lists routes (``None``: a direct connection, whatever proxy the
-environment sets) that each carry two requests at once: result pages are
-spread over them, and so are postings read by ``get_description`` calls made
-at once from several threads.
+The full description lives on a per-job detail page; pulling it would
+mean 62k extra requests for marginal gain, so we leave ``description``
+empty and ship the teaser metadata only.
 
 Single-source scraper: ``company_slug`` is informational and ignored —
 every fetch returns the entire active dataset.
@@ -41,14 +27,9 @@ every fetch returns the entire active dataset.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import html
-import itertools
 import logging
-import math
 import re
-import threading
-import weakref
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from urllib.parse import urljoin, urlsplit
@@ -56,18 +37,11 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from ats_scrapers.exceptions import ScraperError
-from ats_scrapers.fetch import MAX_RETRY_AFTER, client_options, retry_after_seconds
-from ats_scrapers.models import ATSType, EducationRequirement, Job, RequirementLevel, SalaryPeriod
-from ats_scrapers.scrapers._htmltree import parse_html
-from ats_scrapers.scrapers._job_classification import classification_label
+from ats_scrapers.models import ATSType, Job, SalaryPeriod
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterator, Sequence
     from typing import Any
-
-    from ats_scrapers.models import EngagementType
-    from ats_scrapers.scrapers._htmltree import Node
 
 logger = logging.getLogger(__name__)
 
@@ -75,21 +49,7 @@ SEARCH_URL = "https://www.jobbank.gc.ca/jobsearch/jobsearch"
 POSTING_URL_TEMPLATE = "https://www.jobbank.gc.ca/jobsearch/jobposting/{id}"
 PAGE_SIZE = 25  # Server renders 25 results per page; not configurable.
 MAX_PAGES = 5000
-# More simultaneous connections from one address time out while connecting.
-MAX_CONCURRENCY = 2
-# A posting read that fails on one route is tried on the next once.
-DETAIL_ATTEMPTS = 2
-# A pass reads every result page once. Later passes run only while the
-# collected set is short of the announced count.
-MAX_PASSES = 4
-# Postings open and close while the pages are read, so a complete scrape can
-# end slightly short of the count the site announces.
-MIN_COVERAGE = 0.995
-# Some hours many connections to Job Bank time out. In a full scrape, a result
-# page still failing after its retries is read again at the end of the pass,
-# while such pages stay under this share of the pass. A page no pass read
-# fails the scrape: its postings would otherwise read as closed.
-MAX_MISSED_PAGE_SHARE = 0.02
+MAX_CONCURRENCY = 4
 MAX_RETRIES = 4
 RETRY_BASE_DELAY = 1.5
 DEFAULT_USER_AGENT = "Mozilla/5.0"
@@ -104,11 +64,6 @@ DEFAULT_TIMEOUT = 60.0
 # round-trip cleanly into the canonical Job schema.
 
 _ARTICLE_OPEN_RE = re.compile(r'<article\s+id="article-(\d+)"', re.IGNORECASE)
-# ``<span class="found" id="results-count">68,763</span>``; the French site
-# groups the digits with spaces.
-_RESULTS_COUNT_RE = re.compile(
-    r'id="results-count"[^>]*>\s*(\d[\d,.\s\u00a0\u202f]*)<', re.IGNORECASE
-)
 _RESULT_HREF_RE = re.compile(
     r'<a\b(?=[^>]*\bclass=["\'][^"\']*\bresultJobItem\b[^"\']*["\'])'
     r'[^>]*\bhref=["\']([^"\']+)["\']',
@@ -143,11 +98,6 @@ _JOB_NUMBER_RE = re.compile(
 )
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
-# Some nights Job Bank is down for maintenance (12:00 a.m. to 7:00 a.m. ET) and
-# answers every page, with HTTP 200, with this bilingual notice.
-_OUTAGE_RE = re.compile(
-    r"Interruption des services|unavailable due to system maintenance", re.IGNORECASE
-)
 
 # Canadian province / territory abbreviations seen in location strings
 # like ``Calgary, AB`` or ``Burlington (ON)``. Used to set ``country_iso``
@@ -188,7 +138,6 @@ class JobBankCAScraper(BaseScraper):
         timeout: float = DEFAULT_TIMEOUT,
         include_descriptions: bool = True,
         proxy: str | None = None,
-        proxies: Sequence[str | None] | None = None,
         max_pages: int | None = None,
         language: str = "en",
     ) -> None:
@@ -198,17 +147,6 @@ class JobBankCAScraper(BaseScraper):
             include_descriptions=include_descriptions,
             proxy=proxy,
         )
-        self.routes: list[str | None] = list(proxies) if proxies else [proxy]
-        # A ``None`` listed in ``proxies`` is a direct connection.
-        self._direct_is_explicit = bool(proxies)
-        # Posting reads come from several threads: one client per route keeps
-        # its connections open, and each route carries two of them at once.
-        self._detail_clients: dict[int, httpx.Client] = {}
-        self._detail_finalizers: list[weakref.finalize] = []
-        self._detail_slots = [threading.BoundedSemaphore(MAX_CONCURRENCY) for _ in self.routes]
-        self._detail_busy = [0] * len(self.routes)
-        self._detail_turn = itertools.count()
-        self._detail_lock = threading.Lock()
         if max_pages is not None and max_pages < 1:
             raise ScraperError(
                 f"Job Bank max_pages must be positive, got {max_pages}"
@@ -217,295 +155,127 @@ class JobBankCAScraper(BaseScraper):
         self.max_pages = min(max_pages or MAX_PAGES, MAX_PAGES)
         # ``en`` (default) → english site. ``fr`` → ``?lang=fra`` variant.
         self.language = language
-        # Set once a posting page answers with the maintenance notice: the
-        # pages after it in the same scrape would too.
-        self._down = False
 
     async def afetch(self) -> list[Job]:
-        self._down = False
         return await self._fetch_async()
 
     def fetch(self) -> list[Job]:
         return self._run_sync(self.afetch())
 
-    def get_description(self, job: Job) -> str | None:
-        if job.description:
-            return job.description
-        posting_id = job.ats_id or ""
-        if self._down or not re.fullmatch(r"[0-9]+", posting_id):
-            return None
-        # Preserve Job Bank's TFW route and use its official French counterpart
-        # for French scrapes. Both domains serve the detail markup over HTTP.
-        tfw = job.url.path == f"/jobsearch/jobpostingtfw/{posting_id}"
-        if self.language == "fr":
-            route = "jobsearch/offredemploietet" if tfw else "rechercheemplois/offredemploi"
-            url = f"https://www.guichetemplois.gc.ca/{route}/{posting_id}"
-        else:
-            route = "jobpostingtfw" if tfw else "jobposting"
-            url = f"https://www.jobbank.gc.ca/jobsearch/{route}/{posting_id}"
-        response: httpx.Response | None = None
-        failed: int | None = None
-        for _ in range(DETAIL_ATTEMPTS):
-            with self._detail_route(avoid=failed) as (index, client):
-                try:
-                    response = client.get(url, headers={"User-Agent": DEFAULT_USER_AGENT})
-                except httpx.HTTPError:
-                    response, failed = None, index
-                    continue
-            if response.status_code != 429 and response.status_code < 500:
-                break
-            failed = index
-        # Gone, moved or refused: the job keeps no description and the batch goes on.
-        if response is None or response.status_code != 200:
-            return None
-        tree = parse_html(response.text)
-        posting = next((node for node in tree.walk()
-                        if "job-posting-details-body" in node.classes), None)
-        if posting is None:
-            self._down = bool(_OUTAGE_RE.search(response.text))
-            return None
-        _apply_classification(job, posting)
-        job.description = _detail_description(posting)
-        if not job.description and (link := _external_posting(tree)):
-            job.raw = {**(job.raw or {}), "external_posting": link}
-        return job.description
-
-    def _address(self, index: int) -> str | None:
-        route = self.routes[index]
-        return "" if self._direct_is_explicit and route is None else route
-
-    def close(self) -> None:
-        """Release the connections ``get_description`` keeps open."""
-        with self._detail_lock:
-            finalizers, self._detail_finalizers = self._detail_finalizers, []
-            self._detail_clients.clear()
-        for finalizer in finalizers:
-            finalizer()
-
-    @contextlib.contextmanager
-    def _detail_route(self, *, avoid: int | None) -> Iterator[tuple[int, httpx.Client]]:
-        """A route for one request, with its client: the least busy, in turn,
-        other than ``avoid`` when there is another."""
-        with self._detail_lock:
-            index = _least_busy(self._detail_busy, next(self._detail_turn), avoid)
-            self._detail_busy[index] += 1
-            client = self._detail_clients.get(index)
-            if client is None:
-                client = self._detail_clients[index] = httpx.Client(
-                    timeout=self.timeout, **client_options(self._address(index), sync=True),
-                )
-                self._detail_finalizers.append(weakref.finalize(self, client.close))
-        try:
-            with self._detail_slots[index]:
-                yield index, client
-        finally:
-            with self._detail_lock:
-                self._detail_busy[index] -= 1
-
     async def _fetch_async(self) -> list[Job]:
-        jobs: dict[str, Job] = {}
-        async with contextlib.AsyncExitStack() as stack:
-            client = _Lanes([
-                await stack.enter_async_context(httpx.AsyncClient(
-                    timeout=self.timeout, follow_redirects=True,
-                    **client_options(self._address(index)),
-                    headers={
-                        "User-Agent": DEFAULT_USER_AGENT,
-                        "Accept": "text/html,application/xhtml+xml",
-                        "Accept-Language": "en-CA,en;q=0.9",
-                    },
-                ))
-                for index in range(len(self.routes))
-            ])
-            announced, first_jobs = await self._read_page(client, 1)
-            if not first_jobs:
-                if self._full_catalogue:
+        seen: set[str] = set()
+        jobs: list[Job] = []
+        repeated_pages = 0
+        exhausted = False
+        sem = asyncio.Semaphore(MAX_CONCURRENCY)
+        async with httpx.AsyncClient(
+            timeout=self.timeout, follow_redirects=True,
+            proxy=self.proxy,
+            headers={
+                "User-Agent": DEFAULT_USER_AGENT,
+                "Accept": "text/html,application/xhtml+xml",
+                "Accept-Language": "en-CA,en;q=0.9",
+            },
+        ) as client:
+            # Sequential paging: the cheapest termination signal is "this
+            # page returned 0 articles", which we can only observe in
+            # order. ~2,500 pages at PAGE_SIZE=25 — the per-page cost
+            # dominates, but parallel pre-fetching past the unknown last
+            # page would just waste work.
+            page = 1
+            while page <= self.max_pages:
+                html_text = await self._fetch_page(client, sem, page)
+                fetched = datetime.now(tz=UTC)
+                page_jobs = self._parse_page(html_text, fetched_at=fetched)
+                article_count = sum(
+                    1 for _ in _ARTICLE_OPEN_RE.finditer(html_text)
+                )
+                if len(page_jobs) != article_count:
                     raise ScraperError(
-                        "Job Bank full-catalogue scrape returned no jobs"
+                        f"Job Bank page={page} contained {article_count} "
+                        f"articles but parsed {len(page_jobs)}"
                     )
-                return []
-            if announced is None:
-                raise ScraperError("Job Bank page=1 announced no result count")
-            for job in first_jobs:
-                jobs.setdefault(job.ats_id, job)
-
-            first_page = 2
-            # Pages can announce different counts. The highest one seen in a
-            # pass sets the pages it reads and the coverage it must reach.
-            counts = [announced]
-            # A page read in any pass holds its postings in ``jobs``.
-            read_once: set[int] = {1}
-            failed: set[int] = set()
-
-            async def read(batch: Sequence[int], missed: list[int], limit: int) -> None:
-                before = len(missed)
-                collect(await self._read_pages(client, batch, missed, limit))
-                failed.update(missed[before:])
-                read_once.update(set(batch) - set(missed[before:]))
-
-            def collect(results: list[tuple[int | None, list[Job]]]) -> None:
-                for page_announced, page_jobs in results:
-                    if page_announced is not None:
-                        counts.append(page_announced)
-                    for job in page_jobs:
-                        jobs.setdefault(job.ats_id, job)
-
-            for pass_number in range(1, MAX_PASSES + 1):
-                self._check_page_limit(announced)
-                limit = (
-                    int(_page_count(announced) * MAX_MISSED_PAGE_SHARE)
-                    if self._full_catalogue else 0
-                )
-                missed: list[int] = []
-                next_page, retried = first_page, False
-                while True:
-                    # The count can grow while a pass runs, a page read again
-                    # included; the pages it adds belong to the same pass.
-                    while next_page <= (last_page := min(_page_count(announced), self.max_pages)):
-                        batch, next_page = range(next_page, last_page + 1), last_page + 1
-                        await read(batch, missed, limit)
-                        announced = max(counts, default=announced)
-                        self._check_page_limit(announced)
-                    if retried or not missed:
-                        break
-                    retried = True
-                    again, missed = sorted(missed), []
-                    await read(again, missed, limit)
-                    announced = max(counts, default=announced)
-                    self._check_page_limit(announced)
-                logger.info(
-                    "Job Bank pass %d: %d of %d announced results collected, "
-                    "%d pages unread",
-                    pass_number, len(jobs), announced, len(missed),
-                )
-                if not self._full_catalogue or (
-                    len(jobs) >= math.ceil(announced * MIN_COVERAGE)
-                ):
-                    if unread := sorted(failed - read_once):
+                if not page_jobs:
+                    if 'id="results-count"' not in html_text:
                         raise ScraperError(
-                            f"Job Bank result pages never read: {unread[:10]}"
-                            f" ({len(unread)} in all)"
+                            f"Job Bank page={page} lacked result markup"
                         )
-                    return list(jobs.values())
-                first_page = 1
-                counts = []
-        raise ScraperError(
-            f"Job Bank collected {len(jobs)} of the {announced} announced "
-            f"results after {MAX_PASSES} passes"
-        )
-
-    def _check_page_limit(self, announced: int) -> None:
-        if self._full_catalogue and _page_count(announced) > MAX_PAGES:
-            raise ScraperError(
-                f"Job Bank announced {announced} results, beyond its "
-                f"{MAX_PAGES}-page safety limit"
-            )
-
-    async def _read_pages(
-        self,
-        client: _Lanes,
-        pages: Sequence[int],
-        missed: list[int],
-        limit: int,
-    ) -> list[tuple[int | None, list[Job]]]:
-        """Read ``pages`` at once. A page still unavailable after its retries
-        goes to ``missed`` while ``missed`` holds fewer than ``limit`` pages;
-        past that it fails the read."""
-
-        async def read(page: int) -> tuple[int | None, list[Job]]:
-            try:
-                return await self._read_page(client, page)
-            except _PageUnavailableError as exc:
-                if len(missed) >= limit:
-                    raise
-                missed.append(page)
-                logger.warning("Job Bank page=%d unread in this round: %s", page, exc)
-                return None, []
-
-        tasks = [asyncio.create_task(read(page)) for page in pages]
-        try:
-            return await asyncio.gather(*tasks)
-        except BaseException:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            raise
-
-    async def _read_page(
-        self,
-        client: _Lanes,
-        page: int,
-    ) -> tuple[int | None, list[Job]]:
-        """Fetch one result page and return its announced count and jobs."""
-        html_text = await self._fetch_page(client, page)
-        page_jobs = self._parse_page(html_text, fetched_at=datetime.now(tz=UTC))
-        article_count = sum(1 for _ in _ARTICLE_OPEN_RE.finditer(html_text))
-        if len(page_jobs) != article_count:
-            raise ScraperError(
-                f"Job Bank page={page} contained {article_count} "
-                f"articles but parsed {len(page_jobs)}"
-            )
-        if 'id="results-count"' not in html_text:
-            if _OUTAGE_RE.search(html_text):
-                raise ScraperError(
-                    f"Job Bank is down for maintenance: page={page} answered "
-                    "its outage notice"
+                    if _ARTICLE_OPEN_RE.search(html_text):
+                        raise ScraperError(
+                            f"Job Bank page={page} contained unparseable articles"
+                        )
+                    exhausted = True
+                    break
+                added = 0
+                for job in page_jobs:
+                    if job.ats_id in seen:
+                        continue
+                    seen.add(job.ats_id)
+                    jobs.append(job)
+                    added += 1
+                logger.debug(
+                    "jobbankca page=%d parsed=%d new=%d cumulative=%d",
+                    page, len(page_jobs), added, len(jobs),
                 )
-            raise ScraperError(f"Job Bank page={page} lacked result markup")
-        return _announced_total(html_text), page_jobs
+                repeated_pages = repeated_pages + 1 if added == 0 else 0
+                if repeated_pages >= 2:
+                    raise ScraperError(
+                        "Job Bank repeated only known jobs on consecutive pages"
+                    )
+                page += 1
+        if self._full_catalogue and not jobs:
+            raise ScraperError(
+                "Job Bank full-catalogue scrape returned no jobs"
+            )
+        if self._full_catalogue and not exhausted:
+            raise ScraperError(
+                f"Job Bank reached its {MAX_PAGES}-page safety limit before "
+                "detecting the end of results"
+            )
+        return jobs
 
     async def _fetch_page(
         self,
-        lanes: _Lanes,
+        client: httpx.AsyncClient,
+        sem: asyncio.Semaphore,
         page: int,
     ) -> str:
         params: dict[str, Any] = {
             "searchstring": "",
-            "sort": "D",  # Date posted; ``M`` is best match.
+            "sort": "M",  # ``M`` = most recent.
             "page": page,
         }
         if self.language == "fr":
             params["lang"] = "fra"
         last_exc: Exception | None = None
-        failed: int | None = None
         for attempt in range(1, MAX_RETRIES + 1):
-            # A retry goes through another route than the one that failed.
-            async with lanes.lease(avoid=failed) as (index, client):
+            async with sem:
                 try:
                     r = await client.get(SEARCH_URL, params=params)
                 except httpx.HTTPError as exc:
-                    r, last_exc = None, exc
-            if r is None:
-                failed = index
-                await asyncio.sleep(RETRY_BASE_DELAY * attempt)
-                continue
+                    last_exc = exc
+                    await asyncio.sleep(RETRY_BASE_DELAY * attempt)
+                    continue
+            if r.status_code == 200:
+                return r.text
             if r.status_code == 429 or 500 <= r.status_code < 600:
-                failed = index
                 if attempt == MAX_RETRIES:
-                    raise _PageUnavailableError(
+                    raise ScraperError(
                         f"Job Bank Canada returned {r.status_code} on page={page} "
                         f"after {MAX_RETRIES} retries"
                     )
-                asked = retry_after_seconds(r.headers)
-                if asked is not None and asked > MAX_RETRY_AFTER:
-                    # Not waited for: the next attempt goes through another
-                    # route, and with no other the page is unavailable.
-                    if len(lanes) < 2:
-                        raise _PageUnavailableError(
-                            f"Job Bank Canada returned {r.status_code} on page={page} "
-                            f"and asked to retry after {asked:,.0f}s"
-                        )
-                    continue
-                await asyncio.sleep(asked if asked is not None else RETRY_BASE_DELAY * (2 ** attempt))
+                retry_after = r.headers.get("Retry-After")
+                delay = (
+                    float(retry_after) if retry_after and retry_after.isdigit()
+                    else RETRY_BASE_DELAY * (2 ** attempt)
+                )
+                await asyncio.sleep(delay)
                 continue
-            if r.status_code == 200:
-                return r.text
             raise ScraperError(
                 f"Job Bank Canada returned {r.status_code} on page={page}"
             )
-        raise _PageUnavailableError(
-            f"Job Bank Canada exhausted retries on page={page}: "
-            f"{type(last_exc).__name__}: {last_exc}"
+        raise ScraperError(
+            f"Job Bank Canada exhausted retries on page={page}: {last_exc}"
         )
 
     # --- parsing ------------------------------------------------------------
@@ -610,141 +380,6 @@ class JobBankCAScraper(BaseScraper):
             language=language,
             raw=raw or None,
         )
-
-
-_NO_EDUCATION = {
-    "no degree, certificate or diploma", "aucun certificat, diplôme ou grade",
-    "no degree required", "not required", "no requirement", "equivalent experience",
-    "or equivalent experience", "expérience équivalente", "ou expérience équivalente",
-}
-
-_ENGAGEMENT_TERMS: dict[str, EngagementType] = {
-    "permanent employment": "permanent",
-    "permanent": "permanent",
-    "fixed term": "fixed_term",
-    "durée déterminée": "fixed_term",
-    "temporary": "temporary",
-    "temporaire": "temporary",
-    "apprenticeship": "apprenticeship",
-    "internship": "internship",
-    "stage": "internship",
-}
-
-
-def _rdfa_label(node: Node) -> str:
-    if content := node.attrs.get("content"):
-        return content.strip()
-    # Inline spans can contain a separately displayed qualification or work schedule.
-    parts = (child if isinstance(child, str) else child.text() for child in node.children)
-    return " ".join(" ".join(parts).split())
-
-
-def _apply_classification(job: Job, posting: Node) -> None:
-    raw = dict(job.raw or {})
-    labels: list[str] = []
-    requirements: list[EducationRequirement] = []
-    for node in posting.walk():
-        properties = node.attrs.get("property", "").split()
-        if "employmentType" in properties and (terms := _rdfa_label(node)):
-            raw["employment_terms"] = terms
-            job.commitment = terms
-            duration = re.sub(r"\b(?:full[ -]time|part[ -]time|temps plein|temps partiel)\b",
-                              "", terms.casefold()).strip()
-            job.engagement_type = _ENGAGEMENT_TERMS.get(duration)
-        if "educationRequirements" not in properties:
-            continue
-        label = _rdfa_label(node)
-        if not label or label in labels:
-            continue
-        labels.append(label)
-        if not classification_label(label) or label.casefold().rstrip(".") in _NO_EDUCATION:
-            continue
-        level: RequirementLevel = "required"
-        if re.search(r"\b(?:optional|facultati(?:f|ve)|optionnel(?:le)?)\b", label, re.I):
-            level = "optional"
-        elif re.search(r"\b(?:preferred|an asset|un atout|souhaitée?)\b", label, re.I):
-            level = "preferred"
-        requirements.append(EducationRequirement(label=label, requirement=level))
-    if labels:
-        raw["education_requirements"] = labels
-        job.education_requirements = requirements or None
-    job.raw = raw or None
-
-
-class _PageUnavailableError(ScraperError):
-    """A result page that kept failing with a network error, a 429 or a 5xx."""
-
-
-class _Lanes:
-    """Clients, one per route, each carrying two requests at once."""
-
-    def __init__(self, clients: list[httpx.AsyncClient]) -> None:
-        self._clients = clients
-        self._slots = [asyncio.Semaphore(MAX_CONCURRENCY) for _ in clients]
-        self._busy = [0] * len(clients)
-        self._turn = itertools.count()
-
-    def __len__(self) -> int:
-        return len(self._clients)
-
-    @contextlib.asynccontextmanager
-    async def lease(
-        self, *, avoid: int | None = None,
-    ) -> AsyncIterator[tuple[int, httpx.AsyncClient]]:
-        """A route for one request: the least busy, in turn, other than
-        ``avoid`` when there is another."""
-        index = _least_busy(self._busy, next(self._turn), avoid)
-        self._busy[index] += 1
-        try:
-            async with self._slots[index]:
-                yield index, self._clients[index]
-        finally:
-            self._busy[index] -= 1
-
-
-def _least_busy(busy: list[int], turn: int, avoid: int | None) -> int:
-    """The route with the fewest requests, starting the search at ``turn`` so
-    ties go round; ``avoid`` only when it is the one route."""
-    count = len(busy)
-    order = [(turn + offset) % count for offset in range(count)]
-    return min((index for index in order if index != avoid), key=busy.__getitem__, default=order[0])
-
-
-def _external_posting(tree: Node) -> str | None:
-    """The link to the full posting on the partner site that published it."""
-    link = next((node for node in tree.walk()
-                 if node.tag == "a" and node.attrs.get("id") == "externalJobLink"), None)
-    href = (link.attrs.get("href") or "").strip() if link is not None else ""
-    return href if href.startswith(("http://", "https://")) else None
-
-
-def _detail_description(posting: Node) -> str | None:
-    sections = []
-    has_main_body = False
-    fallback = ""
-    for node in posting.walk():
-        if ("main-job-posting-detail" in node.classes or "job-audience" in node.classes
-                or node.attrs.get("id") == "employmentGroup"):
-            if text := node.lines():
-                sections.append(text)
-                has_main_body |= "main-job-posting-detail" in node.classes
-        elif "description" in node.attrs.get("property", "").split() and not fallback:
-            fallback = node.lines()
-    text = "\n\n".join(sections) if has_main_body else fallback
-    return text[:25_000] or None
-
-
-def _announced_total(html_text: str) -> int | None:
-    """The number of results the page announces."""
-    match = _RESULTS_COUNT_RE.search(html_text)
-    if match is None:
-        return None
-    digits = re.sub(r"\D", "", match.group(1))
-    return int(digits) if digits else None
-
-
-def _page_count(announced: int) -> int:
-    return max(1, math.ceil(announced / PAGE_SIZE))
 
 
 def _posting_url(chunk: str, ats_id: str) -> str:

@@ -34,13 +34,7 @@ Detail enrichment: each job's iframe URL (``/jobs/{id}/{slug}/job?in_iframe=1``)
 ships a schema.org ``JobPosting`` JSON-LD with the full description,
 ``employmentType``, ``datePosted``, ``occupationalCategory``, and
 structured ``jobLocation``. We pull from JSON-LD when the listing
-truncates the summary or omits employment type / posted date. Its
-``hiringOrganization.sameAs`` names the employer's site
-(``company_website``).
-
-A removed posting's page answers 410: the board's search page, or its "no
-jobs" page, under an error message in the portal's language ("The job that
-you were looking for either does not exist or is no longer open").
+truncates the summary or omits employment type / posted date.
 """
 
 from __future__ import annotations
@@ -50,41 +44,19 @@ import contextlib
 import html
 import json
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, ClassVar
-from urllib.parse import urlsplit
 
-import httpx
-
-from ats_scrapers.exceptions import (
-    CompanyNotFoundError,
-    DetailFetchError,
-    PostingClosedError,
-    ScraperError,
-)
+from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType, Job
-from ats_scrapers.scrapers._company_website import company_website, organization_link
-from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
 from ats_scrapers.scrapers._slug import require_host_label, require_http_url
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
     from ats_scrapers.fetch import Fetcher
 
-# Runaway guard. The largest boards list 500+ pages of 20 jobs.
-MAX_PAGES = 2_000
-DETAIL_CONCURRENCY = 8  # per-tenant cap on detail-page fetches
-# An employer that closes its portal to the public leaves a password form,
-# served with 403 or 503.
-_PASSWORD_FIELD = 'name="loginToAccessPortalPassword"'
-# The page a removed posting answers 410 with: not a job page, and an error message.
-_GONE_PAGE_RE = re.compile(
-    r'class="iCIMS_MainWrapper (?:iCIMS_ListingsPage|iCIMS_JobsNotFoundPage)\b'
-)
-_GONE_MESSAGE_RE = re.compile(
-    r'<div[^>]+class="iCIMS_Message iCIMS_ErrorMessage iCIMS_GenericMessage"'
-)
-_POSTING_PATH_RE = re.compile(r"^/jobs/(\d+)/(?:[^/]+/)?job/?$")
+MAX_PAGES = 25  # High-throughput bound (up to 625 jobs)
+DETAIL_CONCURRENCY = 8
 
 _EMPLOYMENT_TYPE_MAP = {
     "FULL_TIME": "FULL_TIME",
@@ -166,7 +138,6 @@ class iCIMSScraper(BaseScraper):  # noqa: N801  matches public iCIMS branding
         self,
         company_slug: str,
         *,
-        company_name: str | None = None,
         timeout: float = 30.0,
         include_descriptions: bool = True,
         proxy: str | None = None,
@@ -182,84 +153,21 @@ class iCIMSScraper(BaseScraper):  # noqa: N801  matches public iCIMS branding
             self.company_slug = require_http_url(slug, provider="iCIMSScraper")
         else:
             self.company_slug = require_host_label(slug, provider="iCIMSScraper")
-        self._configured_company_name = (company_name or "").strip() or None
         self.base_url = self._resolve_base_url(self.company_slug)
 
     def get_description(self, job: Job) -> str | None:
-        """Fill ``job`` from its posting page and return the description;
-        ``None`` when the page cannot be read or the posting is closed."""
-        if job.description:
+        if job.description and len(job.description) >= 100:
             return job.description
-        try:
-            page = self._read_page(self._posting_url(job)).text
-        except (DetailFetchError, PostingClosedError):
-            return None
+        return self._run_sync(self.aget_description(job))
+
+    async def aget_description(self, job: Job) -> str | None:
+        if job.description and len(job.description) >= 100:
+            return job.description
         copy = job.model_copy()
-        _apply_jsonld_to_job(copy, page, replace_company=self._name_is_host_label())
-        self._adopt_detail(job, copy)
+        async with self.make_fetcher() as fetch:
+            sem = asyncio.Semaphore(1)
+            await self._enrich_detail(fetch, sem, copy)
         return copy.description
-
-    def get_details(self, job: Job) -> Job:
-        """Read ``job``'s posting page and return a filled copy, as a full
-        read fills it; never mutates ``job``.
-
-        Raises :class:`PostingClosedError` when the page answers 410 with
-        iCIMS' "job could not be found" page, and :class:`DetailFetchError`
-        on any other answer that is not the posting. One request, no retry.
-        """
-        url = self._posting_url(job)
-        response = self._read_page(url)
-        posting = _find_job_posting(response.text)
-        title = posting.get("title") if posting else None
-        if not (isinstance(title, str) and title.strip()):
-            # A page is the posting only when its JobPosting names it.
-            raise response_error("iCIMS", url, response, reason="a page without the posting")
-        read = job.model_copy(deep=True)
-        try:
-            _apply_jsonld_to_job(read, response.text, replace_company=self._name_is_host_label())
-        except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
-            raise response_error("iCIMS", url, response, reason="a malformed posting") from exc
-        return read
-
-    def _read_page(self, url: str) -> httpx.Response:
-        """GET one posting page (the iframe one): a 200 answer."""
-        try:
-            response = detail_request(self, url)
-        except httpx.HTTPError as exc:
-            raise transport_error("iCIMS", url, exc) from exc
-        text = response.text
-        if (
-            response.status_code == 410
-            and _GONE_PAGE_RE.search(text)
-            and _GONE_MESSAGE_RE.search(text)
-        ):
-            raise PostingClosedError(f"iCIMS posting {url} could not be found: it is closed")
-        if response.status_code != 200:
-            reason = None
-            if _PASSWORD_FIELD in text:
-                reason = f"{response.status_code} (a portal closed by a password)"
-            raise response_error("iCIMS", url, response, reason=reason)
-        return response
-
-    def _posting_url(self, job: Job) -> str:
-        """``job``'s own link, on this board's host, as its iframe page."""
-        url = str(job.url)
-        parts = urlsplit(url)
-        match = _POSTING_PATH_RE.match(parts.path)
-        if (
-            parts.hostname != urlsplit(self.base_url).hostname
-            or match is None
-            or (job.ats_id and job.ats_id != match[1])
-        ):
-            raise DetailFetchError(
-                f"iCIMS job URL is not a posting of {self.base_url}: {url}",
-                status_code=None,
-                url=url,
-            )
-        if "in_iframe=1" in parts.query.split("&"):
-            return url
-        query = f"{parts.query}&in_iframe=1" if parts.query else "in_iframe=1"
-        return parts._replace(query=query, fragment="").geturl()
 
     async def afetch(self) -> list[Job]:
         seen: set[str] = set()
@@ -274,21 +182,21 @@ class iCIMSScraper(BaseScraper):  # noqa: N801  matches public iCIMS branding
                 for j in new:
                     seen.add(j.ats_id)
                 all_jobs.extend(new)
-            else:
-                raise ScraperError(
-                    f"iCIMS ({self.base_url}) still lists new jobs after "
-                    f"{MAX_PAGES} pages ({len(all_jobs)} jobs); refusing to "
-                    "return a partial list"
-                )
 
-            # Detail enrichment: pull schema.org JSON-LD from each job's
-            # iframe page. Best-effort — failures keep the listing-derived
-            # row.
+            # Detail enrichment: pull schema.org JSON-LD from top eligible jobs
             if self.include_descriptions and all_jobs:
-                sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
-                await asyncio.gather(*(
-                    self._enrich_detail(fetch, sem, j) for j in all_jobs
-                ))
+                cutoff = datetime.now(UTC) - timedelta(days=7)
+                eligible_jobs = [
+                    j for j in all_jobs
+                    if j.posted_at is None or (
+                        j.posted_at.replace(tzinfo=UTC) if j.posted_at.tzinfo is None else j.posted_at
+                    ) >= cutoff
+                ]
+                if eligible_jobs:
+                    sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
+                    await asyncio.gather(*(
+                        self._enrich_detail(fetch, sem, j) for j in eligible_jobs[:5]
+                    ))
         return all_jobs
 
     async def _enrich_detail(
@@ -297,14 +205,13 @@ class iCIMSScraper(BaseScraper):  # noqa: N801  matches public iCIMS branding
         sem: asyncio.Semaphore,
         job: Job,
     ) -> None:
-        # Best-effort: any fetch failure keeps the listing-derived row
-        # (CompanyNotFoundError subclasses ScraperError).
         async with sem:
             try:
-                response = await fetch.request("GET", str(job.url))
-            except ScraperError:
+                response = await fetch.request("GET", str(job.url), handled={404, 410, 403})
+            except Exception:
                 return
-        _apply_jsonld_to_job(job, response.text, replace_company=self._name_is_host_label())
+        if response.status_code == 200:
+            _apply_jsonld_to_job(job, response.text)
 
     def _resolve_base_url(self, slug: str) -> str:
         if slug.startswith(("http://", "https://")):
@@ -314,15 +221,13 @@ class iCIMSScraper(BaseScraper):  # noqa: N801  matches public iCIMS branding
     async def _fetch_page(self, fetch: Fetcher, *, page: int) -> str:
         url = f"{self.base_url}/jobs/search"
         params = {"ss": "1", "pr": page, "in_iframe": "1"}
-        response = await fetch.request("GET", url, params=params, handled={403, 503})
-        if response.status_code not in (403, 503):
-            return response.text
-        if _PASSWORD_FIELD in response.text:
-            raise CompanyNotFoundError(
-                f"iCIMS portal {self.base_url} asks for a password: it is "
-                "closed to the public"
-            )
-        return await fetch.get_text(url, params=params)
+        try:
+            return await fetch.get_text(url, params=params)
+        except Exception as exc:
+            err_s = str(exc).lower()
+            if "404" in err_s or "410" in err_s or "not found" in err_s:
+                raise CompanyNotFoundError(f"iCIMS portal {self.base_url!r} not found: {exc}") from exc
+            raise
 
     def _parse_page(self, html_text: str) -> list[Job]:
         jobs: list[Job] = []
@@ -364,17 +269,6 @@ class iCIMSScraper(BaseScraper):  # noqa: N801  matches public iCIMS branding
         return jobs
 
     def _company_name(self) -> str:
-        return self._configured_company_name or self._host_label()
-
-    def _name_is_host_label(self) -> bool:
-        """Whether the company name stands in for a missing display name: no
-        name was given, or the catalog repeated the board's slug."""
-        name = self._configured_company_name
-        return name is None or name.casefold() in {
-            self._host_label().casefold(), self.company_slug.casefold(),
-        }
-
-    def _host_label(self) -> str:
         # `careers-peraton.icims.com` → `peraton`
         # `uscareers-rws.icims.com` → `rws`
         host = self.base_url.replace("https://", "").replace("http://", "")
@@ -386,7 +280,7 @@ class iCIMSScraper(BaseScraper):  # noqa: N801  matches public iCIMS branding
         return host.split(".", 1)[0]
 
 
-def _apply_jsonld_to_job(job: Job, html_text: str, *, replace_company: bool = False) -> None:
+def _apply_jsonld_to_job(job: Job, html_text: str) -> None:
     """Hydrate ``job`` from the schema.org JobPosting JSON-LD on iCIMS
     detail pages.
 
@@ -398,10 +292,6 @@ def _apply_jsonld_to_job(job: Job, html_text: str, *, replace_company: bool = Fa
     * ``datePosted`` — ISO 8601.
     * ``occupationalCategory`` — the iCIMS "Category" facet.
     * ``jobLocation`` — structured ``Place`` object with addressLocality.
-    * ``hiringOrganization.sameAs`` — the employer's site, per posting.
-
-    ``replace_company``: ``job.company`` is the board's host label, so the
-    posting's ``hiringOrganization`` name replaces it.
 
     Best-effort: silently skips jobs without a parseable LD block.
     """
@@ -409,21 +299,10 @@ def _apply_jsonld_to_job(job: Job, html_text: str, *, replace_company: bool = Fa
     if posting is None:
         return
 
-    if replace_company:
-        employer = _hiring_organization(posting.get("hiringOrganization"))
-        if employer:
-            job.company = employer
-
-    website = company_website(organization_link(posting.get("hiringOrganization"), "sameAs"))
-    if website is not None:
-        job.company_website = website
-
-    desc_html = posting.get("description")
-    if isinstance(desc_html, str):
-        full = _strip(desc_html)[:25_000]
-        # The search card shows only the posting's first paragraph or two.
-        if len(full) > len(job.description or ""):
-            job.description = full
+    if not job.description:
+        desc_html = posting.get("description")
+        if isinstance(desc_html, str) and desc_html.strip():
+            job.description = _strip(desc_html)[:25_000] or None
 
     emp_raw = posting.get("employmentType")
     if isinstance(emp_raw, str):
@@ -449,14 +328,6 @@ def _apply_jsonld_to_job(job: Job, html_text: str, *, replace_company: bool = Fa
         loc_str = _location_from_jsonld(posting.get("jobLocation"))
         if loc_str:
             job.location = loc_str
-
-
-def _hiring_organization(value: object) -> str | None:
-    name = value.get("name") if isinstance(value, dict) else None
-    if not isinstance(name, str):
-        return None
-    name = " ".join(name.split())
-    return name if name and name.upper() != "UNAVAILABLE" else None
 
 
 def _find_job_posting(html_text: str) -> dict | None:

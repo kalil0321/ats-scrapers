@@ -6,7 +6,7 @@ manager, PerimeterX, …). Drop-in Playwright API: same ``page.goto`` /
 ``page.evaluate`` / ``page.mouse`` surface, just imported from
 ``cloakbrowser`` instead of ``playwright``. The library auto-downloads
 the patched Chromium on first ``launch()`` and caches it under
-``~/.cloakbrowser`` — no separate ``playwright install`` step.
+``~/.cache/cloakbrowser`` — no separate ``playwright install`` step.
 
 Two scrapers use cloakbrowser today:
 
@@ -14,7 +14,7 @@ Two scrapers use cloakbrowser today:
     Browserbase Sessions over residential proxies return 403/429.
     cloakbrowser + ``humanize=True`` + a behavioural warm-up clears
     the bot manager. From a datacenter IP the warm-up is still
-    rate-limited so we route through a residential proxy
+    rate-limited so we route through the Evomi residential proxy
     when ``PROXY`` is set; on a residential machine ``PROXY`` is
     typically unset and the warm-up alone suffices.
 
@@ -23,8 +23,12 @@ Two scrapers use cloakbrowser today:
     initialisation transparently; ``humanize`` is optional but
     cheap, so we keep it on for parity with the Tesla path.
 
-When ``cloakbrowser`` isn't installed, the scraper logs a warning and
-returns ``[]``.
+Helpers below mirror the structure of :mod:`_browserbase` (which
+Avature still uses as its last-resort fallback): ``is_enabled`` /
+``require_cloakbrowser`` / ``warn_disabled`` / ``evomi_proxy_from_env``.
+The graceful degradation contract is preserved — when ``cloakbrowser``
+isn't installed, the scraper logs a warning and returns ``[]`` instead
+of crashing the publish pipeline.
 """
 
 from __future__ import annotations
@@ -34,13 +38,8 @@ import os
 from typing import Any
 
 from ats_scrapers.exceptions import ScraperError
-from ats_scrapers.fetch import local_address
 
 log = logging.getLogger(__name__)
-
-# Keep the binary the pinned wrapper ships with: a background update could
-# switch to a newer build that requires a license key.
-os.environ.setdefault("CLOAKBROWSER_AUTO_UPDATE", "false")
 
 
 def is_enabled() -> bool:
@@ -80,22 +79,23 @@ def warn_disabled(scraper_name: str) -> None:
     )
 
 
-def proxy_from_env() -> dict[str, Any] | None:
+def evomi_proxy_from_env() -> dict[str, Any] | None:
     """Parse the ``PROXY`` env var into the dict shape cloakbrowser /
     Playwright accept under ``launch(proxy=...)``.
 
-    ``PROXY`` uses the ``http://host:port:user:pass`` form some
-    residential proxy providers hand out, the same form
-    :func:`ats_scrapers.fetch.proxy_url_from_env` reads. Returns
+    Evomi ships ``PROXY`` in the 4-colon
+    ``http://host:port:user:pass`` shape (same convention the rest of
+    the codebase uses — Tesla's old patchright path, jobs.ch). Returns
     ``None`` when no env var is set so the caller passes it straight
     through without a branch.
 
-    From a datacenter address it keeps Tesla's first ``cua-api`` call
-    from being rate-limited. On a residential machine ``PROXY`` is
-    typically unset and cloakbrowser warms up directly.
+    Used by Tesla on the datacenter VPS to avoid an immediate
+    rate-limit on the first ``cua-api`` call. On a residential
+    machine ``PROXY`` is typically unset and cloakbrowser warms up
+    directly.
     """
     raw = os.getenv("PROXY")
-    if not raw or local_address(raw) is not None:
+    if not raw:
         return None
     rest = raw.replace("http://", "").replace("https://", "")
     parts = rest.split(":")

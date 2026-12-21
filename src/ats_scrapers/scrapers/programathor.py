@@ -1,10 +1,8 @@
 """Programathor (https://programathor.com.br) — Brazilian tech job board.
 
-Programathor is the largest direct-posting tech job board in Brazil.
-Companies post directly through Programathor, not syndicated from
-LinkedIn or Indeed. ``/jobs`` lists only open roles (30 in November
-2026). Closed roles move to ``/archives`` and their job pages return
-404, so they are not scraped.
+Programathor is the largest direct-posting tech job board in Brazil
+(~3,000 active recent postings, 15,000+ historical). Companies post
+directly through Programathor — not syndicated from LinkedIn or Indeed.
 
 The site geo-blocks non-Brazilian IPs (returns 403). The library
 itself doesn't ship a proxy — running from a Brazilian residential
@@ -42,22 +40,17 @@ from typing import TYPE_CHECKING
 import httpx
 
 from ats_scrapers.exceptions import ScraperError
-from ats_scrapers.fetch import retry_after_wait
 from ats_scrapers.models import ATSType, Job
-from ats_scrapers.scrapers._htmltree import parse_html
-from ats_scrapers.scrapers._posting_detail import body_text, job_posting
-from ats_scrapers.scrapers._routes import AsyncClients, Routes, client_options
-from ats_scrapers.scrapers._skill_tags import skill_tags
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
     from typing import Any
 
-    from ats_scrapers.models import EngagementType
-
 API_ROOT = "https://programathor.com.br"
-# 15 jobs per page, fixed by the site. The cap only guards against a
-# listing that never runs out.
+# 15 jobs/page is the site default; non-configurable. The site keeps
+# a long tail of historical postings reachable via deep pagination
+# (id 9000+ at page=1000) but listings beyond ~200 pages drift into
+# stale roles. Cap at 200 by default → ~3,000 most-recent active jobs.
 DEFAULT_MAX_PAGES = 200
 MAX_CONCURRENCY = 4
 # The transport deliberately stays on a hand-rolled httpx client rather
@@ -70,6 +63,16 @@ RETRY_BASE_DELAY = 2.0
 DETAIL_CONCURRENCY = 4
 
 _TAG_RE = re.compile(r"<[^>]+>")
+_META_TAG_RE = re.compile(r"<meta\b(?P<attrs>[^>]*)>", re.IGNORECASE | re.DOTALL)
+_ATTR_RE = re.compile(
+    r"(?P<name>[a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*"
+    r"(?P<quote>[\"'])(?P<value>.*?)(?P=quote)",
+    re.DOTALL,
+)
+_DETAIL_DESCRIPTION_RE = re.compile(
+    r'<(?:div|section|article)[^>]+class=["\'][^"\']*(?:job-description|description|job-detail)[^"\']*["\'][^>]*>(?P<body>.*?)</(?:div|section|article)>',
+    re.IGNORECASE | re.DOTALL,
+)
 _JOB_LINK_RE = re.compile(r'href="(/jobs/(?P<id>\d+)-[a-z0-9-]+)"')
 # Each card is wrapped in `<div class="cell-list ">…</div>` containing
 # one anchor with the job link. We anchor the regex on the cell start
@@ -80,8 +83,6 @@ _CARD_RE = re.compile(
     re.DOTALL,
 )
 _TITLE_RE = re.compile(r'<h3[^>]*>(?P<t>.*?)(?:<span[^>]*>NOVA</span>)?</h3>', re.DOTALL)
-# Labels nested in the title, such as NOVA or the on-site-only badge.
-_TITLE_LABEL_RE = re.compile(r"<span\b[^>]*>.*?</span>", re.DOTALL)
 _BRIEFCASE_RE = re.compile(r"<i[^>]+fa-briefcase[^>]*>\s*</i>(?P<v>[^<]+)")
 _LOCATION_RE = re.compile(r"<i[^>]+fa-map-marker-alt[^>]*>\s*</i>(?P<v>[^<]+)")
 _COMPANY_TYPE_RE = re.compile(r"<i[^>]+fa-building[^>]*>\s*</i>(?P<v>[^<]+)")
@@ -98,15 +99,6 @@ _EMPLOYMENT_MAP: dict[str, str] = {
     "freelance": "CONTRACT",
     "temporário": "TEMPORARY",
     "temporario": "TEMPORARY",
-}
-
-
-_ENGAGEMENT: dict[str, EngagementType] = {
-    "estágio": "internship",
-    "estagio": "internship",
-    "freelance": "independent_contractor",
-    "temporário": "temporary",
-    "temporario": "temporary",
 }
 
 
@@ -139,7 +131,7 @@ class ProgramathorScraper(BaseScraper):
       then to direct connection. Most users running locally don't
       need one; servers on US/EU clouds will hit Programathor's
       403 geo-block without one.
-    - ``max_pages``: pagination ceiling (default 200).
+    - ``max_pages`` — pagination cap (default 200 → ~3,000 jobs).
     """
 
     ats = ATSType.PROGRAMATHOR
@@ -160,43 +152,30 @@ class ProgramathorScraper(BaseScraper):
             include_descriptions=include_descriptions,
             proxy=proxy,
         )
-        address = proxy_url if proxy_url is not None else proxy
-        if address is None:
-            address = os.environ.get("PROXY")
-        self.proxy_url = "" if address == "" else _resolve_proxy_url(address)
+        self.proxy_url = (
+            _resolve_proxy_url(proxy_url)
+            or _resolve_proxy_url(proxy)
+            or _resolve_proxy_url(os.environ.get("PROXY"))
+        )
         self.max_pages = max_pages
-        self._routes: Routes | None = None
-
-    def _clients(self) -> AsyncClients:
-        # Made on first use: ``retry_routes`` is set after construction.
-        if self._routes is None:
-            self._routes = Routes("Programathor", self.proxy_url, self.retry_routes)
-
-        def build(address: str | None) -> httpx.AsyncClient:
-            client_kwargs: dict[str, Any] = {
-                "timeout": self.timeout,
-                "follow_redirects": True,
-                **client_options(address),
-            }
-            if client_kwargs["proxy"]:
-                # Some residential-proxy providers terminate TLS with a
-                # CA chain that isn't always in the system trust store;
-                # the requests carry no PII so disabling verify is
-                # acceptable here. (httpx warns once.)
-                client_kwargs["verify"] = False
-            return httpx.AsyncClient(**client_kwargs)
-
-        return AsyncClients(self._routes, build)
 
     def get_description(self, job: Job) -> str | None:
         if job.description:
             return job.description
+        copy = job.model_copy()
 
         async def run() -> str | None:
-            async with self._clients() as clients:
+            client_kwargs: dict[str, Any] = {
+                "timeout": self.timeout,
+                "follow_redirects": True,
+            }
+            if self.proxy_url:
+                client_kwargs["proxy"] = self.proxy_url
+                client_kwargs["verify"] = False
+            async with httpx.AsyncClient(**client_kwargs) as client:
                 sem = asyncio.Semaphore(1)
-                await self._enrich_description(clients, sem, job)
-            return job.description
+                await self._enrich_description(client, sem, copy)
+            return copy.description
 
         return self._run_sync(run())
 
@@ -213,7 +192,19 @@ class ProgramathorScraper(BaseScraper):
                     seen_ids.add(j.ats_id)
                     jobs.append(j)
 
-        async with self._clients() as clients:
+        client_kwargs: dict[str, Any] = {
+            "timeout": self.timeout,
+            "follow_redirects": True,
+        }
+        if self.proxy_url:
+            client_kwargs["proxy"] = self.proxy_url
+            # Some residential-proxy providers terminate TLS with a
+            # CA chain that isn't always in the system trust store;
+            # the requests carry no PII so disabling verify is
+            # acceptable here. (httpx warns once.)
+            client_kwargs["verify"] = False
+
+        async with httpx.AsyncClient(**client_kwargs) as client:
             sem = asyncio.Semaphore(MAX_CONCURRENCY)
 
             # Find the highest page that still returns content. Pages
@@ -223,7 +214,7 @@ class ProgramathorScraper(BaseScraper):
             consecutive_empty = 0
             page = 1
             while page <= self.max_pages and consecutive_empty < 3:
-                page_jobs = await self._fetch_page(clients, sem, page)
+                page_jobs = await self._fetch_page(client, sem, page)
                 new_count = sum(1 for j in page_jobs if j.ats_id not in seen_ids)
                 await absorb(page_jobs)
                 if new_count == 0:
@@ -234,45 +225,43 @@ class ProgramathorScraper(BaseScraper):
             if self.include_descriptions and jobs:
                 detail_sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
                 await asyncio.gather(*(
-                    self._enrich_description(clients, detail_sem, job) for job in jobs
+                    self._enrich_description(client, detail_sem, job) for job in jobs
                 ))
         return jobs
 
     async def _enrich_description(
         self,
-        clients: AsyncClients,
+        client: httpx.AsyncClient,
         sem: asyncio.Semaphore,
         job: Job,
     ) -> None:
         try:
-            text = await self._request_html(clients, sem, str(job.url))
+            text = await self._request_html(client, sem, str(job.url))
         except ScraperError:
             return
-        description, skills = _detail_fields(text)
-        job.skill_requirements = skill_tags(skills, existing=job.skill_requirements)
+        description = _extract_description(text)
         if description and not job.description:
             job.description = description[:25_000]
 
     async def _fetch_page(
         self,
-        clients: AsyncClients,
+        client: httpx.AsyncClient,
         sem: asyncio.Semaphore,
         page: int,
     ) -> list[Job]:
         url = f"{API_ROOT}/jobs?page={page}"
-        text = await self._request_html(clients, sem, url)
+        text = await self._request_html(client, sem, url)
         return list(self._parse_listing(text))
 
     async def _request_html(
         self,
-        clients: AsyncClients,
+        client: httpx.AsyncClient,
         sem: asyncio.Semaphore,
         url: str,
     ) -> str:
         last_exc: Exception | None = None
         for attempt in range(1, MAX_RETRIES + 1):
             async with sem:
-                used, client = clients.current()
                 try:
                     response = await client.get(
                         url, headers={
@@ -289,15 +278,11 @@ class ProgramathorScraper(BaseScraper):
                         raise ScraperError(
                             f"Programathor fetch failed for {url}: {exc}"
                         ) from exc
-                    if not clients.move_on(used, url, f"failed: {type(exc).__name__}"):
-                        await asyncio.sleep(RETRY_BASE_DELAY * attempt)
+                    await asyncio.sleep(RETRY_BASE_DELAY * attempt)
                     continue
             if response.status_code == 200:
                 return response.text
             if response.status_code == 403:
-                # Another address may be Brazilian.
-                if attempt < MAX_RETRIES and clients.move_on(used, url, "returned 403"):
-                    continue
                 raise ScraperError(
                     f"Programathor returned 403 for {url} — site geo-blocks "
                     "non-Brazilian IPs; set the PROXY env variable or pass "
@@ -309,13 +294,12 @@ class ProgramathorScraper(BaseScraper):
                         f"Programathor returned {response.status_code} for "
                         f"{url} after {MAX_RETRIES} retries"
                     )
-                if clients.move_on(used, url, f"returned {response.status_code}"):
-                    continue
-                await asyncio.sleep(retry_after_wait(
-                    response.headers,
-                    RETRY_BASE_DELAY * (2 ** attempt),
-                    f"Programathor returned {response.status_code} for {url}",
-                ))
+                retry_after = response.headers.get("Retry-After")
+                delay = (
+                    float(retry_after) if retry_after and retry_after.isdigit()
+                    else RETRY_BASE_DELAY * (2 ** attempt)
+                )
+                await asyncio.sleep(delay)
                 continue
             raise ScraperError(
                 f"Programathor returned {response.status_code} for {url}"
@@ -337,7 +321,8 @@ class ProgramathorScraper(BaseScraper):
         title_match = _TITLE_RE.search(body)
         if not title_match:
             return None
-        title = _strip_html(_TITLE_LABEL_RE.sub(" ", title_match.group("t")))
+        # Strip any nested NOVA / new-label spans before cleaning.
+        title = _strip_html(title_match.group("t"))
         title = re.sub(r"\s*NOVA\s*$", "", title).strip()
         if not title:
             return None
@@ -387,8 +372,6 @@ class ProgramathorScraper(BaseScraper):
             salary_min=salary_min,
             salary_max=salary_max,
             employment_type=employment_type,
-            skill_requirements=skill_tags(skills),
-            engagement_type=_ENGAGEMENT.get(contract_raw.casefold()) if contract_raw else None,
             commitment=commitment,
             fetched_at=datetime.now(UTC),
             raw=raw or None,
@@ -411,27 +394,29 @@ def _strip_html(text: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
-def _detail_fields(page: str) -> tuple[str | None, list[str]]:
-    # The visible sections also include the employer introduction. The
-    # structured version can omit it and relabel requirements as duties.
-    root = parse_html(page)
-    skills: list[str] = []
-    description = ""
-    for block in root.walk():
-        if "wrapper-header-job-show" in block.classes:
-            skills = [tag.text() for tag in block.walk() if "tag-hover" in tag.classes]
-        if "wrapper-content-job-show" in block.classes:
-            section = next((n for n in block.walk() if "line-height-2-4" in n.classes), None)
-            if section:
-                description = section.lines()
-        elif "job-description" in block.classes and not description:
-            description = block.lines()
-    if description:
-        if skills:
-            description = "Habilidades\n" + ", ".join(skills) + "\n" + description
-    else:
-        description = body_text(job_posting(page).get("description"))
-    return description[:25_000] or None, skills
+def _extract_description(text: str) -> str | None:
+    match = _DETAIL_DESCRIPTION_RE.search(text)
+    if match:
+        cleaned = _strip_html(match.group("body"))
+        if cleaned:
+            return cleaned
+    meta = _extract_meta_description(text)
+    return meta or None
+
+
+def _extract_meta_description(text: str) -> str | None:
+    for tag in _META_TAG_RE.finditer(text):
+        attrs = {
+            m.group("name").lower(): html.unescape(m.group("value"))
+            for m in _ATTR_RE.finditer(tag.group("attrs"))
+        }
+        kind = (attrs.get("name") or attrs.get("property") or "").lower()
+        if kind not in {"description", "og:description"}:
+            continue
+        cleaned = _strip_html(attrs.get("content") or "")
+        if cleaned:
+            return cleaned
+    return None
 
 
 def _normalize_location(raw: str) -> str | None:

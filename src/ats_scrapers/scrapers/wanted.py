@@ -25,14 +25,11 @@ cross-ATS dedup still works.
 from __future__ import annotations
 
 import asyncio
-import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, ClassVar
 
 from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType, Job
-from ats_scrapers.scrapers._skill_tags import skill_tags
-from ats_scrapers.scrapers._throttle import Throttle
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -40,16 +37,11 @@ if TYPE_CHECKING:
 
     from ats_scrapers.fetch import Fetcher
 
-logger = logging.getLogger(__name__)
-
 API_ROOT = "https://www.wanted.co.kr"
 JOBS_PATH = "/api/v4/jobs"
-DETAIL_PATH_TEMPLATE = "/api/chaos/jobs/v5/{job_id}/details"
+DETAIL_PATH_TEMPLATE = "/api/v4/jobs/{job_id}"
 PER_PAGE = 100  # API hard-caps limit at 100 (>100 → 422).
 MAX_CONCURRENCY = 4
-# The WAF 403s an address's detail requests for about five minutes once it
-# has sent roughly 300 of them in five minutes; blocked requests count too.
-DETAIL_INTERVAL_S = 1.25
 
 # Countries the v4 jobs endpoint accepts. The API returns 422 for codes
 # outside this set (probed: sg/tw/hk/vn/my/th/id/cn/us/gb all 422 or 0).
@@ -68,10 +60,8 @@ class WantedScraper(BaseScraper):
     """
 
     ats = ATSType.WANTED
-    # The CloudFront WAF 403s some bot-like User-Agents, including a bare
-    # ``Mozilla/5.0`` and curl's default.
     default_headers: ClassVar[dict[str, str]] = {
-        "User-Agent": "Mozilla/5.0 (compatible; ats-scrapers/1.0)",
+        "User-Agent": "Mozilla/5.0",
         "Accept": "application/json",
     }
 
@@ -99,8 +89,8 @@ class WantedScraper(BaseScraper):
 
         async def run() -> str | None:
             async with self.make_fetcher() as fetch:
-                await self._enrich_description(fetch, Throttle(1, 0), copy, asyncio.Event())
-            job.skill_requirements = copy.skill_requirements
+                sem = asyncio.Semaphore(1)
+                await self._enrich_description(fetch, sem, copy)
             return copy.description
 
         return self._run_sync(run())
@@ -145,62 +135,24 @@ class WantedScraper(BaseScraper):
 
             await asyncio.gather(*(per_country(cc) for cc in self.country_codes))
             if self.include_descriptions and jobs:
-                throttle = Throttle(MAX_CONCURRENCY, DETAIL_INTERVAL_S)
-                blocked = asyncio.Event()
-                pending = iter(jobs)
-
-                async def worker() -> None:
-                    for job in pending:
-                        if blocked.is_set():
-                            return
-                        await self._enrich_description(fetch, throttle, job, blocked)
-
-                await asyncio.gather(*(worker() for _ in range(MAX_CONCURRENCY)))
-                if blocked.is_set():
-                    logger.warning(
-                        "Wanted blocked the description requests (403); %d of %d jobs "
-                        "have no description",
-                        sum(1 for j in jobs if not j.description), len(jobs),
-                    )
+                await asyncio.gather(*(self._enrich_description(fetch, sem, j) for j in jobs))
         return jobs
 
     async def _enrich_description(
         self,
         fetch: Fetcher,
-        throttle: Throttle,
+        sem: asyncio.Semaphore,
         job: Job,
-        blocked: asyncio.Event,
     ) -> None:
-        """Fill ``job.description``; after a 403 the remaining jobs are skipped."""
-        if not job.ats_id or blocked.is_set():
+        if not job.ats_id:
             return
         url = f"{API_ROOT}{DETAIL_PATH_TEMPLATE.format(job_id=job.ats_id)}"
-        async with throttle:
-            if blocked.is_set():
-                return
-            try:
-                response = await fetch.request("GET", url, handled={403})
-                payload = response.json() if response.status_code != 403 else {}
-            except (ScraperError, ValueError):
-                return
-        if response.status_code == 403:
-            blocked.set()
+        try:
+            payload = await self._request_json(fetch, sem, url)
+        except ScraperError:
             return
-        if not isinstance(payload, dict):
-            return
-        data = payload.get("data", payload)
-        posting = data.get("job") if isinstance(data, dict) else None
-        if not isinstance(posting, dict):
-            return
-        if posting.get("id") is not None and str(posting["id"]) != job.ats_id:
-            return
-        job.skill_requirements = skill_tags(
-            posting.get("skill_tags"), label_key="text", existing=job.skill_requirements,
-        )
-        detail = posting.get("detail")
-        if not isinstance(detail, dict):
-            return
-        description = _compose_description(detail, posting.get("employment_note"))
+        detail = ((payload.get("job") or {}).get("detail") or {})
+        description = _compose_description(detail)
         if description and not job.description:
             job.description = description[:25_000]
 
@@ -312,7 +264,7 @@ def _to_int(value: object) -> int | None:
     return None
 
 
-def _compose_description(detail: dict[str, Any], employment_note: object = None) -> str | None:
+def _compose_description(detail: dict[str, Any]) -> str | None:
     parts: list[str] = []
     for key in (
         "intro",
@@ -320,12 +272,10 @@ def _compose_description(detail: dict[str, Any], employment_note: object = None)
         "requirements",
         "preferred_points",
         "benefits",
-        "hire_rounds",
+        "hire_round",
     ):
         value = detail.get(key)
         if isinstance(value, str) and value.strip():
             parts.append(value.strip())
-    if isinstance(employment_note, str) and employment_note.strip():
-        parts.append(employment_note.strip())
     text = "\n\n".join(parts).strip()
     return text or None

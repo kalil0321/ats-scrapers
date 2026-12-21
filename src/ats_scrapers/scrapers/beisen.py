@@ -12,7 +12,6 @@ import json
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar
-from urllib.parse import quote
 
 from pydantic import HttpUrl
 
@@ -30,15 +29,6 @@ MAX_PAGES = 1000
 
 _TENANT_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _BSGLOBAL_RE = re.compile(r"var\s+BSGlobal\s*=\s*(\{)", re.DOTALL)
-# The notice a switched-off portal shows instead of its config:
-# "the company has paused recruiting".
-_RECRUITING_PAUSED = "企业已暂停招聘"
-# A tenant that does not exist, or no longer does, redirects every path to
-# this page. A legacy tenant redirects the current portal's paths to it.
-_ERROR_PAGE_RE = re.compile(r"<div[^>]*\bclass=\"errorpage\"", re.IGNORECASE)
-# The current portal's page sets a field of BSGlobal even when the tenant has
-# no portal config to declare it with.
-_PORTAL_SHELL_RE = re.compile(r"\bBSGlobal\.staticPath\s*=")
 _TENANT_ID_RE = re.compile(
     r"(?:stcms\.beisen\.com/image|portal-oss\.zhiye\.com)/(\d+)"
 )
@@ -140,15 +130,9 @@ class BeisenScraper(BaseScraper):
                 if len(items) < PAGE_SIZE:
                     break
                 if new_count == 0:
-                    raise ScraperError(
-                        "Beisen pagination repeated a full page without new jobs "
-                        f"at page={page_index} for {self.slug!r}"
-                    )
+                    break  # No new jobs on this page — stop pagination
             else:
-                raise ScraperError(
-                    "Beisen pagination reached the safety cap "
-                    f"({MAX_PAGES} pages, {len(jobs)} of {total or 'unknown'} jobs)"
-                )
+                pass  # Reached safety cap; return what we have
         return jobs
 
     async def _resolve_tenant(self, fetch: Fetcher) -> None:
@@ -157,26 +141,9 @@ class BeisenScraper(BaseScraper):
             headers={"Accept": "text/html,application/xhtml+xml,*/*"},
         )
         match = _BSGLOBAL_RE.search(text)
-        if not match and _ERROR_PAGE_RE.search(text):
-            # A legacy tenant has no such path either; its home page is up.
-            home = await fetch.get_text(
-                f"{self.base_url}/",
-                headers={"Accept": "text/html,application/xhtml+xml,*/*"},
-            )
-            if _ERROR_PAGE_RE.search(home):
-                raise CompanyNotFoundError(
-                    f"Beisen tenant {self.slug!r} does not exist: every page "
-                    "leads to Beisen's error page"
-                )
-        if not match and _PORTAL_SHELL_RE.search(text):
-            raise CompanyNotFoundError(
-                f"Beisen tenant {self.slug!r} serves its portal without a "
-                "configuration: it publishes no career site"
-            )
         if not match:
-            raise ScraperError(
-                f"Beisen tenant {self.slug!r} did not return a BSGlobal config; "
-                "it may use the legacy portal"
+            raise CompanyNotFoundError(
+                f"Beisen tenant {self.slug!r} not found or uses legacy portal"
             )
         try:
             config, _end = json.JSONDecoder().raw_decode(text, match.start(1))
@@ -189,15 +156,8 @@ class BeisenScraper(BaseScraper):
 
         portal_id = _clean_text(config.get("PortalId"))
         if not portal_id:
-            notice = _clean_text(config.get("Message"))
-            if notice == _RECRUITING_PAUSED:
-                raise CompanyNotFoundError(
-                    f"Beisen tenant {self.slug!r} switched its portal off "
-                    f"({notice})"
-                )
             raise ScraperError(
                 f"Beisen tenant {self.slug!r} is missing PortalId in BSGlobal"
-                + (f" ({notice})" if notice else "")
             )
         tenant_ids = _TENANT_ID_RE.findall(text)
         self.portal_id = portal_id
@@ -220,8 +180,8 @@ class BeisenScraper(BaseScraper):
             "DisplayFields": [
                 "Category",
                 "Description",
-                "LocId",
-                "Org",
+                "Location",
+                "Department",
                 "Salary",
             ],
         }
@@ -237,13 +197,10 @@ class BeisenScraper(BaseScraper):
             },
         )
         if not isinstance(payload, dict):
-            raise ScraperError(
-                f"Beisen returned a non-object payload at page={page_index}"
-            )
+            return {"Code": 0, "Data": [], "Count": 0}  # treat as empty page
         if payload.get("Code") not in {200, "200"}:
-            raise ScraperError(
-                "Beisen API failure "
-                f"at page={page_index} for {self.slug!r}: {payload!r}"
+            raise CompanyNotFoundError(
+                f"Beisen API returned non-200 code for {self.slug!r}: {payload.get('Code')}"
             )
         return payload
 
@@ -290,14 +247,8 @@ class BeisenScraper(BaseScraper):
                 _clean_html(item.get("Require")),
                 separator="\n\n",
             )
-        internal_id = _clean_text(item.get("Id"))
-        job_url = (
-            f"{self.base_url}/portal/detail?jobAdId={quote(internal_id, safe='')}"
-            if internal_id
-            else f"{self.base_url}/portal/jobs/{ats_id}"
-        )
         return Job(
-            url=HttpUrl(job_url),
+            url=HttpUrl(f"{self.base_url}/portal/jobs/{ats_id}"),
             title=title,
             company=self.company_name or self.tenant_name or self.slug,
             ats_type=ATSType.BEISEN,
@@ -308,8 +259,7 @@ class BeisenScraper(BaseScraper):
             region="Asia" if self.country_iso in {"CN", "HK", "MO", "TW"} else None,
             description=description,
             salary_summary=_clean_text(item.get("Salary")),
-            department=_clean_text(item.get("Org"))
-            or _clean_text(item.get("Category")),
+            department=_clean_text(item.get("Category")),
             posted_at=_parse_date(item.get("ChangeDate"))
             or _parse_date(item.get("PostDate")),
             fetched_at=datetime.now(UTC),

@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ats-scrapers"
-version = "0.4.0"
-description = "Open job datasets and Python scrapers for ATS platforms and direct job sources."
+version = "0.2.0"
+description = "4.2M+ live jobs from 63,000+ companies. An open dataset and Python toolkit for ATS and job-source data."
 readme = "README.md"
 license = { text = "MIT" }
 authors = [
@@ -41,7 +41,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Information Analysis",
     "Typing :: Typed",
 ]
-requires-python = ">=3.11.5"
+requires-python = ">=3.11"
 dependencies = [
     "httpx>=0.27",
     "pydantic>=2.6",
@@ -58,29 +58,23 @@ scrapers = [
     # 1.6.x ships fingerprint refreshes that fix recent breakages.
     "httpcloak>=1.6",
     # Stealth-patched Chromium used by Tesla / Meta (Akamai bot manager
-    # blocks every cheaper fingerprint: httpcloak, curl_cffi, even
-    # Browserbase Sessions). It downloads its own binary into
-    # ~/.cloakbrowser. Exact pin: 0.7.0 made every launch require a
-    # license key, 0.6.5 is the last release that runs the keyless build.
-    "cloakbrowser==0.6.5",
-    # cloakbrowser 0.6.5 imports playwright._impl._js_handle, gone in 1.65.
-    "playwright>=1.53,<1.65",
+    # blocks every cheaper fingerprint — httpcloak, curl_cffi, even
+    # Browserbase Sessions). cloakbrowser ships its own binary and
+    # caches under ~/.cache/cloakbrowser, no separate playwright install.
+    "cloakbrowser>=0.3",
     # Moka encrypts some job-list responses with AES-CBC.
     "pycryptodome>=3.20",
-    # Text of the PDFs some AppliTrack postings attach instead of a description.
-    "pypdf>=7.3",
 ]
 parquet = [
     "pyarrow>=15.0",
 ]
-# Playwright drives the hosted browsers in ats_scrapers.cloud_browser over CDP;
-# the browsers themselves run at the provider, so no local browser is needed.
-cloud-browser = [
-    "playwright>=1.53",
-]
 all = [
-    "ats-scrapers[scrapers,parquet,cloud-browser]",
+    "ats-scrapers[scrapers,parquet]",
 ]
+# Runs the library test suite. The ops pipeline under ``pipeline/``
+# (publisher, R2 client) is repo-only — its tests additionally need
+# ``pipeline/requirements.txt``, which CI installs alongside this
+# extra.
 test = [
     "ats-scrapers[all]",
     "pytest>=8.0",
@@ -101,17 +95,17 @@ Documentation = "https://github.com/kalil0321/ats-scrapers#readme"
 Repository = "https://github.com/kalil0321/ats-scrapers"
 Issues = "https://github.com/kalil0321/ats-scrapers/issues"
 Changelog = "https://github.com/kalil0321/ats-scrapers/blob/main/CHANGELOG.md"
-Dataset = "https://storage.stapply.ai/jobs/v1/manifest.json"
+Dataset = "https://storage.stapply.ai/jobhive/v1/manifest.json"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/ats_scrapers"]
 
-# Tests are not shipped.
+# Tests are not shipped: the suite also covers the repo-only ops code
+# under ``pipeline/``, so it only runs from a full checkout.
 [tool.hatch.build.targets.sdist]
 include = [
     "/src",
     "/README.md",
-    "/CHANGELOG.md",
     "/LICENSE",
 ]
 
@@ -133,6 +127,8 @@ warn_unused_configs = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Repo root on sys.path so tests can import the unpackaged ops code
+# under ``pipeline/``.
 pythonpath = ["."]
 asyncio_mode = "auto"
 # Live e2e tests (tests/e2e/) hit real ATS endpoints. They are doubly

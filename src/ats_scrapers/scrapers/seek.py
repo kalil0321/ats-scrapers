@@ -55,9 +55,7 @@ from typing import TYPE_CHECKING
 import httpx
 
 from ats_scrapers.exceptions import ScraperError
-from ats_scrapers.fetch import retry_after_wait
 from ats_scrapers.models import ATSType, Job
-from ats_scrapers.scrapers._routes import AsyncClients, Routes, client_options
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -133,7 +131,6 @@ class SeekScraper(BaseScraper):
                 f"SEEK max_pages must be positive, got {max_pages}"
             )
         self.max_pages = max_pages
-        self._routes: Routes | None = None
         region = company_slug.strip().lower()
         if region == "all":
             self.regions: tuple[str, ...] = tuple(SEEK_SITES)
@@ -154,19 +151,12 @@ class SeekScraper(BaseScraper):
     async def _fetch_async(self) -> list[Job]:
         jobs: list[Job] = []
         seen: set[str] = set()
-        # Made on first use: ``retry_routes`` is set after construction.
-        if self._routes is None:
-            self._routes = Routes("SEEK", self.proxy, self.retry_routes)
-
-        def build(address: str | None) -> httpx.AsyncClient:
-            return httpx.AsyncClient(
-                timeout=self.timeout, follow_redirects=True, **client_options(address)
-            )
-
-        async with AsyncClients(self._routes, build) as clients:
+        async with httpx.AsyncClient(
+            timeout=self.timeout, follow_redirects=True, proxy=self.proxy
+        ) as client:
             sem = asyncio.Semaphore(MAX_CONCURRENCY)
             for region in self.regions:
-                region_jobs = await self._fetch_region(clients, sem, region)
+                region_jobs = await self._fetch_region(client, sem, region)
                 # Cross-region dedup — same posting can theoretically
                 # appear under two siteKeys (rare but observed for
                 # multi-country remote roles).
@@ -179,12 +169,12 @@ class SeekScraper(BaseScraper):
 
     async def _fetch_region(
         self,
-        clients: AsyncClients,
+        client: httpx.AsyncClient,
         sem: asyncio.Semaphore,
         region: str,
     ) -> list[Job]:
         host, site_key, country_iso = SEEK_SITES[region]
-        first = await self._search(clients, sem, host=host,
+        first = await self._search(client, sem, host=host,
                                    site_key=site_key, page=1)
         total, data = self._page_data(first, region=region, page=1)
         if not data:
@@ -219,7 +209,7 @@ class SeekScraper(BaseScraper):
         results: list[list[Job]] = [jobs]
 
         async def one_page(page: int) -> tuple[list[Job], int]:
-            payload = await self._search(clients, sem, host=host,
+            payload = await self._search(client, sem, host=host,
                                          site_key=site_key, page=page)
             _, items = self._page_data(payload, region=region, page=page)
             parsed = [
@@ -290,7 +280,7 @@ class SeekScraper(BaseScraper):
 
     async def _search(
         self,
-        clients: AsyncClients,
+        client: httpx.AsyncClient,
         sem: asyncio.Semaphore,
         *,
         host: str,
@@ -306,7 +296,6 @@ class SeekScraper(BaseScraper):
         for attempt in range(1, MAX_RETRIES + 1):
             try:
                 async with sem:
-                    used, client = clients.current()
                     r = await client.get(
                         url,
                         headers={
@@ -320,8 +309,7 @@ class SeekScraper(BaseScraper):
                     raise ScraperError(
                         f"SEEK fetch failed for {url}: {exc}"
                     ) from exc
-                if not clients.move_on(used, url, f"failed: {type(exc).__name__}"):
-                    await asyncio.sleep(RETRY_BASE_DELAY * attempt)
+                await asyncio.sleep(RETRY_BASE_DELAY * attempt)
                 continue
             if r.status_code == 200:
                 try:
@@ -336,13 +324,12 @@ class SeekScraper(BaseScraper):
                         f"SEEK returned {r.status_code} for {url} after "
                         f"{MAX_RETRIES} retries"
                     )
-                if clients.move_on(used, url, f"returned {r.status_code}"):
-                    continue
-                await asyncio.sleep(retry_after_wait(
-                    r.headers,
-                    RETRY_BASE_DELAY * (2 ** attempt),
-                    f"SEEK returned {r.status_code} for {url}",
-                ))
+                retry_after = r.headers.get("Retry-After")
+                delay = (
+                    float(retry_after) if retry_after and retry_after.isdigit()
+                    else RETRY_BASE_DELAY * (2 ** attempt)
+                )
+                await asyncio.sleep(delay)
                 continue
             # 4xx other than 429 — treat as a terminal slice failure so
             # we don't burn retries on a permanent error.

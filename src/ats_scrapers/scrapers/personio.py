@@ -7,11 +7,11 @@ Two listing endpoints work in practice:
     GET https://{slug}.jobs.personio.com/api/careers/jobs/list/
 
 The listing returns title/department/office/schedule plus an
-``employment_type`` label, but no creation date, and the ``description``
-field is always empty on the public board. The site's XML feed (``/xml``)
-carries every position's creation date and description sections in one
-request; a job missing from it falls back to its HTML detail page
-(``<div class="page_jobDescription...">``), read with a small concurrent pool.
+``employment_type`` label, but the ``description`` field is always
+empty on the public board. Full description body lives on each job's
+HTML detail page inside ``<div class="page_jobDescription...">`` —
+we fan out per-job HTML fetches with a small concurrent pool to fill
+descriptions.
 
 The `slug` argument can be either the bare slug or the full base URL.
 """
@@ -20,31 +20,13 @@ from __future__ import annotations
 
 import asyncio
 import html as html_mod
-import json
 import re
-import xml.etree.ElementTree as ElementTree
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, NamedTuple
-from urllib.parse import urlparse, urlsplit
+from typing import TYPE_CHECKING
+from urllib.parse import urlparse
 
-import httpx
-
-from ats_scrapers.exceptions import (
-    CompanyNotFoundError,
-    DetailFetchError,
-    PostingClosedError,
-    ScraperError,
-)
+from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType, Job
-from ats_scrapers.scrapers._details import (
-    detail_request,
-    is_challenge,
-    response_error,
-    transport_error,
-    with_known,
-)
-from ats_scrapers.scrapers._engagement import engagement_from_label
-from ats_scrapers.scrapers._htmltree import parse_html
 from ats_scrapers.scrapers._slug import require_host_label, require_http_url
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -54,14 +36,7 @@ if TYPE_CHECKING:
     from ats_scrapers.fetch import Fetcher
 
 ENDPOINTS = ("/search.json", "/api/careers/jobs/list/")
-FEED_PATH = "/xml"
-_LIST_KEYS = ("data", "jobs", "results", "items")
 DETAIL_CONCURRENCY = 8
-_POSTING_PATH = re.compile(r"/job/([1-9][0-9]*)/?")
-_PAGE_HEADERS = {"User-Agent": "Mozilla/5.0"}
-_NEXT_CHUNK = re.compile(r'self\.__next_f\.push\(\[1,(".*")\]\);?')
-_NOT_FOUND = re.compile(r'^[0-9a-f]+:E{"digest":"NEXT_HTTP_ERROR_FALLBACK;404"}$', re.MULTILINE)
-_HIDDEN_STYLE = re.compile(r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b", re.I)
 
 # Endpoint fallback (listing) and per-job detail fetches are both
 # scraper-driven: a 404 means "try the next endpoint" / "skip this
@@ -125,8 +100,7 @@ class PersonioScraper(BaseScraper):
 
     async def afetch(self) -> list[Job]:
         base = self._resolve_base_url()
-        error: ScraperError | None = None
-        answered = False
+        last_error: Exception | None = None
         jobs: list[Job] = []
         async with self.make_fetcher() as fetch:
             for path in ENDPOINTS:
@@ -135,138 +109,33 @@ class PersonioScraper(BaseScraper):
                         "GET", f"{base}{path}", handled=_HANDLED_STATUSES,
                     )
                 except ScraperError as exc:
-                    error = error or exc
+                    last_error = exc
                     continue
                 if response.status_code == 404:
                     continue
                 if response.status_code != 200:
-                    error = error or ScraperError(
-                        f"Personio tenant {self.company_slug}: {path} returned "
-                        f"{response.status_code}"
-                    )
+                    last_error = ScraperError(f"Personio returned {response.status_code}")
                     continue
                 try:
                     payload = response.json()
                 except ValueError:
-                    error = error or ScraperError(
-                        f"Personio tenant {self.company_slug}: {path} is not JSON"
-                    )
                     continue
-                items = _job_items(payload)
-                if items is None:
-                    error = error or ScraperError(
-                        f"Personio tenant {self.company_slug}: {path} returned "
-                        f"no job list: {json.dumps(payload)[:200]}"
-                    )
-                    continue
-                answered = True
+                items = _normalize_items(payload)
                 if items:
                     jobs = [self._parse_job(item, base) for item in items]
                     break
             if jobs:
-                feed = await self._read_feed(fetch, base)
-                for job in jobs:
-                    entry = feed.get(job.ats_id or "")
-                    if entry:
-                        job.posted_at = job.posted_at or entry.created
-                        job.description = job.description or entry.description
                 if self.include_descriptions:
                     sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
                     await asyncio.gather(*(
                         self._enrich_description(fetch, sem, j) for j in jobs
                     ))
                 return jobs
-        # A path that failed may hold openings the paths that answered do not list.
-        if error:
-            raise error
-        if answered:
-            return []
-        # Personio answers 404 on every path of a careers site that does not exist.
-        raise CompanyNotFoundError(
-            f"Personio tenant {self.company_slug} has no careers site (404)"
-        )
-
-    def get_details(self, job: Job) -> Job:
-        """Read one posting page and return a filled copy.
-
-        Raises PostingClosedError for the careers site's 404 page for this
-        posting, and DetailFetchError for any other failed read.
-        One request, no redirects or retries.
-        """
-        url = str(job.url)
-        response = None
-        try:
-            page = urlsplit(url)
-            base = self._resolve_base_url()
-            board = urlsplit(base)
-            match = _POSTING_PATH.fullmatch(page.path)
-            if (
-                page.scheme != board.scheme
-                or page.netloc != board.netloc.lower()
-                or not match
-                or job.ats_id not in (None, match[1])
-            ):
-                raise DetailFetchError(
-                    f"Personio URL does not name this posting: {url}", status_code=None, url=url
-                )
-            response = detail_request(
-                self, url, headers=_PAGE_HEADERS, follow_redirects=False, preserve_status=True
-            )
-            if response.status_code not in (200, 404) or is_challenge(response):
-                raise response_error("Personio", url, response)
-            return self._read_page(job, match[1], base, response)
-        except (DetailFetchError, PostingClosedError):
-            raise
-        except Exception as exc:
-            if response is None:
-                raise transport_error("Personio", url, exc) from exc
-            raise response_error("Personio", url, response) from exc
-
-    def _read_page(
-        self, job: Job, job_id: str, base: str, response: httpx.Response,
-    ) -> Job:
-        url = str(job.url)
-        page = urlsplit(url)
-        data = _page_data(response.text, error_page=response.status_code == 404)
-        if response.status_code == 404:
-            # The 404 template also ships on live pages. Require the error
-            # itself, the tenant header and this posting's canonical link.
-            origin = f"{page.scheme}://{page.netloc}"
-            if (
-                not page.query
-                and _NOT_FOUND.search(data)
-                and f'["positionId","{job_id}",' in data
-                and f'"href":"{origin}","aria-label":' in data
-                and f'"rel":"canonical","href":"{origin}/job/{job_id}?language=' in data
-                and '"job":' not in data
-            ):
-                raise PostingClosedError(f"Personio posting {url} was not found")
-            raise response_error("Personio", url, response)
-        item = _page_job(data, page.netloc)
-        if (
-            not item
-            or str(item.get("id")) != job_id
-            or not isinstance(item.get("name"), str)
-            or not item["name"].strip()
-        ):
-            raise response_error("Personio", url, response, reason="a page without the posting")
-        item["url"] = url
-        read = self._parse_job(item, base)
-        read.company = job.company
-        description = _extract_description(response.text)
-        read.description = description[:25_000] if description else None
-        stated: set[str] = set()
-        if "employment_type" in item or "employmentType" in item:
-            stated.update(("employment_type", "engagement_type"))
-        if "schedule" in item or "employmentType" in item:
-            stated.update(("employment_type", "commitment"))
-        if "office" in item or "location" in item:
-            stated.add("location")
-        if "department" in item:
-            stated.add("department")
-        if "created_at" in item or "createdAt" in item:
-            stated.add("posted_at")
-        return with_known(read, job, stated=stated)
+        if last_error:
+            raise CompanyNotFoundError(
+                f"Personio tenant {self.company_slug} did not respond on any known endpoint"
+            ) from last_error
+        return []
 
     def get_description(self, job: Job) -> str | None:
         if job.description:
@@ -277,19 +146,6 @@ class PersonioScraper(BaseScraper):
                 return await self._fetch_description(fetch, job)
 
         return self._run_sync(run())
-
-    async def _read_feed(self, fetch: Fetcher, base: str) -> dict[str, _FeedEntry]:
-        """Best-effort: a site without the feed keeps listing rows without a
-        date and reads detail pages for descriptions."""
-        try:
-            response = await fetch.request(
-                "GET", f"{base}{FEED_PATH}", handled=_HANDLED_STATUSES,
-            )
-        except ScraperError:
-            return {}
-        if response.status_code != 200:
-            return {}
-        return _parse_feed(response.text, descriptions=self.include_descriptions)
 
     async def _fetch_description(self, fetch: Fetcher, job: Job) -> str | None:
         """Pull the description body out of the detail page's
@@ -352,7 +208,7 @@ class PersonioScraper(BaseScraper):
         raw: dict[str, Any] = {}
         for k in ("subcompany", "department", "office", "occupation",
                   "occupationCategory", "yearsOfExperience",
-                  "employment_type", "employmentType", "schedule", "category"):
+                  "employment_type", "schedule", "category"):
             v = item.get(k)
             if v:
                 raw[k] = v
@@ -370,68 +226,11 @@ class PersonioScraper(BaseScraper):
             location=_extract_location(item),
             department=department if isinstance(department, str) else None,
             employment_type=employment_type,
-            engagement_type=engagement_from_label(item.get("employment_type") or item.get("employmentType")),
             commitment=commitment if isinstance(commitment, str) else None,
             posted_at=_parse_iso(item.get("createdAt") or item.get("created_at")),
             fetched_at=datetime.now(UTC),
             raw=raw or None,
         )
-
-
-def _page_data(page: str, *, error_page: bool) -> str:
-    """Read active Next.js records. The posting error has an empty page body."""
-    chunks = []
-    error_shell = False
-    pending = list(reversed(parse_html(page).children))
-    while pending:
-        node = pending.pop()
-        if isinstance(node, str):
-            if error_page and node.strip():
-                return ""
-            continue
-        if (
-            node.tag in {"template", "noscript", "style", "link", "meta"}
-            or "hidden" in node.attrs
-            or node.attrs.get("aria-hidden", "").lower() == "true"
-            or _HIDDEN_STYLE.search(node.attrs.get("style", ""))
-        ):
-            continue
-        if node.tag in {"html", "head", "body"}:
-            if node.tag == "html":
-                error_shell = node.attrs.get("id") == "__next_error__"
-            pending.extend(reversed(node.children))
-        elif node.tag == "script":
-            if "src" in node.attrs or node.attrs.get("type") not in (None, "text/javascript"):
-                continue
-            script = "".join(part for part in node.children if isinstance(part, str))
-            match = _NEXT_CHUNK.fullmatch(script.strip())
-            if match:
-                chunks.append(json.loads(match[1]))
-        elif error_page and (node.tag != "title" or node.text() != "Career Site"):
-            # A visible job, interstitial or maintenance notice vetoes the error.
-            return ""
-    if error_page and not error_shell:
-        return ""
-    return "".join(chunks)
-
-
-def _page_job(data: str, host: str) -> dict[str, Any] | None:
-    """The embedded job, with the listing's comma-separated office names."""
-    prefix = f'"currentHost":"{host}","job":'
-    start = data.find(prefix)
-    if start < 0:
-        return None
-    job, _ = json.JSONDecoder().raw_decode(data, start + len(prefix))
-    if not isinstance(job, dict):
-        return None
-    offices = job.get("offices")
-    if isinstance(offices, list):
-        names = [
-            office["name"] for office in offices
-            if isinstance(office, dict) and isinstance(office.get("name"), str)
-        ]
-        job["office"] = ",".join(names) or None
-    return job
 
 
 def _extract_description(html: str) -> str | None:
@@ -454,61 +253,15 @@ def _extract_description(html: str) -> str | None:
     return re.sub(r"\n{3,}", "\n\n", text).strip() or None
 
 
-class _FeedEntry(NamedTuple):
-    created: datetime | None
-    description: str | None
-
-
-def _parse_feed(feed: str, *, descriptions: bool = True) -> dict[str, _FeedEntry]:
-    """Each position of a Personio XML feed by id. The description is each
-    section's name, then its text, as the detail page shows them."""
-    try:
-        # expat refuses entity expansion attacks since 2.4.1 (Python 3.11+).
-        root = ElementTree.fromstring(feed)
-    except ElementTree.ParseError:
-        return {}
-    entries: dict[str, _FeedEntry] = {}
-    for position in root.iter("position"):
-        position_id = (position.findtext("id") or "").strip()
-        if not position_id:
-            continue
-        parts = []
-        for section in position.iter("jobDescription") if descriptions else ():
-            name = (section.findtext("name") or "").strip()
-            body = _html_text(section.findtext("value") or "")
-            if body:
-                parts.append(f"{name}\n{body}" if name else body)
-        entries[position_id] = _FeedEntry(
-            created=_parse_iso((position.findtext("createdAt") or "").strip()),
-            description="\n\n".join(parts)[:25_000] if parts else None,
-        )
-    return entries
-
-
-def _html_text(fragment: str) -> str:
-    try:
-        from bs4 import BeautifulSoup
-    except ImportError:  # pragma: no cover
-        return _TAG_RE.sub(" ", fragment).strip()
-    text = BeautifulSoup(fragment, "html.parser").get_text(separator="\n", strip=True)
-    return re.sub(r"\n{3,}", "\n\n", html_mod.unescape(text)).strip()
-
-
-def _job_items(payload: Any) -> list[dict[str, Any]] | None:
-    """The job entries of a listing payload, or None when it holds no job list."""
+def _normalize_items(payload: Any) -> list[dict[str, Any]]:
+    if isinstance(payload, list):
+        return [p for p in payload if isinstance(p, dict)]
     if isinstance(payload, dict):
-        if payload.get("success") is False:
-            return None
-        payload = next(
-            (payload[key] for key in _LIST_KEYS if isinstance(payload.get(key), list)),
-            None,
-        )
-    if not isinstance(payload, list):
-        return None
-    items = [p for p in payload if isinstance(p, dict)]
-    if payload and not items:
-        return None
-    return items
+        for key in ("data", "jobs", "results", "items"):
+            value = payload.get(key)
+            if isinstance(value, list):
+                return [p for p in value if isinstance(p, dict)]
+    return []
 
 
 def _extract_location(item: dict[str, Any]) -> str | None:
@@ -526,7 +279,6 @@ def _parse_iso(value: str | None) -> datetime | None:
     if not value:
         return None
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
-    return parsed.astimezone(UTC) if parsed.tzinfo else parsed

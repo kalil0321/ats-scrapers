@@ -13,21 +13,8 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import urlparse
 
-import httpx
-
-from ats_scrapers.exceptions import (
-    CompanyNotFoundError,
-    DetailFetchError,
-    PostingClosedError,
-    ScraperError,
-)
+from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType, EmploymentType, Job, SalaryPeriod
-from ats_scrapers.scrapers._details import (
-    detail_request,
-    response_error,
-    transport_error,
-    with_known,
-)
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -36,23 +23,8 @@ if TYPE_CHECKING:
     from ats_scrapers.fetch import Fetcher
 
 BASE_URL = "https://recruiting.paylocity.com"
-# A job page often takes several seconds to answer, so a board's pages are
-# read eight at a time.
-DETAIL_CONCURRENCY = 8
+DETAIL_CONCURRENCY = 2
 _PAGE_DATA_RE = re.compile(r"\bwindow\.pageData\s*=\s*")
-DETAIL_URL = f"{BASE_URL}/Recruiting/Jobs/Details/{{job_id}}"
-# Retired and unknown boards, and job pages of postings no longer active,
-# redirect to this "Job Not Found" page.
-_BOARD_NOT_FOUND_PATH = "/recruiting/jobs/jobnotfound"
-_REDIRECTS = frozenset({301, 302, 303, 307, 308})
-_DETAIL_PATH_RE = re.compile(r"/recruiting/jobs/details/(\d+)/?$", re.I)
-_PLACE_FIELDS = (
-    "location", "country_iso", "region", "lat", "lon", "locations", "is_remote", "workplace_type",
-)
-_PAY_FIELDS = (
-    "salary_min", "salary_max", "salary_currency", "salary_period", "salary_summary",
-    "compensation_components",
-)
 _EMPLOYMENT_TYPE_MAP: dict[str, EmploymentType] = {
     "FULL_TIME": "FULL_TIME",
     "FULLTIME": "FULL_TIME",
@@ -79,35 +51,11 @@ _SALARY_PERIOD_MAP: dict[str, SalaryPeriod] = {
     "ANNUAL": "YEAR",
     "ANNUALLY": "YEAR",
 }
-# ``JobLocation.Country`` is an ISO 3166 alpha-3 code; full names are
-# accepted too. Unknown codes leave ``country_iso`` unset.
 _COUNTRY_CODES = {
-    "AUS": "AU",
-    "AUT": "AT",
-    "BEL": "BE",
-    "BRA": "BR",
     "CAN": "CA",
     "CANADA": "CA",
-    "CHE": "CH",
-    "CHN": "CN",
-    "DEU": "DE",
-    "DNK": "DK",
-    "ESP": "ES",
-    "FIN": "FI",
-    "FRA": "FR",
-    "GBR": "GB",
-    "IND": "IN",
-    "IRL": "IE",
-    "ITA": "IT",
-    "JPN": "JP",
     "MEX": "MX",
     "MEXICO": "MX",
-    "NLD": "NL",
-    "NOR": "NO",
-    "NZL": "NZ",
-    "POL": "PL",
-    "PRT": "PT",
-    "SWE": "SE",
     "UNITED STATES": "US",
     "UNITED STATES OF AMERICA": "US",
     "USA": "US",
@@ -152,13 +100,8 @@ class PaylocityScraper(BaseScraper):
 
     async def afetch(self) -> list[Job]:
         async with self.make_fetcher() as fetch:
-            response = await fetch.request("GET", self.listing_url)
-            final_path = urlparse(response.url or "").path.rstrip("/")
-            if final_path.casefold() == _BOARD_NOT_FOUND_PATH:
-                raise CompanyNotFoundError(
-                    f"Paylocity board {self.board_id} does not exist"
-                )
-            payload = _extract_page_data(response.text)
+            listing_html = await fetch.get_text(self.listing_url)
+            payload = _extract_page_data(listing_html)
             jobs = self._parse_listing(payload)
             if not self.include_descriptions or not jobs:
                 return jobs
@@ -176,54 +119,22 @@ class PaylocityScraper(BaseScraper):
             )
         return completed
 
-    def get_details(self, job: Job) -> Job:
-        """Read ``job``'s page and return a filled copy; never mutates ``job``.
-
-        Raises :class:`PostingClosedError` when the page redirects to
-        Paylocity's "Job Not Found" page, and :class:`DetailFetchError` on any
-        other failed request or a page without the posting. One request, no
-        retry.
-        """
-        return self._read_posting(job)
-
     def get_description(self, job: Job) -> str | None:
         if job.description:
             return job.description
-        try:
-            return self._read_posting(job).description
-        except (DetailFetchError, PostingClosedError):
-            return None
+        copy = job.model_copy(deep=True)
 
-    def _read_posting(self, job: Job) -> Job:
-        """GET one job page without following its redirect and return
-        ``job``'s copy filled from it."""
-        url = DETAIL_URL.format(job_id=_posting_id(job))
-        try:
-            response = detail_request(self, url, follow_redirects=False)
-        except httpx.HTTPError as exc:
-            raise transport_error("Paylocity", url, exc) from exc
-        if response.status_code in _REDIRECTS:
-            location = response.headers.get("Location", "")
-            if urlparse(location).path.rstrip("/").casefold() == _BOARD_NOT_FOUND_PATH:
-                raise PostingClosedError(f"Paylocity posting {url} is not active")
-            raise response_error(
-                "Paylocity", url, response,
-                reason=f"{response.status_code} redirect to {location!r}",
-            )
-        if response.status_code != 200:
-            raise response_error("Paylocity", url, response)
-        # The caller's places and attendance come back only while the page
-        # names the same location (``with_known``).
-        read = job.model_copy(deep=True, update=dict.fromkeys(_PLACE_FIELDS))
-        try:
-            _apply_detail(read, response.text)
-        except ScraperError as exc:
-            raise response_error("Paylocity", url, response, reason=str(exc)) from exc
-        read.fetched_at = datetime.now(tz=UTC)
-        # ``read`` holds a whole pay already, the page's or else the caller's:
-        # ``with_known`` must not fill a bound the page left out.
-        known = with_known(read, job)
-        return known.model_copy(update={name: getattr(read, name) for name in _PAY_FIELDS})
+        async def run() -> str | None:
+            async with self.make_fetcher() as fetch:
+                semaphore = asyncio.Semaphore(1)
+                enriched = await self._enrich_detail(
+                    fetch,
+                    semaphore,
+                    copy,
+                )
+            return enriched.description if enriched is not None else None
+
+        return self._run_sync(run())
 
     def _parse_listing(self, payload: dict[str, Any]) -> list[Job]:
         rows = payload.get("Jobs")
@@ -348,21 +259,6 @@ class PaylocityScraper(BaseScraper):
                 exc,
             )
         return job
-
-
-def _posting_id(job: Job) -> str:
-    """The job id, from ``ats_id`` (``board:job``) or else the job page url."""
-    job_id = (job.ats_id or "").strip().rpartition(":")[2]
-    if job_id.isascii() and job_id.isdigit():
-        return job_id
-    match = _DETAIL_PATH_RE.search(urlparse(str(job.url)).path)
-    if match:
-        return match[1]
-    raise DetailFetchError(
-        f"Paylocity job has no job id: {job.ats_id!r}",
-        status_code=None,
-        url=str(job.url),
-    )
 
 
 def _normalize_board_id(value: str) -> str:
@@ -597,18 +493,16 @@ def _apply_salary(job: Job, value: object) -> None:
     maximum = _to_float(
         salary_value.get("maxValue") or salary_value.get("value")
     )
-    if minimum is None and maximum is None:
-        return
     currency = _string(value.get("currency"))
     unit = _string(salary_value.get("unitText"))
-    # The page's pay replaces the job's whole: no bound, currency, period or
-    # summary of another pay stays beside it.
-    job.salary_min = minimum
-    job.salary_max = maximum
-    job.salary_currency = currency.upper() if currency and len(currency) == 3 else None
-    job.salary_period = _SALARY_PERIOD_MAP.get(unit.upper()) if unit else None
-    job.salary_summary = None
-    job.compensation_components = None
+    if minimum is not None:
+        job.salary_min = minimum
+    if maximum is not None:
+        job.salary_max = maximum
+    if currency and len(currency) == 3:
+        job.salary_currency = currency.upper()
+    if unit and (period := _SALARY_PERIOD_MAP.get(unit.upper())):
+        job.salary_period = period
 
 
 def _parse_date(value: object) -> datetime | None:
