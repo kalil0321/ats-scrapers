@@ -7,6 +7,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- HigherMe retail & hospitality ATS bulk feed (`higherme`) via
+  `api.higherme.com/classic/xml/indeed-ats` (~33,000 live postings), with
+  streaming XML parsing, full HTML-to-text descriptions, and single-job JSON
+  detail refreshes (`api.higherme.com/classic/jobs/{id}`).
 - Factorial HR career portals (`factorial`) on `{slug}.factorial.com` /
   `*.factorialhr.*`: sitemap listing, HTML posting metadata and descriptions,
   and a seed catalogue of 63 live employers.

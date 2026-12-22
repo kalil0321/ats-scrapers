@@ -20,7 +20,7 @@ def test_ats_type_includes_every_supported_platform() -> None:
         "adp", "applitrack", "apploi", "ashby", "avature", "beisen", "beisen_legacy", "betterteam", "bite", "careerplug", "catsone",
         "clearcompany", "concludis", "cornerstone",
         "darwinbox", "dayforce", "eightfold", "factorial", "feishu_hire", "gem", "gr8people", "greenhouse", "greeting",
-        "gupy", "gusto", "harri", "herp", "hrmos",
+        "gupy", "gusto", "harri", "herp", "higherme", "hrmos",
         "hireology", "hiretrue", "hiringthing",
         "icims", "isolved_hire", "jibe", "join_com", "jobvite", "keka", "lever", "manatal", "mercor", "moka", "neogov", "oracle", "pageup", "paycom", "paycor", "paylocity",
         "peopleadmin", "personio", "phenom",
