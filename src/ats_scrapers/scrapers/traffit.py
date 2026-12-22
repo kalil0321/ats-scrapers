@@ -14,10 +14,23 @@ from datetime import UTC, datetime
 from typing import Any, ClassVar
 from urllib.parse import urlsplit
 
+import httpx
 from pydantic import HttpUrl
 
-from ats_scrapers.exceptions import CompanyNotFoundError, PostingClosedError, ScraperError
+from ats_scrapers.exceptions import (
+    CompanyNotFoundError,
+    DetailFetchError,
+    PostingClosedError,
+    ScraperError,
+)
 from ats_scrapers.models import ATSType, EmploymentType, Job
+from ats_scrapers.scrapers._details import (
+    detail_request,
+    is_challenge,
+    response_error,
+    transport_error,
+    with_known,
+)
 from ats_scrapers.scrapers._htmltree import collapse, parse_html
 from ats_scrapers.scrapers._job_places import label_country
 from ats_scrapers.scrapers._slug import require_host_label
@@ -168,28 +181,66 @@ class TraffitScraper(BaseScraper):
     def get_description(self, job: Job) -> str | None:
         if job.description:
             return job.description
-        jobs = self._run_sync(self._fetch_with_descriptions())
-        return next((item.description for item in jobs if item.ats_id == job.ats_id), None)
+        if not job.ats_id:
+            return None
+        try:
+            return self.get_details(job).description
+        except (DetailFetchError, PostingClosedError):
+            return None
 
     def get_details(self, job: Job) -> Job:
-        """Reload the employer's published JSON feed and return the matching live posting."""
+        """Reload the employer's published JSON feed once and return the matching live posting.
+
+        Raises PostingClosedError when the feed no longer lists it, and
+        DetailFetchError for any failed or malformed read. One request, no retries.
+        """
         if not job.ats_id:
             raise ScraperError("Traffit get_details requires job.ats_id")
-        jobs = self._run_sync(self._fetch_with_descriptions())
-        for item in jobs:
+        for item in self._read_feed_once():
             if item.ats_id == job.ats_id:
-                return item
+                if job.company:
+                    item.company = job.company
+                return with_known(item, job)
         raise PostingClosedError(f"Traffit posting {job.ats_id!r} is no longer open")
 
-    async def _fetch_with_descriptions(self) -> list[Job]:
-        prev = self.include_descriptions
-        self.include_descriptions = True
+    def enrich_descriptions(self, jobs: list[Job]) -> list[Job]:
+        """Fill missing descriptions from one feed read for the whole board."""
+        if not any(not job.description and job.ats_id for job in jobs):
+            return jobs
         try:
-            return await self.afetch()
-        finally:
-            self.include_descriptions = prev
+            live = self._read_feed_once()
+        except DetailFetchError:
+            return jobs
+        descriptions = {item.ats_id: item.description for item in live if item.description}
+        for job in jobs:
+            if not job.description and (description := descriptions.get(job.ats_id)):
+                job.description = description[:25_000]
+        return jobs
 
-    def _parse_posts(self, items: list[Any]) -> list[Job]:
+    def _read_feed_once(self) -> list[Job]:
+        url = self.feed_url
+        response = None
+        try:
+            response = detail_request(self, url, follow_redirects=False, preserve_status=True)
+            if response.status_code != 200 or is_challenge(response):
+                raise response_error("Traffit", url, response)
+            try:
+                payload = response.json()
+            except ValueError as exc:
+                raise response_error("Traffit", url, response, reason="invalid JSON") from exc
+            if not isinstance(payload, list):
+                raise response_error("Traffit", url, response, reason="an unexpected JSON payload")
+            return self._parse_posts(payload, descriptions=True)
+        except DetailFetchError:
+            raise
+        except (httpx.HTTPError, OSError) as exc:
+            if response is None:
+                raise transport_error("Traffit", url, exc) from exc
+            raise response_error("Traffit", url, response) from exc
+
+    def _parse_posts(self, items: list[Any], *, descriptions: bool | None = None) -> list[Job]:
+        if descriptions is None:
+            descriptions = self.include_descriptions
         jobs: list[Job] = []
         seen: set[str] = set()
         now = datetime.now(UTC)
@@ -244,7 +295,7 @@ class TraffitScraper(BaseScraper):
 
             apply_raw = str(item.get("application_form") or "").strip()
             apply_url = HttpUrl(apply_raw) if apply_raw.startswith(("http://", "https://")) else HttpUrl(raw_url)
-            description = _extract_description(dict_values) if self.include_descriptions else None
+            description = _extract_description(dict_values) if descriptions else None
 
             raw_meta: dict[str, Any] = {}
             if advert.get("language"):

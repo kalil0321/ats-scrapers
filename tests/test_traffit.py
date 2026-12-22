@@ -7,7 +7,12 @@ import json
 import httpx
 import pytest
 
-from ats_scrapers.exceptions import CompanyNotFoundError, PostingClosedError, ScraperError
+from ats_scrapers.exceptions import (
+    CompanyNotFoundError,
+    DetailFetchError,
+    PostingClosedError,
+    ScraperError,
+)
 from ats_scrapers.models import ATSType
 from ats_scrapers.scrapers.traffit import TraffitScraper, parse_traffit_tenant
 
@@ -99,9 +104,71 @@ def test_get_details_returns_live_job_and_raises_when_closed() -> None:
     scraper = TraffitScraper("applandeo", include_descriptions=False)
     scraper.transport = _mock_transport()
     jobs = scraper.fetch()
-    filled = scraper.get_details(jobs[0])
+    listed = jobs[0].model_copy(
+        update={"uuid": "0194f9d7-c1e0-7000-8000-000000000001", "lat": 50.06}
+    )
+    filled = scraper.get_details(listed)
+    assert filled.uuid == listed.uuid
+    assert filled.lat == 50.06
     assert filled.description and "Build geospatial platforms." in filled.description
 
-    closed = jobs[0].model_copy(update={"ats_id": "999999"})
+    closed = listed.model_copy(update={"ats_id": "999999"})
     with pytest.raises(PostingClosedError):
         scraper.get_details(closed)
+
+
+class _CountingTransport(httpx.MockTransport):
+    def __init__(self, status: int = 200, body: object = SAMPLE_POSTS) -> None:
+        self.calls = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.calls += 1
+            if isinstance(body, str):
+                return httpx.Response(status, text=body, request=request)
+            return httpx.Response(status, json=body, request=request)
+
+        super().__init__(handler)
+
+
+def test_get_details_failure_raises_detail_fetch_error_once() -> None:
+    scraper = TraffitScraper("applandeo", include_descriptions=False)
+    scraper.transport = _mock_transport()
+    listed = scraper.fetch()[0]
+
+    scraper.transport = _CountingTransport(429, "slow down")
+    with pytest.raises(DetailFetchError) as raised:
+        scraper.get_details(listed)
+    assert (raised.value.status_code, raised.value.body) == (429, "slow down")
+    assert scraper.transport.calls == 1
+
+    scraper.transport = _CountingTransport(200, "not-json")
+    with pytest.raises(DetailFetchError):
+        scraper.get_details(listed)
+
+
+def test_get_description_returns_none_on_failure() -> None:
+    scraper = TraffitScraper("applandeo", include_descriptions=False)
+    scraper.transport = _mock_transport()
+    listed = scraper.fetch()[0]
+
+    scraper.transport = _CountingTransport(503, "down")
+    assert scraper.get_description(listed) is None
+    assert scraper.transport.calls == 1
+
+
+def test_enrich_descriptions_reads_feed_once() -> None:
+    scraper = TraffitScraper("applandeo", include_descriptions=False)
+    scraper.transport = _mock_transport()
+    jobs = scraper.fetch()
+    assert jobs[0].description is None
+
+    scraper.transport = _CountingTransport()
+    assert scraper.enrich_descriptions(jobs) is jobs
+    assert jobs[0].description and "Build geospatial platforms." in jobs[0].description
+    assert scraper.transport.calls == 1
+
+    scraper.transport = _mock_transport()
+    jobs2 = scraper.fetch()
+    scraper.transport = _CountingTransport(429, "slow down")
+    assert scraper.enrich_descriptions(jobs2) is jobs2
+    assert jobs2[0].description is None
