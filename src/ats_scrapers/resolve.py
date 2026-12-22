@@ -407,6 +407,26 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
             return None
         return ResolvedCareersUrl(ATSType.EPLOY, tenant)
 
+    if host.endswith(
+        (
+            ".factorial.com",
+            ".factorial.co",
+            ".factorialhr.com",
+            ".factorialhr.es",
+            ".factorialhr.de",
+            ".factorialhr.fr",
+            ".factorialhr.it",
+            ".factorialhr.pt",
+        )
+    ):
+        from ats_scrapers.scrapers.factorial import parse_factorial_slug
+
+        try:
+            slug = parse_factorial_slug(parsed.geturl())
+        except ScraperError:
+            return None
+        return ResolvedCareersUrl(ATSType.FACTORIAL, slug)
+
     if host in _PATH_HOSTS:
         slug = _first_path_segment(parsed)
         if slug and _SLUG_RE.match(slug):

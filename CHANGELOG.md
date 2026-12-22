@@ -7,6 +7,9 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- Factorial HR career portals (`factorial`) on `{slug}.factorial.com` /
+  `*.factorialhr.*`: sitemap listing, HTML posting metadata and descriptions,
+  and a seed catalogue of 63 live employers.
 - Eploy career portals (`eploy`) on `{tenant}.eploy.net`: live job list from
   `/live-jobs.xml`, full posting metadata and descriptions from each vacancy
   page, and a seed catalogue of 94 live employers.

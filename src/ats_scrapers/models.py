@@ -88,6 +88,8 @@ class ATSType(StrEnum):
     EMPLY = "emply"
     # Eploy career portals ({tenant}.eploy.net).
     EPLOY = "eploy"
+    # Factorial HR career portals ({slug}.factorial.com / *.factorialhr.com).
+    FACTORIAL = "factorial"
     FEISHU_HIRE = "feishu_hire"
     GEM = "gem"
     # GR8 People career sites ({site}.gr8people.com, {site}.workgr8.com).
