@@ -427,6 +427,15 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
             return None
         return ResolvedCareersUrl(ATSType.FACTORIAL, slug)
 
+    if host == "jobs.crelate.com":
+        from ats_scrapers.scrapers.crelate import parse_crelate_org
+
+        try:
+            org = parse_crelate_org(parsed.geturl())
+        except ScraperError:
+            return None
+        return ResolvedCareersUrl(ATSType.CRELATE, org)
+
     if host in _PATH_HOSTS:
         slug = _first_path_segment(parsed)
         if slug and _SLUG_RE.match(slug):

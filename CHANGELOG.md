@@ -7,6 +7,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- Crelate job portal RSS feeds (`crelate`) at
+  `jobs.crelate.com/portal/{org}/rss`: full descriptions, locations,
+  requisition numbers, single-request detail/enrichment reads, and a seed
+  catalogue of 131 live portals.
 - HigherMe retail & hospitality ATS bulk feed (`higherme`) via
   `api.higherme.com/classic/xml/indeed-ats` (~33,000 live postings), with
   streaming XML parsing, full HTML-to-text descriptions, and single-job JSON
