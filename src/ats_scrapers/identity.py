@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 # Providers whose job ids repeat across employers: an id is unique only on one
 # board, so ``global_id`` carries that board.
 TENANT_SCOPED_ATS = frozenset({
-    "avature", "bamboohr", "beisen", "cornerstone", "eightfold", "icims",
+    "avature", "bamboohr", "beisen", "cornerstone", "eightfold", "eploy", "icims",
     "jobvite", "personio", "phenom", "recruiterflow", "successfactors", "taleo", "traffit",
 })
 

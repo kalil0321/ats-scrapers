@@ -29,7 +29,7 @@ def test_ats_type_includes_every_supported_platform() -> None:
         "successfactors", "talentio", "traffit", "ukg", "workable", "workable_marketplace", "workday",
         "wintalent", "zoho_recruit", "pandape", "onlyfy", "onapply", "reachmee", "coveto",
         "rexx",
-        "homerun", "comeet", "brassring", "dvinci", "emply",
+        "homerun", "comeet", "brassring", "dvinci", "emply", "eploy",
         "bizneo",
         "jobtoolz",
         "paradox", "paradox_olivia",

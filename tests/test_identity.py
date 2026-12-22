@@ -42,6 +42,8 @@ SHARED_IDS = [
      "https://ciusss.avature.net/fr_CA/careers/JobDetail/Infirmier/18219"),
     ("eightfold", "94804", "https://morganstanley.eightfold.ai/careers/job/549795891061",
      "https://careers.newyorklife.com/careers/job/44337482"),
+    ("eploy", "632", "https://7imweb.eploy.net/vacancies/632/data-engineer.html",
+     "https://cardiffuniweb.eploy.net/vacancies/632/analyst.html"),
     ("successfactors", "1234", "https://jobs.acme.com/job/Zurich-Engineer/1234/",
      "https://careers.globex.com/job/Basel-Engineer/1234/"),
 ]
