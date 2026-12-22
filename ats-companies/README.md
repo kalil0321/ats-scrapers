@@ -67,6 +67,7 @@ carry (`locale` and `country` for Phenom, `domain` for Eightfold).
 | lever | `https://jobs.lever.co/<slug>` |
 | mercor | seed file only — Mercor exposes no per-company endpoint |
 | moka | `https://app.mokahr.com/social-recruitment/<slug>/<site_id>` |
+| neogov | `https://www.governmentjobs.com/careers/<slug>` |
 | onapply | `https://<slug>.onapply.de` |
 | onlyfy | `https://<slug>.onlyfy.jobs` |
 | oracle | `https://<host>/hcmUI/CandidateExperience/...` |

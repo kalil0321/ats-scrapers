@@ -95,6 +95,22 @@ RESOLVES = [
     ),
     ("https://applandeo.traffit.com/public/job_posts/published", ATSType.TRAFFIT, "applandeo"),
     ("https://applandeo.traffit.com/public/an/7ecab7c4e68e69bef63e50ba3781119f76385541", ATSType.TRAFFIT, "applandeo"),
+    ("https://www.governmentjobs.com/careers/cityofcoweta", ATSType.NEOGOV, "cityofcoweta"),
+    (
+        "https://www.governmentjobs.com/careers/cityofcoweta/jobs/5545104-0",
+        ATSType.NEOGOV,
+        "cityofcoweta",
+    ),
+    (
+        "https://agency.governmentjobs.com/aberdeenwa/default.cfm?format=xml",
+        ATSType.NEOGOV,
+        "aberdeenwa",
+    ),
+    (
+        "https://www.governmentjobs.com/SearchEngine/JobsFeed?agency=3cenergy",
+        ATSType.NEOGOV,
+        "3cenergy",
+    ),
     ("https://apply.clearcompany.com/avifoodsystems", ATSType.CLEARCOMPANY, "avifoodsystems"),
     (
         "https://apply.clearcompany.com/peopleinc-fr?jobId=dc63d201-4976-93f9-e3a0-27b849fc30d3",

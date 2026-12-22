@@ -1,6 +1,6 @@
 # Provider Description Matrix
 
-This table covers the 109 providers listed below.
+This table covers the 111 providers listed below.
 `API/feed` means the data comes from a machine-readable endpoint such as JSON,
 XML, RSS, GraphQL, or a markdown endpoint. `HTML` means the scraper parses a
 page/rendered page rather than a structured job payload.
@@ -71,6 +71,7 @@ page/rendered page rather than a structured job payload.
 | `mycareersfuture` | Yes | No | API | API |
 | `mercor` | Yes | No | API/feed | API/feed |
 | `meta` | Yes | When the listing omits sections | GraphQL via browser | Listing sections or posting JSON-LD |
+| `neogov` | Yes | No | API/feed (RSS 2.0 XML) | API/feed (RSS 2.0 XML) |
 | `onapply` | Yes | Yes | API/feed | HTML (JSON-LD) |
 | `onlyfy` | Yes | Yes | HTML | HTML (JSON-LD) |
 | `oracle` | Yes | Yes | API/feed | API/feed |

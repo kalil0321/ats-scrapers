@@ -118,6 +118,8 @@ class ATSType(StrEnum):
     MANATAL = "manatal"
     MERCOR = "mercor"
     MOKA = "moka"
+    # NEOGOV / GovernmentJobs public-sector RSS job feeds.
+    NEOGOV = "neogov"
     NINEHIRE = "ninehire"
     # onapply career sites ({company}.onapply.de).
     ONAPPLY = "onapply"

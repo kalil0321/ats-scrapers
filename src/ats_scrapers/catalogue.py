@@ -76,6 +76,7 @@ _NAMED = frozenset(
         "jobvite",
         "keka",
         "manatal",
+        "neogov",
         "ninehire",
         "onapply",
         "oracle",

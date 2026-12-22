@@ -85,6 +85,7 @@ from ats_scrapers.scrapers.mercor import MercorScraper
 from ats_scrapers.scrapers.meta import MetaScraper
 from ats_scrapers.scrapers.moka import MokaScraper
 from ats_scrapers.scrapers.mycareersfuture import MyCareersFutureScraper
+from ats_scrapers.scrapers.neogov import NeogovScraper
 from ats_scrapers.scrapers.ninehire import NinehireScraper
 from ats_scrapers.scrapers.onapply import OnapplyScraper
 from ats_scrapers.scrapers.onlyfy import OnlyfyScraper
@@ -220,6 +221,7 @@ __all__ = [
     "MetaScraper",
     "MokaScraper",
     "MyCareersFutureScraper",
+    "NeogovScraper",
     "NinehireScraper",
     "OnapplyScraper",
     "OnlyfyScraper",

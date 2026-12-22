@@ -7,6 +7,11 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- NEOGOV / GovernmentJobs public-sector RSS job feeds (`neogov`) on
+  `governmentjobs.com/SearchEngine/JobsFeed?agency={agency}`, with full
+  descriptions (summary, duties, qualifications, supplemental information),
+  structured salary ranges, employment types, closing dates, and a seed
+  catalogue of 1,586 live US public agencies.
 - Traffit public job-post feeds (`traffit`) on `{tenant}.traffit.com/public/job_posts/published`,
   with full HTML sections, structured geolocation (`country_iso`), remote/employment
   fields, direct application-form URLs, and a seed catalogue of 195 live employers.
