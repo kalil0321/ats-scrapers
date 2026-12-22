@@ -380,6 +380,15 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
             return ResolvedCareersUrl(ATSType.TRAFFIT, tenant)
         return None
 
+    if host in ("governmentjobs.com", "agency.governmentjobs.com"):
+        from ats_scrapers.scrapers.neogov import parse_neogov_agency
+
+        try:
+            agency = parse_neogov_agency(parsed.geturl())
+        except ScraperError:
+            return None
+        return ResolvedCareersUrl(ATSType.NEOGOV, agency)
+
     if host in _PATH_HOSTS:
         slug = _first_path_segment(parsed)
         if slug and _SLUG_RE.match(slug):

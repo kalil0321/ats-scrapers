@@ -28,10 +28,10 @@ NOT_WEBSITES = frozenset({
     # ATSs and their hosted career sites.
     "adp.com", "applicantpro.com", "applitrack.com", "applytojob.com", "ashbyhq.com", "avature.net",
     "bamboohr.com", "betterteam.com", "brassring.com", "breezy.hr", "careerplug.com", "careers-page.com", "catsone.com", "clearcompany.com",
-    "comeet.co", "comeet.com", "concludis.de", "csod.com", "dayforcehcm.com", "dvinci-hr.com", "dvinci.de", "eightfold.ai", "emply.com", "greenhouse.io", "gusto.com", "hireology.com",
+    "comeet.co", "comeet.com", "concludis.de", "csod.com", "dayforcehcm.com", "dvinci-hr.com", "dvinci.de", "eightfold.ai", "emply.com", "governmentjobs.com", "greenhouse.io", "gusto.com", "hireology.com",
     "hiretrue-prod.com", "hiretrue.co", "hiringthing.com", "homerun.co",
     "icims.com", "isolvedhire.com", "jazzhr.com", "jobvite.com", "join.com", "lever.co", "manatal.com",
-    "myworkdayjobs.com", "myworkdaysite.com", "newtonsoftware.com", "oraclecloud.com", "pageuppeople.com", "paycomonline.net",
+    "myworkdayjobs.com", "myworkdaysite.com", "neogov.com", "newtonsoftware.com", "oraclecloud.com", "pageuppeople.com", "paycomonline.net",
     "paradox.ai", "paycor.com", "paylocity.com", "peopleadmin.com", "personio.com", "personio.de", "phenompeople.com", "pinpointhq.com",
     "recruitee.com", "recruitingbypaycor.com", "recruiterflow.com", "rippling.com", "sapsf.com", "sapsf.eu", "smartrecruiters.com", "softgarden.de",
     "softgarden.io", "successfactors.com", "successfactors.eu", "taleo.net", "teamtailor.com", "traffit.com",
