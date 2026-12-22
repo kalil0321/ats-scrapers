@@ -85,6 +85,7 @@ carry (`locale` and `country` for Phenom, `domain` for Eightfold).
 | recruiterflow | `https://recruiterflow.com/<slug>/jobs` |
 | rippling | `https://ats.rippling.com/<slug>` |
 | smartrecruiters | `https://jobs.smartrecruiters.com/<slug>` |
+| solides | `https://<slug>.vagas.solides.com.br` |
 | successfactors | `https://career.successfactors.com/...` |
 | taleo | `https://<host>.taleo.net/careersection/...` |
 | teamtailor | `https://<slug>.teamtailor.com` |

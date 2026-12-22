@@ -111,6 +111,8 @@ RESOLVES = [
         ATSType.NEOGOV,
         "3cenergy",
     ),
+    ("https://ciarama.vagas.solides.com.br", ATSType.SOLIDES, "ciarama"),
+    ("https://ciarama.vagas.solides.com.br/vaga/968655", ATSType.SOLIDES, "ciarama"),
     ("https://apply.clearcompany.com/avifoodsystems", ATSType.CLEARCOMPANY, "avifoodsystems"),
     (
         "https://apply.clearcompany.com/peopleinc-fr?jobId=dc63d201-4976-93f9-e3a0-27b849fc30d3",

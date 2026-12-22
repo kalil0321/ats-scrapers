@@ -114,6 +114,7 @@ from ats_scrapers.scrapers.seek import SeekScraper
 from ats_scrapers.scrapers.shopify import ShopifyScraper
 from ats_scrapers.scrapers.smartrecruiters import SmartRecruitersScraper
 from ats_scrapers.scrapers.softgarden import SoftgardenScraper
+from ats_scrapers.scrapers.solides import SolidesScraper
 from ats_scrapers.scrapers.successfactors import SuccessFactorsScraper
 from ats_scrapers.scrapers.taiwanjobs import TaiwanJobsScraper
 from ats_scrapers.scrapers.talentbrew import TalentBrewScraper
@@ -251,6 +252,7 @@ __all__ = [
     "ShopifyScraper",
     "SmartRecruitersScraper",
     "SoftgardenScraper",
+    "SolidesScraper",
     "SuccessFactorsScraper",
     "TaiwanJobsScraper",
     "TalentBrewScraper",

@@ -389,6 +389,15 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
             return None
         return ResolvedCareersUrl(ATSType.NEOGOV, agency)
 
+    if host.endswith(".vagas.solides.com.br"):
+        from ats_scrapers.scrapers.solides import parse_solides_slug
+
+        try:
+            slug = parse_solides_slug(parsed.geturl())
+        except ScraperError:
+            return None
+        return ResolvedCareersUrl(ATSType.SOLIDES, slug)
+
     if host in _PATH_HOSTS:
         slug = _first_path_segment(parsed)
         if slug and _SLUG_RE.match(slug):

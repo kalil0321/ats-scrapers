@@ -7,6 +7,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- Sólides Vagas career portals (`solides`) via `apigw.solides.com.br/jobs/v3`:
+  paginated open vacancies with full descriptions, location/coordinates,
+  workplace and contract types, structured BRL salary ranges, single-vacancy
+  detail reads, and a seed catalogue of 1,012 live employers.
 - NEOGOV / GovernmentJobs public-sector RSS job feeds (`neogov`) on
   `governmentjobs.com/SearchEngine/JobsFeed?agency={agency}`, with full
   descriptions (summary, duties, qualifications, supplemental information),
