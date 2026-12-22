@@ -59,6 +59,7 @@ _NAMED = frozenset(
         "concludis",
         "cornerstone",
         "coveto",
+        "crelate",
         "darwinbox",
         "dayforce",
         "dvinci",

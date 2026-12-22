@@ -77,6 +77,8 @@ class ATSType(StrEnum):
     CORNERSTONE = "cornerstone"
     # coveto career portals ({portal}.coveto.de).
     COVETO = "coveto"
+    # Crelate public job portal RSS feeds (jobs.crelate.com/portal/{org}).
+    CRELATE = "crelate"
     DARWINBOX = "darwinbox"
     DAYFORCE = "dayforce"
     # d.vinci career sites ({tenant}.dvinci-hr.com, {tenant}.dvinci.de or the employer's own host).

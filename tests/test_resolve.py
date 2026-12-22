@@ -125,6 +125,12 @@ RESOLVES = [
         ATSType.FACTORIAL,
         "aebgroup",
     ),
+    ("https://jobs.crelate.com/portal/cerecore", ATSType.CRELATE, "cerecore"),
+    (
+        "https://jobs.crelate.com/portal/cerecore/job/4cnqkiagjmnggg65eume93pqmw",
+        ATSType.CRELATE,
+        "cerecore",
+    ),
     ("https://apply.clearcompany.com/avifoodsystems", ATSType.CLEARCOMPANY, "avifoodsystems"),
     (
         "https://apply.clearcompany.com/peopleinc-fr?jobId=dc63d201-4976-93f9-e3a0-27b849fc30d3",
