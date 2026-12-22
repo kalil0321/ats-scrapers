@@ -236,10 +236,10 @@ every day is more than you need:
   the ATS behind each, and its open jobs.
 
 A job's `id` is the `uuid` column of the free files. You pay per result:
-1 credit per job, company or change returned, $2 per 1,000 (packs from $20).
-The first 1,000 are free.
+1 credit per job, company or change returned. A personal account starts with
+1,000 free credits, then prepaid packs start at $20 for 20,000 credits.
 
-[Docs](https://docs.stapply.ai) · [Get a key](https://dashboard.stapply.ai)
+[Docs](https://docs.stapply.ai) · [Pricing](https://docs.stapply.ai/pricing) · [Get a key](https://dashboard.stapply.ai)
 
 The library, the snapshot and the company lists stay free. What you'd want
 from the API is discussed in
