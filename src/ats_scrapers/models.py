@@ -102,6 +102,8 @@ class ATSType(StrEnum):
     # Harri hospitality & retail ATS marketplace (gateway.harri.com).
     HARRI = "harri"
     HERP = "herp"
+    # HigherMe retail & hospitality ATS bulk feed (api.higherme.com).
+    HIGHERME = "higherme"
     HIREOLOGY = "hireology"
     # HireTrue (Kiosite) boards, identified by the board uuid.
     HIRETRUE = "hiretrue"
