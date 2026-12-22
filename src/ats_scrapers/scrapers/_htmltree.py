@@ -34,7 +34,11 @@ _BLOCK_TAGS = frozenset(
         "table", "td", "th", "tr", "ul",
     }
 )
-_HIDDEN_TAGS = frozenset({"script", "style", "template", "noscript"})
+# A frame's content is never shown: newer parsers read it as raw text, which
+# would turn the markup in it into words.
+_HIDDEN_TAGS = frozenset(
+    {"script", "style", "template", "noscript", "iframe", "noembed", "noframes"}
+)
 _HIDDEN_STYLE = re.compile(
     r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b", re.IGNORECASE,
 )
