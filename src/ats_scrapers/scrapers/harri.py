@@ -22,7 +22,6 @@ Single-source scraper by default (``company_slug`` is ignored unless a numeric
 
 from __future__ import annotations
 
-import asyncio
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -45,7 +44,7 @@ from ats_scrapers.scrapers._details import (
 )
 from ats_scrapers.scrapers._htmltree import collapse, parse_html
 from ats_scrapers.scrapers._job_places import label_country
-from ats_scrapers.scrapers._posting_detail import job_posting
+from ats_scrapers.scrapers._posting_detail import fill_missing, job_posting
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -210,17 +209,22 @@ class HarriScraper(BaseScraper):
                     break
 
             if self.include_descriptions and jobs:
-                sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
-
-                async def _enrich(job: Job) -> None:
-                    async with sem:
-                        await self._fill_description(fetch, job)
-
-                await asyncio.gather(*(_enrich(job) for job in jobs))
+                closed: set[str] = set()
+                await fill_missing(
+                    jobs,
+                    lambda job: self._fill_description(fetch, job, closed),
+                    DETAIL_CONCURRENCY,
+                )
+                if closed:
+                    jobs = [job for job in jobs if job.ats_id not in closed]
         return jobs
 
-    async def _fill_description(self, fetch: Fetcher, job: Job) -> None:
+    async def _fill_description(self, fetch: Fetcher, job: Job, closed: set[str]) -> None:
         resp = await fetch.request("GET", str(job.url), handled=frozenset({404, 410}))
+        if resp.status_code in (404, 410):
+            if job.ats_id:
+                closed.add(job.ats_id)
+            return
         if resp.status_code != 200:
             return
         self._apply_jsonld(job, resp.text)
@@ -229,9 +233,11 @@ class HarriScraper(BaseScraper):
         if job.description:
             return job.description
         try:
-            return self.get_details(job).description
+            detail = self.get_details(job)
         except (DetailFetchError, PostingClosedError):
             return None
+        self._adopt_detail(job, detail)
+        return detail.description
 
     def get_details(self, job: Job) -> Job:
         """Read the posting's Harri page once and return an enriched copy.
