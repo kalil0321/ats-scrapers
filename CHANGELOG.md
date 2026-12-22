@@ -7,6 +7,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- Harri hospitality & retail ATS marketplace (`harri`) via
+  `gateway.harri.com/core/api/v1/harri_search/search_jobs`: single-source
+  paginated feed with coordinates, structured compensation, and per-posting
+  schema.org `JobPosting` JSON-LD descriptions and 410 closed detection.
 - Sólides Vagas career portals (`solides`) via `apigw.solides.com.br/jobs/v3`:
   paginated open vacancies with full descriptions, location/coordinates,
   workplace and contract types, structured BRL salary ranges, single-vacancy
