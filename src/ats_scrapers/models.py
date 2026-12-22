@@ -95,6 +95,8 @@ class ATSType(StrEnum):
     GUPY = "gupy"
     # Gusto's hiring boards on jobs.gusto.com.
     GUSTO = "gusto"
+    # Harri hospitality & retail ATS marketplace (gateway.harri.com).
+    HARRI = "harri"
     HERP = "herp"
     HIREOLOGY = "hireology"
     # HireTrue (Kiosite) boards, identified by the board uuid.

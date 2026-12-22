@@ -57,6 +57,7 @@ from ats_scrapers.scrapers.greenhouse import GreenhouseScraper
 from ats_scrapers.scrapers.greeting import GreetingScraper
 from ats_scrapers.scrapers.gupy import GupyScraper
 from ats_scrapers.scrapers.gusto import GustoScraper
+from ats_scrapers.scrapers.harri import HarriScraper
 from ats_scrapers.scrapers.herp import HerpScraper
 from ats_scrapers.scrapers.hireology import HireologyScraper
 from ats_scrapers.scrapers.hiretrue import HireTrueScraper
@@ -195,6 +196,7 @@ __all__ = [
     "GreetingScraper",
     "GupyScraper",
     "GustoScraper",
+    "HarriScraper",
     "HerpScraper",
     "HireTrueScraper",
     "HireologyScraper",
