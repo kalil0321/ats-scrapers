@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from html.parser import HTMLParser
+
+import pytest
+
 from ats_scrapers.scrapers._htmltree import Node, collapse, parse_html
 
 
@@ -47,6 +51,20 @@ def test_scripts_and_styles_are_not_text() -> None:
 
     assert root.text() == "Shown"
     assert [node.tag for node in root.walk()] == ["p", "script", "style", "noscript"]
+
+
+@pytest.mark.parametrize("raw_frames", [False, True], ids=["frames parsed", "frames read as raw text"])
+def test_a_frames_content_is_not_text(raw_frames: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    if raw_frames:
+        frames = ("iframe", "noembed", "noframes")
+        monkeypatch.setattr(HTMLParser, "CDATA_CONTENT_ELEMENTS", (*HTMLParser.CDATA_CONTENT_ELEMENTS, *frames))
+    root = parse_html(
+        '<p>Shown</p><iframe src="https://example.com/video"><span class="fr-mk">x</span></iframe>'
+        "<noembed><b>Neither</b></noembed><noframes><p>Nor this</p></noframes><p>After</p>"
+    )
+
+    assert root.lines() == "Shown\nAfter"
+    assert _only(root, "iframe").attrs["src"] == "https://example.com/video"
 
 
 def test_void_elements_do_not_hold_what_follows() -> None:
