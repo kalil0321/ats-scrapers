@@ -44,6 +44,7 @@ from ats_scrapers.scrapers.crelate import CrelateScraper
 from ats_scrapers.scrapers.darwinbox import DarwinboxScraper
 from ats_scrapers.scrapers.dayforce import DayforceScraper
 from ats_scrapers.scrapers.dvinci import DvinciScraper
+from ats_scrapers.scrapers.easycruit import EasyCruitScraper
 from ats_scrapers.scrapers.edjoin import EdJoinScraper
 from ats_scrapers.scrapers.eightfold import EightfoldScraper
 from ats_scrapers.scrapers.emploitic import EmploiticScraper
@@ -187,6 +188,7 @@ __all__ = [
     "DarwinboxScraper",
     "DayforceScraper",
     "DvinciScraper",
+    "EasyCruitScraper",
     "EdJoinScraper",
     "EightfoldScraper",
     "EmploiticScraper",

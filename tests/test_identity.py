@@ -40,6 +40,8 @@ SHARED_IDS = [
      "https://cyys.zhiye.com/portal/detail?jobAdId=0b8b"),
     ("avature", "18219", "https://clinicianjobs.advocatehealth.org/careers/JobDetail/Physician/18219",
      "https://ciusss.avature.net/fr_CA/careers/JobDetail/Infirmier/18219"),
+    ("easycruit", "3672181", "https://kongsberg.easycruit.com/vacancy/3672181/130141",
+     "https://foi.easycruit.com/vacancy/3672181/234291"),
     ("eightfold", "94804", "https://morganstanley.eightfold.ai/careers/job/549795891061",
      "https://careers.newyorklife.com/careers/job/44337482"),
     ("eploy", "632", "https://7imweb.eploy.net/vacancies/632/data-engineer.html",

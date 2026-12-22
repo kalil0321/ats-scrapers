@@ -7,6 +7,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- Visma EasyCruit career portals (`easycruit`) on `{tenant}.easycruit.com`:
+  public XML vacancy feed (`/export/xml/vacancy/list.xml`) with single-vacancy
+  XML descriptions (`/export/xml/vacancy/{id}.xml`), multilingual version
+  selection, and a seed catalogue of 267 live employers.
 - Crelate job portal RSS feeds (`crelate`) at
   `jobs.crelate.com/portal/{org}/rss`: full descriptions, locations,
   requisition numbers, single-request detail/enrichment reads, and a seed

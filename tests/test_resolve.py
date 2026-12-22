@@ -113,6 +113,17 @@ RESOLVES = [
     ),
     ("https://ciarama.vagas.solides.com.br", ATSType.SOLIDES, "ciarama"),
     ("https://ciarama.vagas.solides.com.br/vaga/968655", ATSType.SOLIDES, "ciarama"),
+    ("https://kongsberg.easycruit.com", ATSType.EASYCRUIT, "kongsberg"),
+    (
+        "https://kongsberg.easycruit.com/vacancy/3635537/207873",
+        ATSType.EASYCRUIT,
+        "kongsberg",
+    ),
+    (
+        "https://kongsberg.easycruit.com/export/xml/vacancy/list.xml",
+        ATSType.EASYCRUIT,
+        "kongsberg",
+    ),
     ("https://7imweb.eploy.net", ATSType.EPLOY, "7imweb"),
     (
         "https://cardiffuniweb.eploy.net/vacancies/1257/associate-academic-fellow.html",
