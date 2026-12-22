@@ -178,11 +178,9 @@ class HigherMeScraper(BaseScraper):
     def get_description(self, job: Job) -> str | None:
         if job.description:
             return job.description
-        if not job.ats_id:
-            return None
         try:
             detail = self.get_details(job)
-        except (DetailFetchError, PostingClosedError):
+        except (DetailFetchError, PostingClosedError, ScraperError):
             return None
         self._adopt_detail(job, detail)
         return detail.description
@@ -228,12 +226,15 @@ class HigherMeScraper(BaseScraper):
                 raise PostingClosedError(f"HigherMe posting {job_id!r} has status {status!r}")
 
         try:
-            parsed = self._parse_detail_json(data)
+            parsed = self._parse_detail_json(data, fallback_company=job.company)
         except (AttributeError, TypeError, ValueError) as exc:
             raise response_error("HigherMe", url, response, reason="a malformed posting") from exc
         if parsed is None:
             raise response_error("HigherMe", url, response, reason="a malformed posting")
-        return with_known(parsed, job, stated=stated_pay(parsed))
+        stated = stated_pay(parsed)
+        if isinstance(attrs, dict) and ("full_time" in attrs or "part_time" in attrs):
+            stated.add("employment_type")
+        return with_known(parsed, job, stated=stated)
 
     def _parse_xml_feed(self, raw_bytes: bytes) -> list[Job]:
         head = raw_bytes[:4096].lstrip(b"\xef\xbb\xbf").lstrip()
@@ -338,7 +339,11 @@ class HigherMeScraper(BaseScraper):
         return jobs
 
     @staticmethod
-    def _parse_detail_json(data: dict[str, Any]) -> Job | None:
+    def _parse_detail_json(
+        data: dict[str, Any],
+        *,
+        fallback_company: str | None = None,
+    ) -> Job | None:
         ats_id = str(data.get("id") or "").strip()
         raw_attrs = data.get("attributes")
         attrs: dict[str, Any] = raw_attrs if isinstance(raw_attrs, dict) else {}
@@ -359,7 +364,11 @@ class HigherMeScraper(BaseScraper):
         raw_brand_attrs = brand_node.get("attributes")
         brand_attrs: dict[str, Any] = raw_brand_attrs if isinstance(raw_brand_attrs, dict) else {}
 
-        company = collapse(str(brand_attrs.get("name") or loc_attrs.get("nickname") or "")) or "HigherMe Employer"
+        company = (
+            collapse(str(brand_attrs.get("name") or loc_attrs.get("nickname") or ""))
+            or fallback_company
+            or "HigherMe Employer"
+        )
 
         city = collapse(str(loc_attrs.get("city") or ""))
         raw_state = loc_attrs.get("state")
