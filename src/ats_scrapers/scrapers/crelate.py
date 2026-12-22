@@ -172,7 +172,7 @@ class CrelateScraper(BaseScraper):
             return self._parse_feed(response.text, descriptions=True)
         except DetailFetchError:
             raise
-        except ScraperError as exc:
+        except (ScraperError, AttributeError, TypeError, ValueError) as exc:
             raise response_error("Crelate", url, response, reason="a malformed feed") from exc
         except (httpx.HTTPError, OSError) as exc:
             if response is None:
