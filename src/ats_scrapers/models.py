@@ -86,6 +86,8 @@ class ATSType(StrEnum):
     EIGHTFOLD = "eightfold"
     # Emply career sites ({tenant}.career.emply.com).
     EMPLY = "emply"
+    # Eploy career portals ({tenant}.eploy.net).
+    EPLOY = "eploy"
     FEISHU_HIRE = "feishu_hire"
     GEM = "gem"
     # GR8 People career sites ({site}.gr8people.com, {site}.workgr8.com).

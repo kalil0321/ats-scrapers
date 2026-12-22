@@ -53,6 +53,7 @@ carry (`locale` and `country` for Phenom, `domain` for Eightfold).
 | dvinci | `https://<slug>`, where the slug is the career site's host: `<tenant>.dvinci-hr.com`, `<tenant>.dvinci.de` or the employer's own |
 | eightfold | `https://<slug>.eightfold.ai/careers` |
 | emply | `https://<slug>.career.emply.com` |
+| eploy | `https://<slug>.eploy.net` |
 | gem | `https://jobs.gem.com/<slug>` |
 | gr8people | `https://<site host>` (the slug is this address) |
 | greenhouse | `https://job-boards.greenhouse.io/<slug>` |

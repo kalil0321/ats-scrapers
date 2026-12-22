@@ -113,6 +113,12 @@ RESOLVES = [
     ),
     ("https://ciarama.vagas.solides.com.br", ATSType.SOLIDES, "ciarama"),
     ("https://ciarama.vagas.solides.com.br/vaga/968655", ATSType.SOLIDES, "ciarama"),
+    ("https://7imweb.eploy.net", ATSType.EPLOY, "7imweb"),
+    (
+        "https://cardiffuniweb.eploy.net/vacancies/1257/associate-academic-fellow.html",
+        ATSType.EPLOY,
+        "cardiffuniweb",
+    ),
     ("https://apply.clearcompany.com/avifoodsystems", ATSType.CLEARCOMPANY, "avifoodsystems"),
     (
         "https://apply.clearcompany.com/peopleinc-fr?jobId=dc63d201-4976-93f9-e3a0-27b849fc30d3",

@@ -47,6 +47,7 @@ from ats_scrapers.scrapers.edjoin import EdJoinScraper
 from ats_scrapers.scrapers.eightfold import EightfoldScraper
 from ats_scrapers.scrapers.emploitic import EmploiticScraper
 from ats_scrapers.scrapers.emply import EmplyScraper
+from ats_scrapers.scrapers.eploy import EployScraper
 from ats_scrapers.scrapers.eures import EuresScraper
 from ats_scrapers.scrapers.feishu_hire import FeishuHireScraper
 from ats_scrapers.scrapers.gem import GemScraper
@@ -186,6 +187,7 @@ __all__ = [
     "EightfoldScraper",
     "EmploiticScraper",
     "EmplyScraper",
+    "EployScraper",
     "EuresScraper",
     "FeishuHireScraper",
     "GemScraper",

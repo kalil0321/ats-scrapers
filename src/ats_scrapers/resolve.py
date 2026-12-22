@@ -398,6 +398,15 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
             return None
         return ResolvedCareersUrl(ATSType.SOLIDES, slug)
 
+    if host.endswith(".eploy.net"):
+        from ats_scrapers.scrapers.eploy import parse_eploy_tenant
+
+        try:
+            tenant = parse_eploy_tenant(parsed.geturl())
+        except ScraperError:
+            return None
+        return ResolvedCareersUrl(ATSType.EPLOY, tenant)
+
     if host in _PATH_HOSTS:
         slug = _first_path_segment(parsed)
         if slug and _SLUG_RE.match(slug):
