@@ -34,6 +34,8 @@ SHARED_IDS = [
      "https://jobs.jobvite.com/pilgrims/job/oZPMAfwU"),
     ("recruiterflow", "235", "https://recruiterflow.com/acme/jobs/235",
      "https://recruiterflow.com/globex/jobs/235"),
+    ("traffit", "178", "https://acme.traffit.com/public/an/abc",
+     "https://globex.traffit.com/public/an/abc"),
     ("beisen", "511162440", "https://imart360.zhiye.com/portal/detail?jobAdId=9e77",
      "https://cyys.zhiye.com/portal/detail?jobAdId=0b8b"),
     ("avature", "18219", "https://clinicianjobs.advocatehealth.org/careers/JobDetail/Physician/18219",

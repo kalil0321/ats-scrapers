@@ -87,6 +87,7 @@ carry (`locale` and `country` for Phenom, `domain` for Eightfold).
 | successfactors | `https://career.successfactors.com/...` |
 | taleo | `https://<host>.taleo.net/careersection/...` |
 | teamtailor | `https://<slug>.teamtailor.com` |
+| traffit | `https://<slug>.traffit.com` |
 | workable | `https://apply.workable.com/<slug>` |
 | workday | `https://<host>.myworkdayjobs.com/<board>` |
 

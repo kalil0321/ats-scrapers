@@ -107,6 +107,7 @@ page/rendered page rather than a structured job payload.
 | `tesla` | Yes | Yes | API/feed / browser | API/feed |
 | `thehub` | Yes | No | API/feed | API/feed |
 | `tiktok` | Yes | No | API/feed | API/feed |
+| `traffit` | Yes | No | API/feed | API/feed |
 | `uber` | Yes | No | API/feed | API/feed |
 | `wanted` | Yes | Yes | API/feed | API/feed |
 | `wantedly` | Yes | No | API/feed | API/feed |
