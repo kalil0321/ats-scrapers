@@ -114,7 +114,23 @@ def _parse_employment_type(raw: str | None) -> EmploymentType | None:
     return None
 
 
-def _node_text_without_labels(node: Node) -> str:
+def _node_text_without_labels(node: Node, *, preserve_blocks: bool = False) -> str:
+    if preserve_blocks:
+        blocks: list[str] = []
+        for child in node.children:
+            if isinstance(child, str):
+                txt = collapse(child)
+                if txt:
+                    blocks.append(txt)
+                continue
+            cls = (child.attrs.get("class") or "").lower().split()
+            if "label" in cls or "its-u-visually-hidden" in cls or child.tag in ("script", "style"):
+                continue
+            txt = child.text().strip()
+            if txt:
+                blocks.append(txt)
+        return "\n\n".join(blocks)
+
     parts: list[str] = []
 
     def _visit(cur: Node | str) -> None:
@@ -228,13 +244,16 @@ class EployScraper(BaseScraper):
                 return []
 
             sem = asyncio.Semaphore(_DETAIL_CONCURRENCY)
+            results: list[Job | None] = [None] * len(entries)
 
-            async def _load(entry: tuple[str, str, datetime | None]) -> Job | None:
+            async def _load(idx: int, entry: tuple[str, str, datetime | None]) -> None:
                 ats_id, url, lastmod = entry
                 async with sem:
-                    return await self._fetch_posting(fetch, ats_id, url, lastmod)
+                    results[idx] = await self._fetch_posting(fetch, ats_id, url, lastmod)
 
-            results = await asyncio.gather(*(_load(e) for e in entries))
+            async with asyncio.TaskGroup() as tg:
+                for idx, entry in enumerate(entries):
+                    tg.create_task(_load(idx, entry))
         return [job for job in results if job is not None]
 
     async def _fetch_posting(
@@ -348,19 +367,27 @@ class EployScraper(BaseScraper):
         tree = parse_html(page_html)
 
         title = ""
+        has_vacancy_marker = False
         posted_label: str | None = None
         fields: dict[str, str] = {}
         description_parts: list[str] = []
 
         for node in tree.walk():
             nid = node.attrs.get("id", "")
-            if not title and (nid.endswith("h1JobTitle") or node.tag == "h1"):
+            if nid.endswith("h1JobTitle"):
+                has_vacancy_marker = True
+                cand = collapse(node.text())
+                if cand:
+                    title = cand
+            elif not title and node.tag == "h1":
                 cand = collapse(node.text())
                 if cand:
                     title = cand
             elif posted_label is None and nid.endswith("lblDatePosted"):
+                has_vacancy_marker = True
                 posted_label = collapse(node.text()) or None
             elif nid.endswith("fcVacancyDetails_ITSFields"):
+                has_vacancy_marker = True
                 for child in node.children:
                     if not isinstance(child, Node):
                         continue
@@ -373,13 +400,16 @@ class EployScraper(BaseScraper):
                     val = _node_text_without_labels(child)
                     if val and val.lower() not in _NOT_SPECIFIED:
                         fields[key] = val
-            elif include_description and nid.endswith("fcVacancyDetailsDescription_ITSFields"):
+            elif nid.endswith("fcVacancyDetailsDescription_ITSFields"):
+                has_vacancy_marker = True
+                if not include_description:
+                    continue
                 for child in node.children:
                     if not isinstance(child, Node):
                         continue
                     cid = child.attrs.get("id", "")
                     if cid.startswith(("div_VacV_", "li_VacV_")):
-                        txt = _node_text_without_labels(child)
+                        txt = _node_text_without_labels(child, preserve_blocks=True)
                         if txt and txt.lower() not in _NOT_SPECIFIED:
                             description_parts.append(txt)
                 if not description_parts:
@@ -387,7 +417,7 @@ class EployScraper(BaseScraper):
                     if full_desc:
                         description_parts.append(full_desc)
 
-        if not title:
+        if not title or not has_vacancy_marker:
             return None
 
         site_name = _extract_meta(tree, "og:site_name")
@@ -408,7 +438,7 @@ class EployScraper(BaseScraper):
             or fields.get("IndustryID")
             or None
         )
-        posted_at = _parse_uk_date(fields.get("DatePosted") or posted_label) or lastmod
+        posted_at = _parse_uk_date(fields.get("DatePosted") or posted_label)
         deadline = _parse_uk_date(fields.get("AdvertisingEndDate") or fields.get("ClosingDate"))
 
         description: str | None = None
