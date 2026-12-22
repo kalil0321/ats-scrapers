@@ -199,6 +199,10 @@ class SolidesScraper(BaseScraper):
                         seen.add(job.ats_id)
                         jobs.append(job)
                 total_pages = int(payload.get("totalPages") or 1)
+                if total_pages > _MAX_PAGES:
+                    raise ScraperError(
+                        f"Sólides Vagas ({self.slug}) has {total_pages} pages, exceeding limit {_MAX_PAGES}"
+                    )
                 if page >= total_pages:
                     break
                 page += 1
@@ -244,12 +248,19 @@ class SolidesScraper(BaseScraper):
         if item.get("isDisabled") is True or item.get("isHiddenJob") is True:
             raise PostingClosedError(f"Sólides vacancy {job.ats_id!r} is closed")
 
-        parsed = self._parse_vacancy(item, include_description=True)
+        try:
+            parsed = self._parse_vacancy(item, include_description=True)
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise response_error("Sólides", url, response, reason="a malformed vacancy") from exc
         if parsed is None:
             raise response_error("Sólides", url, response, reason="a malformed vacancy")
         if job.company:
             parsed.company = job.company
-        return with_known(parsed, job, stated=stated_pay(parsed))
+        stated = stated_pay(parsed)
+        raw_sal = item.get("salary")
+        if isinstance(raw_sal, dict) and raw_sal.get("showRangeToApplicant") is False:
+            stated |= {"salary_min", "salary_max", "salary_currency", "salary_period", "salary_summary"}
+        return with_known(parsed, job, stated=stated)
 
     def _parse_vacancy(self, item: dict[str, Any], *, include_description: bool) -> Job | None:
         if item.get("isDisabled") is True or item.get("isHiddenJob") is True:
