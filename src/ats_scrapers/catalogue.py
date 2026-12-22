@@ -65,6 +65,7 @@ _NAMED = frozenset(
         "eightfold",
         "emply",
         "eploy",
+        "factorial",
         "feishu_hire",
         "greenhouse",
         "greeting",

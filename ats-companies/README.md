@@ -54,6 +54,7 @@ carry (`locale` and `country` for Phenom, `domain` for Eightfold).
 | eightfold | `https://<slug>.eightfold.ai/careers` |
 | emply | `https://<slug>.career.emply.com` |
 | eploy | `https://<slug>.eploy.net` |
+| factorial | `https://<slug>.factorial.com` |
 | gem | `https://jobs.gem.com/<slug>` |
 | gr8people | `https://<site host>` (the slug is this address) |
 | greenhouse | `https://job-boards.greenhouse.io/<slug>` |

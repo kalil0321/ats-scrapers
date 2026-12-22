@@ -119,6 +119,12 @@ RESOLVES = [
         ATSType.EPLOY,
         "cardiffuniweb",
     ),
+    ("https://4rooks.factorial.com", ATSType.FACTORIAL, "4rooks"),
+    (
+        "https://aebgroup.eu4.factorialhr.com/job_posting/future-opportunities-chile-243314",
+        ATSType.FACTORIAL,
+        "aebgroup",
+    ),
     ("https://apply.clearcompany.com/avifoodsystems", ATSType.CLEARCOMPANY, "avifoodsystems"),
     (
         "https://apply.clearcompany.com/peopleinc-fr?jobId=dc63d201-4976-93f9-e3a0-27b849fc30d3",
