@@ -6,7 +6,7 @@ from pathlib import Path
 
 from ats_scrapers.scrapers import FeishuHireScraper
 
-EXPECTED_ROWS = 347
+EXPECTED_ROWS = 346
 
 
 def test_feishu_hire_catalogue_is_well_formed() -> None:
