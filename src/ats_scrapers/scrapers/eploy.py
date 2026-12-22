@@ -114,39 +114,22 @@ def _parse_employment_type(raw: str | None) -> EmploymentType | None:
     return None
 
 
+def _strip_labels(node: Node) -> Node:
+    clean = Node(node.tag, node.attrs)
+    for child in node.children:
+        if isinstance(child, str):
+            clean.children.append(child)
+            continue
+        cls = (child.attrs.get("class") or "").lower().split()
+        if "label" in cls or "its-u-visually-hidden" in cls or child.tag in ("script", "style"):
+            continue
+        clean.children.append(_strip_labels(child))
+    return clean
+
+
 def _node_text_without_labels(node: Node, *, preserve_blocks: bool = False) -> str:
-    if preserve_blocks:
-        blocks: list[str] = []
-        for child in node.children:
-            if isinstance(child, str):
-                txt = collapse(child)
-                if txt:
-                    blocks.append(txt)
-                continue
-            cls = (child.attrs.get("class") or "").lower().split()
-            if "label" in cls or "its-u-visually-hidden" in cls or child.tag in ("script", "style"):
-                continue
-            txt = child.text().strip()
-            if txt:
-                blocks.append(txt)
-        return "\n\n".join(blocks)
-
-    parts: list[str] = []
-
-    def _visit(cur: Node | str) -> None:
-        if isinstance(cur, str):
-            parts.append(cur)
-            return
-        cls = (cur.attrs.get("class") or "").lower().split()
-        if "label" in cls or "its-u-visually-hidden" in cls:
-            return
-        if cur.tag in ("script", "style"):
-            return
-        for child in cur.children:
-            _visit(child)
-
-    _visit(node)
-    return collapse("".join(parts))
+    cleaned = _strip_labels(node)
+    return cleaned.lines() if preserve_blocks else cleaned.text()
 
 
 def _extract_meta(tree: Node, prop: str) -> str | None:
@@ -243,17 +226,24 @@ class EployScraper(BaseScraper):
             if not entries:
                 return []
 
-            sem = asyncio.Semaphore(_DETAIL_CONCURRENCY)
             results: list[Job | None] = [None] * len(entries)
+            pending = iter(enumerate(entries))
 
-            async def _load(idx: int, entry: tuple[str, str, datetime | None]) -> None:
-                ats_id, url, lastmod = entry
-                async with sem:
+            async def _worker() -> None:
+                for idx, entry in pending:
+                    ats_id, url, lastmod = entry
                     results[idx] = await self._fetch_posting(fetch, ats_id, url, lastmod)
 
-            async with asyncio.TaskGroup() as tg:
-                for idx, entry in enumerate(entries):
-                    tg.create_task(_load(idx, entry))
+            workers = [
+                asyncio.ensure_future(_worker())
+                for _ in range(min(_DETAIL_CONCURRENCY, len(entries)))
+            ]
+            try:
+                await asyncio.gather(*workers)
+            finally:
+                for task in workers:
+                    task.cancel()
+                await asyncio.gather(*workers, return_exceptions=True)
         return [job for job in results if job is not None]
 
     async def _fetch_posting(
@@ -270,7 +260,7 @@ class EployScraper(BaseScraper):
             loc = response.headers.get("location", "")
             if _CLOSED_LOCATION_RE.search(loc):
                 return None
-            return None
+            raise ScraperError(f"Eploy ({self.host}) redirected {url} unexpectedly to {loc!r}")
         return self._parse_posting_html(
             response.text,
             ats_id=ats_id,
