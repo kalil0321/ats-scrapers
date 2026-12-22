@@ -150,6 +150,8 @@ class ATSType(StrEnum):
     RIPPLING = "rippling"
     SMARTRECRUITERS = "smartrecruiters"
     SOFTGARDEN = "softgarden"
+    # Sólides Vagas career portals ({slug}.vagas.solides.com.br).
+    SOLIDES = "solides"
     SUCCESSFACTORS = "successfactors"
     TALENTIO = "talentio"
     # Traffit public job-post feeds ({tenant}.traffit.com).

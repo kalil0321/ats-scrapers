@@ -90,6 +90,7 @@ _NAMED = frozenset(
         "reachmee",
         "recruiterflow",
         "softgarden",
+        "solides",
         "successfactors",
         "talentbrew",
         "talentio",
