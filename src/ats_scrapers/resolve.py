@@ -445,6 +445,15 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
             return None
         return ResolvedCareersUrl(ATSType.FACTORIAL, slug)
 
+    if host in ("careers.jobscore.com", "www.jobscore.com", "jobscore.com"):
+        from ats_scrapers.scrapers.jobscore import parse_jobscore_slug
+
+        try:
+            slug = parse_jobscore_slug(parsed.geturl())
+        except ScraperError:
+            return None
+        return ResolvedCareersUrl(ATSType.JOBSCORE, slug)
+
     if host == "jobs.crelate.com":
         from ats_scrapers.scrapers.crelate import parse_crelate_org
 

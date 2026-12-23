@@ -7,6 +7,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- JobScore career portals (`jobscore`) via `careers.jobscore.com/jobs/{slug}/feed.json`:
+  single-request JSON feed with full descriptions, structured compensation,
+  workplace and employment types, employer websites, single-request detail
+  reads, and a seed catalogue of 238 live employers.
 - Compleo career portals (`compleo`) on `{slug}.compleo.com.br`: XML sitemap
   listing, schema.org `JobPosting` JSON-LD extraction (with employer websites
   and Brazilian Portuguese contract types), and a seed catalogue of 16 live

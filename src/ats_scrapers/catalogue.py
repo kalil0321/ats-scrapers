@@ -77,6 +77,7 @@ _NAMED = frozenset(
         "homerun",
         "isolved_hire",
         "jibe",
+        "jobscore",
         "jobtoolz",
         "jobvite",
         "keka",

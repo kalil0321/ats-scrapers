@@ -144,6 +144,12 @@ RESOLVES = [
         ATSType.CRELATE,
         "cerecore",
     ),
+    ("https://careers.jobscore.com/careers/6amcc", ATSType.JOBSCORE, "6amcc"),
+    (
+        "https://careers.jobscore.com/careers/6amcc/jobs/rehab-coordinator-specialist-a3a4sLhOnnpPDZCxBZSzOX",
+        ATSType.JOBSCORE,
+        "6amcc",
+    ),
     ("https://apply.clearcompany.com/avifoodsystems", ATSType.CLEARCOMPANY, "avifoodsystems"),
     (
         "https://apply.clearcompany.com/peopleinc-fr?jobId=dc63d201-4976-93f9-e3a0-27b849fc30d3",
