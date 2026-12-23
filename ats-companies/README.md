@@ -67,6 +67,7 @@ carry (`locale` and `country` for Phenom, `domain` for Eightfold).
 | homerun | `https://<slug>.homerun.co` or the employer's own career site (the slug is the Homerun name) |
 | icims | `https://careers-<slug>.icims.com` |
 | jazzhr | `https://<slug>.applytojob.com` |
+| jobscore | `https://careers.jobscore.com/careers/<slug>` |
 | jobtoolz | `https://<site host>` (the slug is the host; for `<tenant>.jobtoolz.com` it is the tenant) |
 | join_com | `https://join.com/companies/<slug>` |
 | lever | `https://jobs.lever.co/<slug>` |

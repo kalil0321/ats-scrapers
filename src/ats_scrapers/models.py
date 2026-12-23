@@ -123,6 +123,8 @@ class ATSType(StrEnum):
     ISOLVED_HIRE = "isolved_hire"
     # iCIMS career sites (formerly Jibe) on the employer's own domain.
     JIBE = "jibe"
+    # JobScore career portals (careers.jobscore.com/careers/{slug}).
+    JOBSCORE = "jobscore"
     # Jobtoolz career sites (own domains and {tenant}.jobtoolz.com).
     JOBTOOLZ = "jobtoolz"
     JOBVITE = "jobvite"
