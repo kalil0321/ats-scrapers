@@ -29,6 +29,9 @@ def _fast_retries(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _listing_only(**kwargs: object) -> BuiltInScraper:
+    """A scraper that reads no job page and, unless given pacers, paces no page."""
+    routes = kwargs.get("proxies") or [None]
+    kwargs.setdefault("pacers", [None] * len(routes))  # type: ignore[arg-type]
     return BuiltInScraper("any", include_descriptions=False, **kwargs)  # type: ignore[arg-type]
 
 
@@ -1145,6 +1148,7 @@ def test_a_listing_reader_refused_through_httpcloak_moves_to_a_spare_route(
 
     monkeypatch.setattr(bi, "MAX_RETRIES", 3)
     monkeypatch.setattr(bi, "RETRY_BASE_DELAY", 5.0)
+    monkeypatch.setattr(bi, "DETAIL_RATE", 1e9)  # the spare's pacer
     sleeps = _listing_sleeps(monkeypatch)
 
     def answer(page: int, proxy: str | None) -> tuple[int, str]:
@@ -1193,6 +1197,63 @@ def test_a_listing_reader_never_moves_to_another_reader_s_route(monkeypatch) -> 
     assert sleeps == [5.0]
 
 
+class _RecordingPacer:
+    """Gives every start at once and records it."""
+
+    def __init__(self) -> None:
+        self.started: list[str] = []
+
+    def expected_wait(self, url: str) -> float:
+        return 0.0
+
+    async def wait(self, url: str, *, timeout: float | None = None) -> None:
+        self.started.append(url)
+
+    def wait_sync(self, url: str, *, timeout: float | None = None) -> None:
+        self.started.append(url)
+
+
+def test_listing_and_job_pages_of_a_route_share_its_pacer(httpx_mock, monkeypatch) -> None:
+    listing = "https://builtin.com/jobs?pageSize=25&page=1"
+    httpx_mock.add_response(url=listing, text=_listing_html([_item(position=1, job_id=1, name="Job 1")]))
+    pacer = _RecordingPacer()
+    scraper = _listing_only(proxies=["http://route-1:8080"], pacers=[pacer], max_pages=1)
+
+    scraper.fetch()
+    monkeypatch.setattr(scraper, "_get_sync", lambda url, index: (200, "page"))
+    scraper._job_page("https://builtin.com/job/a/1")
+
+    assert pacer.started == [listing, "https://builtin.com/job/a/1"]
+
+
+def test_a_listing_page_through_httpcloak_waits_for_the_pacer_of_its_route(monkeypatch) -> None:
+    import ats_scrapers.scrapers.builtin as bi
+
+    monkeypatch.setattr(bi, "MAX_RETRIES", 3)
+    _listing_sleeps(monkeypatch)
+
+    def answer(page: int, proxy: str | None) -> tuple[int, str]:
+        if proxy == "http://route-1:8080" and page == 2:
+            return 429, ""
+        return 200, _PAGES[page]
+
+    _httpcloak(monkeypatch, answer)
+    own, spare = _RecordingPacer(), _RecordingPacer()
+    monkeypatch.setattr(bi, "HostPacer", lambda *args, **kwargs: spare)
+    scraper = _listing_only(proxies=["http://route-1:8080"], pacers=[own], max_pages=3)
+    scraper.retry_routes = ["http://spare:8080"]
+    scraper._use_httpcloak = True
+
+    scraper.fetch()
+
+    def pages(pacer: _RecordingPacer) -> list[int]:
+        return [int(url.rsplit("=", 1)[1]) for url in pacer.started]
+
+    # The refused page goes again through the spare route at the spare's pace.
+    assert pages(own) == [1, 2]
+    assert pages(spare) == [2, 3]
+
+
 def test_fetch_stream_hands_on_each_job_once_and_reads_no_job_page(httpx_mock) -> None:
     import json as json_
 
@@ -1220,7 +1281,7 @@ def test_fetch_stream_hands_on_each_job_once_and_reads_no_job_page(httpx_mock) -
     )
 
     async def collect() -> list[Job]:
-        return [job async for job in BuiltInScraper("any").fetch_stream()]
+        return [job async for job in BuiltInScraper("any", pacers=[None]).fetch_stream()]
 
     import asyncio
 
