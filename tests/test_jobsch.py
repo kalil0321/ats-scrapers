@@ -566,6 +566,15 @@ def test_html_fallback_prefers_original_and_preserves_nested_sections(httpx_mock
     assert scraper.get_description(job) == "Original text.\nLast paragraph."
 
 
+def test_an_outage_notice_kept_as_the_posting_is_no_description(httpx_mock) -> None:
+    notice = "<p>Due to maintenance, our service is currently suspended.</p><p>Request ID: aysy6S copy</p>"
+    scraper = JobsChScraper("any")
+    job = scraper._parse(_doc(job_id="detail-test", title="Analyst"))
+    httpx_mock.add_response(json={"job_id": "detail-test", "template_text": notice, "template": f"<body>{notice}</body>"})
+    httpx_mock.add_response(html=f'<div data-cy="vacancy-description">{notice}</div>')
+    assert scraper.get_description(job) is None
+
+
 def test_listing_body_needs_no_detail_request(httpx_mock) -> None:
     doc = _doc(job_id="inline", title="Tester")
     doc.update(template_text="<p>Test it.</p>")

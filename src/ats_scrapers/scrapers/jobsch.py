@@ -766,7 +766,8 @@ class JobsChScraper(BaseScraper):
             tree = parse_html(page.text)
             if job.workload_percentages is None:
                 job.workload_percentages = _page_workload(tree)
-            job.description = _extract_description(page.text, tree)
+            text = _extract_description(page.text, tree)
+            job.description = None if text and _OUTAGE_NOTICE.match(text) else text
         return ("refused" if page.status_code == 403 else "answered"), sent_at
 
     async def _fetch_page(
@@ -967,7 +968,16 @@ def _parse_iso(value: object) -> datetime | None:
         return None
 
 
+# The notice of an employer's own site, kept by jobs.ch as the posting (Leonteq).
+_OUTAGE_NOTICE = re.compile(r"Due to maintenance, our service is currently suspended\.")
+
+
 def _api_description(item: dict[str, Any]) -> str | None:
+    text = _api_text(item)
+    return None if text and _OUTAGE_NOTICE.match(text) else text
+
+
+def _api_text(item: dict[str, Any]) -> str | None:
     # Search and the multi-ID endpoint return a preview. Only the vacancy
     # endpoint normally supplies the employer's original template sections.
     body = body_text(item.get("template_text"))
