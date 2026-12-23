@@ -382,6 +382,7 @@ class JobScoreScraper(BaseScraper):
         salary_max = _minor_to_major(item.get("public_salary_maximum"))
         salary_currency: str | None = None
         salary_period: SalaryPeriod | None = None
+        salary_summary = collapse(str(item.get("formatted_public_compensation") or "")) or None
         if salary_min is not None or salary_max is not None:
             curr = collapse(str(item.get("currency_code") or "")).upper()
             if len(curr) == 3 and curr.isalpha():
@@ -400,7 +401,13 @@ class JobScoreScraper(BaseScraper):
             if isinstance(desc_raw, str) and desc_raw.strip():
                 description = parse_html(desc_raw).lines()[:25_000] or None
 
-        stated: set[str] = set()
+        stated: set[str] = {
+            "salary_min",
+            "salary_max",
+            "salary_currency",
+            "salary_period",
+            "salary_summary",
+        }
         if emp_stated:
             stated.add("employment_type")
         if wp_stated:
@@ -439,6 +446,7 @@ class JobScoreScraper(BaseScraper):
                 salary_max=salary_max,
                 salary_currency=salary_currency,
                 salary_period=salary_period,
+                salary_summary=salary_summary,
                 posted_at=posted_at,
                 source_updated_at=source_updated_at,
                 description=description,

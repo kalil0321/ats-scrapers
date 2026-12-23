@@ -167,3 +167,44 @@ def test_get_details_and_description_contracts() -> None:
         scraper.get_details(stub)
     assert raised.value.status_code == 503
     assert scraper.get_description(stub) is None
+
+
+def test_get_details_replaces_stale_compensation_fields() -> None:
+    updated_feed = {
+        "company_name": "6am CoreCollective",
+        "jobs": [
+            {
+                "id": "a3a4sLhOnnpPDZCxBZSzOX",
+                "title": "Rehab Coordinator Specialist",
+                "detail_url": "https://careers.jobscore.com/careers/6amcc/jobs/rehab-a3a4sLhOnnpPDZCxBZSzOX",
+                "public_salary_minimum": 1705,
+                "public_salary_maximum": None,
+                "public_compensation_interval": "per hour",
+                "currency_code": "USD",
+                "formatted_public_compensation": "$17.05 per hour",
+                "description": "<p>Updated pay.</p>",
+            }
+        ],
+    }
+    scraper = JobScoreScraper("6amcc")
+    scraper.transport = httpx.MockTransport(
+        lambda req: httpx.Response(200, text=json.dumps(updated_feed), request=req)
+    )
+    stale = Job(
+        url="https://careers.jobscore.com/careers/6amcc/jobs/rehab-a3a4sLhOnnpPDZCxBZSzOX",
+        title="Rehab Coordinator Specialist",
+        company="6am CoreCollective",
+        ats_type=ATSType.JOBSCORE,
+        ats_id="a3a4sLhOnnpPDZCxBZSzOX",
+        salary_min=40000.0,
+        salary_max=50000.0,
+        salary_currency="USD",
+        salary_period="YEAR",
+        salary_summary="From $40,000 to $50,000 per year",
+    )
+    refreshed = scraper.get_details(stale)
+    assert refreshed.salary_min == 17.05
+    assert refreshed.salary_max is None
+    assert refreshed.salary_currency == "USD"
+    assert refreshed.salary_period == "HOUR"
+    assert refreshed.salary_summary == "$17.05 per hour"
