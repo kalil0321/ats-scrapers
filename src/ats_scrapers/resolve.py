@@ -398,6 +398,15 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
             return None
         return ResolvedCareersUrl(ATSType.SOLIDES, slug)
 
+    if host.endswith(".compleo.com.br"):
+        from ats_scrapers.scrapers.compleo import parse_compleo_slug
+
+        try:
+            slug = parse_compleo_slug(parsed.geturl())
+        except ScraperError:
+            return None
+        return ResolvedCareersUrl(ATSType.COMPLEO, slug)
+
     if host.endswith(".easycruit.com"):
         from ats_scrapers.scrapers.easycruit import parse_easycruit_tenant
 

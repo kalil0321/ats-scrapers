@@ -37,6 +37,7 @@ from ats_scrapers.scrapers.careerplug import CareerPlugScraper
 from ats_scrapers.scrapers.catsone import CatsOneScraper
 from ats_scrapers.scrapers.clearcompany import ClearCompanyScraper
 from ats_scrapers.scrapers.comeet import ComeetScraper
+from ats_scrapers.scrapers.compleo import CompleoScraper
 from ats_scrapers.scrapers.concludis import ConcludisScraper
 from ats_scrapers.scrapers.cornerstone import CornerstoneScraper
 from ats_scrapers.scrapers.coveto import CovetoScraper
@@ -181,6 +182,7 @@ __all__ = [
     "CatsOneScraper",
     "ClearCompanyScraper",
     "ComeetScraper",
+    "CompleoScraper",
     "ConcludisScraper",
     "CornerstoneScraper",
     "CovetoScraper",

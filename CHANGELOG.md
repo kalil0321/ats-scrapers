@@ -7,6 +7,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- Compleo career portals (`compleo`) on `{slug}.compleo.com.br`: XML sitemap
+  listing, schema.org `JobPosting` JSON-LD extraction (with employer websites
+  and Brazilian Portuguese contract types), and a seed catalogue of 16 live
+  employers.
 - Visma EasyCruit career portals (`easycruit`) on `{tenant}.easycruit.com`:
   public XML vacancy feed (`/export/xml/vacancy/list.xml`) with single-vacancy
   XML descriptions (`/export/xml/vacancy/{id}.xml`), multilingual version

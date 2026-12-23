@@ -56,6 +56,7 @@ _NAMED = frozenset(
         "catsone",
         "clearcompany",
         "comeet",
+        "compleo",
         "concludis",
         "cornerstone",
         "coveto",
