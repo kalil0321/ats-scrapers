@@ -32,7 +32,7 @@ NOT_WEBSITES = frozenset({
     "hiretrue-prod.com", "hiretrue.co", "hiringthing.com", "homerun.co",
     "icims.com", "isolvedhire.com", "jazzhr.com", "jobscore.com", "jobvite.com", "join.com", "kallidusrecruit.com", "lever.co", "manatal.com",
     "myworkdayjobs.com", "myworkdaysite.com", "neogov.com", "newtonsoftware.com", "oraclecloud.com", "pageuppeople.com", "paycomonline.net",
-    "paradox.ai", "paycor.com", "paylocity.com", "peopleadmin.com", "personio.com", "personio.de", "phenompeople.com", "pinpointhq.com",
+    "paradox.ai", "paycor.com", "paylocity.com", "peopleadmin.com", "personio.com", "personio.de", "phenompeople.com", "pinpointhq.com", "quickin.io",
     "recruitee.com", "recruitingbypaycor.com", "recruiterflow.com", "refline.ch", "rippling.com", "sapsf.com", "sapsf.eu", "smartrecruiters.com", "softgarden.de",
     "softgarden.io", "solides.com.br", "solides.jobs", "successfactors.com", "successfactors.eu", "taleo.net", "teamtailor.com", "traffit.com",
     "ultipro.com", "workable.com", "workday.com", "zohorecruit.com", "zohorecruit.eu",

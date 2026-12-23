@@ -160,6 +160,8 @@ class ATSType(StrEnum):
     PERSONIO = "personio"
     PHENOM = "phenom"
     PINPOINT = "pinpoint"
+    # Quickin career portals (jobs.quickin.io/{slug}).
+    QUICKIN = "quickin"
     RECRUITERBOX = "recruiterbox"
     # Refline Swiss/DACH career portals on apply.refline.ch (single-source sitemap).
     REFLINE = "refline"

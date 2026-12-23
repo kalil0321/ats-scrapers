@@ -112,6 +112,7 @@ from ats_scrapers.scrapers.phenom import PhenomScraper
 from ats_scrapers.scrapers.pingan import PingAnScraper
 from ats_scrapers.scrapers.pinpoint import PinpointScraper
 from ats_scrapers.scrapers.programathor import ProgramathorScraper
+from ats_scrapers.scrapers.quickin import QuickinScraper
 from ats_scrapers.scrapers.reachmee import ReachMeeScraper
 from ats_scrapers.scrapers.recruitee import RecruiteeScraper
 from ats_scrapers.scrapers.recruiterbox import RecruiterboxScraper
@@ -259,6 +260,7 @@ __all__ = [
     "PingAnScraper",
     "PinpointScraper",
     "ProgramathorScraper",
+    "QuickinScraper",
     "ReachMeeScraper",
     "RecruiteeScraper",
     "RecruiterboxScraper",
