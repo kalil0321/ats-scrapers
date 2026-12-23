@@ -70,6 +70,7 @@ carry (`locale` and `country` for Phenom, `domain` for Eightfold).
 | jobscore | `https://careers.jobscore.com/careers/<slug>` |
 | jobtoolz | `https://<site host>` (the slug is the host; for `<tenant>.jobtoolz.com` it is the tenant) |
 | join_com | `https://join.com/companies/<slug>` |
+| kallidus | `https://<slug>.kallidusrecruit.com` |
 | lever | `https://jobs.lever.co/<slug>` |
 | mercor | seed file only — Mercor exposes no per-company endpoint |
 | moka | `https://app.mokahr.com/social-recruitment/<slug>/<site_id>` |

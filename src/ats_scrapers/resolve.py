@@ -463,6 +463,15 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
             return None
         return ResolvedCareersUrl(ATSType.CRELATE, org)
 
+    if host.endswith(".kallidusrecruit.com"):
+        from ats_scrapers.scrapers.kallidus import parse_kallidus_tenant
+
+        try:
+            tenant = parse_kallidus_tenant(parsed.geturl())
+        except ScraperError:
+            return None
+        return ResolvedCareersUrl(ATSType.KALLIDUS, tenant)
+
     if host in _PATH_HOSTS:
         slug = _first_path_segment(parsed)
         if slug and _SLUG_RE.match(slug):

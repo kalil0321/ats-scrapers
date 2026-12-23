@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 # board, so ``global_id`` carries that board.
 TENANT_SCOPED_ATS = frozenset({
     "avature", "bamboohr", "beisen", "cornerstone", "easycruit", "eightfold", "eploy", "icims",
-    "jobvite", "personio", "phenom", "recruiterflow", "successfactors", "taleo", "traffit",
+    "jobvite", "kallidus", "personio", "phenom", "recruiterflow", "successfactors", "taleo", "traffit",
 })
 
 

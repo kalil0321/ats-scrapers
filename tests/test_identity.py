@@ -32,6 +32,8 @@ SHARED_IDS = [
      "https://voessing.jobs.personio.com/job/2819185"),
     ("jobvite", "oZPMAfwU", "https://jobs.jobvite.com/jbs/job/oZPMAfwU",
      "https://jobs.jobvite.com/pilgrims/job/oZPMAfwU"),
+    ("kallidus", "18681", "https://bakkafrost.kallidusrecruit.com/VacancyInformation.aspx?VId=18681",
+     "https://odevo.kallidusrecruit.com/VacancyInformation.aspx?VId=18681"),
     ("recruiterflow", "235", "https://recruiterflow.com/acme/jobs/235",
      "https://recruiterflow.com/globex/jobs/235"),
     ("traffit", "178", "https://acme.traffit.com/public/an/abc",

@@ -22,7 +22,7 @@ def test_ats_type_includes_every_supported_platform() -> None:
         "darwinbox", "dayforce", "easycruit", "eightfold", "factorial", "feishu_hire", "gem", "gr8people", "greenhouse", "greeting",
         "gupy", "gusto", "harri", "herp", "higherme", "hrmos",
         "hireology", "hiretrue", "hiringthing",
-        "icims", "isolved_hire", "jibe", "jobscore", "join_com", "jobvite", "keka", "lever", "manatal", "mercor", "moka", "neogov", "oracle", "pageup", "paycom", "paycor", "paylocity",
+        "icims", "isolved_hire", "jibe", "jobscore", "join_com", "jobvite", "kallidus", "keka", "lever", "manatal", "mercor", "moka", "neogov", "oracle", "pageup", "paycom", "paycor", "paylocity",
         "peopleadmin", "personio", "phenom",
         "applicantpro", "applicantstack",
         "pinpoint", "recruiterbox", "recruiterflow", "refline", "rippling", "smartrecruiters", "softgarden", "solides",

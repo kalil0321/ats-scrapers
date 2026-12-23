@@ -84,6 +84,7 @@ from ats_scrapers.scrapers.jobscore import JobScoreScraper
 from ats_scrapers.scrapers.jobtoolz import JobtoolzScraper
 from ats_scrapers.scrapers.jobvite import JobviteScraper
 from ats_scrapers.scrapers.join_com import JoinComScraper
+from ats_scrapers.scrapers.kallidus import KallidusScraper
 from ats_scrapers.scrapers.keka import KekaScraper
 from ats_scrapers.scrapers.lever import LeverScraper
 from ats_scrapers.scrapers.magnit import MagnitScraper
@@ -230,6 +231,7 @@ __all__ = [
     "JobtoolzScraper",
     "JobviteScraper",
     "JoinComScraper",
+    "KallidusScraper",
     "KekaScraper",
     "LeverScraper",
     "MagnitScraper",

@@ -129,6 +129,8 @@ class ATSType(StrEnum):
     JOBTOOLZ = "jobtoolz"
     JOBVITE = "jobvite"
     JOIN_COM = "join_com"
+    # Kallidus Recruit career portals ({tenant}.kallidusrecruit.com).
+    KALLIDUS = "kallidus"
     KEKA = "keka"
     LEVER = "lever"
     MANATAL = "manatal"
