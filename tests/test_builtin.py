@@ -8,6 +8,7 @@ this scraper.
 
 from __future__ import annotations
 
+import html
 import re
 from datetime import UTC, datetime, timedelta
 
@@ -651,14 +652,28 @@ _POSTING = {
 }
 
 
-def _job_page(posting: dict) -> str:
+def _job_page(posting: dict, places: tuple[str, ...] = ()) -> str:
     import json
 
     return (
         '<html><head><script type="application/ld&#x2B;json">'
         f'{json.dumps({"@context": "https://schema.org", "@graph": [posting]})}'
-        "</script></head><body>Apply</body></html>"
+        f"</script></head><body>{_page_places(places)}Apply</body></html>"
     )
+
+
+def _page_places(places: tuple[str, ...]) -> str:
+    """A job page's place line, as Built In writes it."""
+    if not places:
+        return ""
+    icon = ('<div class="d-flex align-items-center"><i class="fa-regular fa-location-dot fs-xs" '
+            'aria-hidden="true"></i></div> <div class="font-barlow text-gray-03 position-relative">')
+    if len(places) == 1:
+        return f"{icon} <span>Hiring Remotely in </span> <span>{places[0]}</span> </div>"
+    cells = "".join(f"<div class='col-lg-6 px-md'>{p}</div>" for p in places)
+    title = html.escape(f"<div class='row g-xs py-sm'>{cells}</div>", quote=True)
+    return f'{icon} <span class="cursor-pointer" data-bs-toggle="tooltip" title="{title}"> {len(places)} Locations </span> </div>'
+
 
 
 def _job(job_id: int = 11) -> Job:
@@ -747,6 +762,56 @@ def test_job_page_drops_an_office_word_place(httpx_mock) -> None:
 
     assert job.locations is None or all(p.city != "Office" for p in job.locations)
     assert job.country_iso != "MZ"
+
+
+@pytest.mark.parametrize(("label", "address"), [
+    # The posting gives the place the word was read as, without the word.
+    ("Office, Machaze, Manica, MOZ", {"addressCountry": "MOZ", "addressRegion": "Manica"}),
+    ("Office, Lilongwe, Central Region, MWI",
+     {"addressCountry": "MWI", "addressLocality": "Lilongwe", "addressRegion": "Central Region"}),
+])
+def test_job_page_drops_the_place_its_posting_gives_an_office_word(httpx_mock, label, address) -> None:
+    httpx_mock.add_response(
+        url="https://builtin.com/job/planner-scheduler/11",
+        text=_job_page({**_POSTING, "jobLocation": [{"@type": "Place", "address": address}],
+                        "jobLocationType": "TELECOMMUTE"}, places=(label,)),
+    )
+    job = _job()
+
+    BuiltInScraper("any").get_description(job)
+
+    assert (job.location, job.locations, job.country_iso) == (None, None, None)
+
+
+def test_job_page_keeps_its_other_places_beside_an_office_word(httpx_mock) -> None:
+    places = [{"@type": "Place", "address": {"addressCountry": "MOZ", "addressRegion": "Manica"}},
+              {"@type": "Place", "address": {"addressCountry": "USA", "addressLocality": "San Francisco",
+                                             "addressRegion": "California"}}]
+    httpx_mock.add_response(
+        url="https://builtin.com/job/planner-scheduler/11",
+        text=_job_page({**_POSTING, "jobLocation": places},
+                       places=("Office, Machaze, Manica, MOZ", "San Francisco, CA, USA")),
+    )
+    job = _job()
+
+    read = BuiltInScraper("any").get_details(job)
+
+    assert [(p.city, p.country_iso) for p in read.locations] == [("San Francisco", "US")]
+    assert read.country_iso == "US"
+
+
+def test_job_page_keeps_a_town_the_page_names_without_an_office_word(httpx_mock) -> None:
+    lilongwe = {"addressCountry": "MWI", "addressLocality": "Lilongwe", "addressRegion": "Central Region"}
+    httpx_mock.add_response(
+        url="https://builtin.com/job/planner-scheduler/11",
+        text=_job_page({**_POSTING, "jobLocation": [{"@type": "Place", "address": lilongwe}]},
+                       places=("Lilongwe, Central Region, MWI",)),
+    )
+    job = _job()
+
+    BuiltInScraper("any").get_description(job)
+
+    assert (job.location, job.country_iso) == ("Lilongwe, Central Region, MWI", "MW")
 
 
 @pytest.mark.parametrize("remote_on", ["card", "page"])

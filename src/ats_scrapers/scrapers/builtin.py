@@ -157,6 +157,13 @@ _CARD_VALUE_RE = re.compile(
 _CARD_PLACES_RE = re.compile(r'data-bs-title="([^"]*)"')
 _TOOLTIP_PLACE_RE = re.compile(r">([^<]+)</div>")
 _PLACE_COUNT_RE = re.compile(r"\d+ Locations", re.IGNORECASE)
+# A job page shows its places after its first location icon: one in a span,
+# several in the tooltip (``title``) of an "N Locations" span.
+_PAGE_PLACES_RE = re.compile(
+    r'fa-location-dot[ "][^>]*></i>\s*</div>\s*<div[^>]*>(?P<block>.*?)</div>', re.S
+)
+_PAGE_SPAN_RE = re.compile(r"<span[^>]*>([^<]*)</span>")
+_PAGE_TOOLTIP_RE = re.compile(r'\btitle="([^"]*)"')
 _ATTENDANCE: dict[str, WorkplaceType] = {
     "in-office": "onsite", "hybrid": "hybrid", "remote": "remote",
 }
@@ -491,7 +498,7 @@ class BuiltInScraper(BaseScraper):
         posting = job_posting(page.replace("ld&#x2B;json", "ld+json"))
         if not posting:
             return None
-        _apply_posting(job, posting)
+        _apply_posting(job, posting, _page_offices(page))
         return job.description
 
     def get_details(self, job: Job) -> Job:
@@ -534,7 +541,7 @@ class BuiltInScraper(BaseScraper):
                 status_code=status, url=url, body=text,
             )
         read = job.model_copy(deep=True)
-        _apply_posting(read, posting)
+        _apply_posting(read, posting, _page_offices(text))
         return read
 
     def close(self) -> None:
@@ -1049,6 +1056,34 @@ def _office_word(place: JobLocation | None) -> bool:
     return city.strip().casefold() in _OFFICE_WORDS
 
 
+def _page_offices(page: str) -> list[tuple[str | None, frozenset[str]]]:
+    """The places a job page writes with an office word ("Office, Machaze,
+    Manica, MOZ"): each one's country and the parts after the word. The
+    page's posting gives them without the word ("Manica, MOZ")."""
+    found = _PAGE_PLACES_RE.search(page)
+    if not found:
+        return []
+    tooltip = _PAGE_TOOLTIP_RE.search(found["block"])
+    labels = (
+        _TOOLTIP_PLACE_RE.findall(html.unescape(tooltip.group(1))) if tooltip
+        else _PAGE_SPAN_RE.findall(found["block"])
+    )
+    offices = []
+    for label in (html.unescape(x).strip() for x in labels):
+        place = _card_place(label) if label else None
+        if place is not None and _office_word(place):
+            offices.append((place.country_iso, frozenset(x.strip().casefold() for x in label.split(",")[1:])))
+    return offices
+
+
+def _an_office(place: JobLocation | None, offices: list[tuple[str | None, frozenset[str]]]) -> bool:
+    """``place``, from a posting, is one of the page's ``offices`` without its word."""
+    if place is None or place.country_iso is None:
+        return False
+    parts = {x.casefold() for x in (place.city, place.region) if x}
+    return any(country == place.country_iso and parts <= words for country, words in offices)
+
+
 def _drop_fully(job: Job) -> None:
     """Takes a Fully, Valais place the card gave off a job that can be remote."""
     kept = [place for place in job.locations or [] if not _fully_remote(place)]
@@ -1067,8 +1102,11 @@ def _set_places(job: Job, places: list[JobLocation | None]) -> None:
     job.country_iso = primary_country(kept)
 
 
-def _apply_posting(job: Job, posting: dict[str, Any]) -> None:
-    """The fields a job page's ``JobPosting`` adds to its listing card."""
+def _apply_posting(
+    job: Job, posting: dict[str, Any], offices: list[tuple[str | None, frozenset[str]]] = (),
+) -> None:
+    """The fields a job page's ``JobPosting`` adds to its listing card.
+    ``offices``: the page's places written with an office word (``_page_offices``)."""
     description = _html_unescape_for_desc(posting.get("description"))
     if description:
         job.description = description
@@ -1089,7 +1127,8 @@ def _apply_posting(job: Job, posting: dict[str, Any]) -> None:
     _apply_salary(job, posting.get("baseSalary"))
     places = posting.get("jobLocation")
     places = [p for p in (places if isinstance(places, list) else [places])
-              if isinstance(p, dict) and not _office_word(_posting_place(p))]
+              if isinstance(p, dict) and not _office_word(place := _posting_place(p))
+              and not _an_office(place, offices)]
     if job.is_remote or posting.get("jobLocationType") == "TELECOMMUTE":
         places = [p for p in places if not _fully_remote(_posting_place(p))]
         _drop_fully(job)
