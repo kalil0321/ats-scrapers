@@ -156,6 +156,12 @@ RESOLVES = [
         ATSType.KALLIDUS,
         "bakkafrost",
     ),
+    ("https://jobs.quickin.io/360bpo", ATSType.QUICKIN, "360bpo"),
+    (
+        "https://jobs.quickin.io/360bpo/jobs/6b21621810d1f10013cb1a82",
+        ATSType.QUICKIN,
+        "360bpo",
+    ),
     ("https://apply.clearcompany.com/avifoodsystems", ATSType.CLEARCOMPANY, "avifoodsystems"),
     (
         "https://apply.clearcompany.com/peopleinc-fr?jobId=dc63d201-4976-93f9-e3a0-27b849fc30d3",

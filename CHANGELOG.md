@@ -7,6 +7,9 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- Quickin career portals (`quickin`) via `api.quickin.io/public`: paginated
+  JSON listing with full descriptions, workplace and contract types, employer
+  websites, single-job detail reads, and a seed catalogue of 263 live employers.
 - Kallidus Recruit career portals (`kallidus`) on `{tenant}.kallidusrecruit.com`:
   vacancy listing and schema.org `JobPosting` JSON-LD extraction (with employer
   websites, locations, and HTML fallback), plus a seed catalogue of 20 live employers.

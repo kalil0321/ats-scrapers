@@ -472,6 +472,15 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
             return None
         return ResolvedCareersUrl(ATSType.KALLIDUS, tenant)
 
+    if host == "jobs.quickin.io":
+        from ats_scrapers.scrapers.quickin import parse_quickin_slug
+
+        try:
+            slug = parse_quickin_slug(parsed.geturl())
+        except ScraperError:
+            return None
+        return ResolvedCareersUrl(ATSType.QUICKIN, slug)
+
     if host in _PATH_HOSTS:
         slug = _first_path_segment(parsed)
         if slug and _SLUG_RE.match(slug):

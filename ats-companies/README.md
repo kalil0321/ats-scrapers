@@ -85,6 +85,7 @@ carry (`locale` and `country` for Phenom, `domain` for Eightfold).
 | career_site | `https://<host>/<path of the job pages>/` (`url` is the sitemap that lists them) |
 | personio | `https://<slug>.jobs.personio.com` |
 | pinpoint | `https://<slug>.pinpointhq.com` |
+| quickin | `https://jobs.quickin.io/<slug>` |
 | reachmee | `https://webNNN.reachmee.com/ext/<instance>/<customer>/main?site=<n>&validator=<hex>&lang=<code>` (the slug is this whole address) |
 | recruitee | `https://<slug>.recruitee.com` |
 | recruiterbox | `https://<slug>.recruiterbox.com` |
