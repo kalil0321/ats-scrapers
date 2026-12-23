@@ -1226,6 +1226,32 @@ def test_listing_and_job_pages_of_a_route_share_its_pacer(httpx_mock, monkeypatc
     assert pacer.started == [listing, "https://builtin.com/job/a/1"]
 
 
+def test_a_listing_page_moved_to_a_spare_route_by_httpx_waits_for_the_spare_s_pacer(
+    httpx_mock, monkeypatch,
+) -> None:
+    import ats_scrapers.scrapers.builtin as bi
+
+    monkeypatch.setattr(bi, "MAX_RETRIES", 3)
+    pages = {p: _listing_html([_item(position=1, job_id=p, name=f"Job {p}")]) for p in (1, 2, 3)}
+    httpx_mock.add_response(url="https://builtin.com/jobs?pageSize=25&page=1", text=pages[1])
+    httpx_mock.add_response(url="https://builtin.com/jobs?pageSize=25&page=2", status_code=429)
+    httpx_mock.add_response(url="https://builtin.com/jobs?pageSize=25&page=2", text=pages[2])
+    httpx_mock.add_response(url="https://builtin.com/jobs?pageSize=25&page=3", text=pages[3])
+    own, spare = _RecordingPacer(), _RecordingPacer()
+    monkeypatch.setattr(bi, "HostPacer", lambda *args, **kwargs: spare)
+    scraper = _listing_only(proxies=["http://route-1:8080"], pacers=[own], max_pages=3)
+    scraper.retry_routes = ["http://spare:8080"]
+
+    assert sorted(j.ats_id for j in scraper.fetch()) == ["1", "2", "3"]
+
+    def started(pacer: _RecordingPacer) -> list[int]:
+        return [int(url.rsplit("=", 1)[1]) for url in pacer.started]
+
+    # The 429 moves the fetcher to the spare, whose pacer then paces its pages.
+    assert started(own) == [1, 2]
+    assert started(spare) == [2, 3]
+
+
 def test_a_listing_page_through_httpcloak_waits_for_the_pacer_of_its_route(monkeypatch) -> None:
     import ats_scrapers.scrapers.builtin as bi
 

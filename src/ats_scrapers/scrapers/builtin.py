@@ -317,20 +317,19 @@ class BuiltInScraper(BaseScraper):
         async with contextlib.AsyncExitStack() as stack:
             # A reader moves on to the spare routes only: one on another
             # reader's route would double the load there.
-            readers = [
-                (
-                    await stack.enter_async_context(self.make_fetcher(
-                        proxy=route,
-                        retries=MAX_RETRIES,
-                        retry_base_delay=RETRY_BASE_DELAY,
-                        max_retry_delay=MAX_RETRY_DELAY,
-                        routes=spares,
-                        pacer=self._pacers[index],
-                    )),
-                    [route, *spares],
-                )
-                for index, route in enumerate(self.routes)
-            ]
+            readers: list[tuple[Fetcher, list[str | None]]] = []
+            for index, route in enumerate(self.routes):
+                pacer = _ReaderPacer(self, self._pacers[index], spares)
+                fetcher = await stack.enter_async_context(self.make_fetcher(
+                    proxy=route,
+                    retries=MAX_RETRIES,
+                    retry_base_delay=RETRY_BASE_DELAY,
+                    max_retry_delay=MAX_RETRY_DELAY,
+                    routes=spares,
+                    pacer=pacer,
+                ))
+                pacer.fetcher = fetcher
+                readers.append((fetcher, [route, *spares]))
             first = await self._request_html(*readers[0], _listing_url(LISTING_PATH, 1))
             absorb(self._parse_listing(first))
             facets = _board_facets(first)
@@ -886,6 +885,32 @@ class BuiltInScraper(BaseScraper):
         if isinstance(content, bytes):
             return content.decode("utf-8", errors="replace")
         return content
+
+
+class _ReaderPacer(HostPacer):
+    """Paces each attempt of a listing reader's fetcher with the job pages of
+    the route it goes through: the reader's own, or the spare a refusal moved
+    the fetcher to."""
+
+    def __init__(
+        self, scraper: BuiltInScraper, own: HostPacer | None, spares: list[str],
+    ) -> None:
+        super().__init__(DETAIL_RATE)
+        self._scraper = scraper
+        self._own = own
+        self._spares = list(spares)
+        self.fetcher: Fetcher | None = None
+
+    async def wait(self, url: str, *, timeout: float | None = None) -> None:
+        # The fetcher's routes are its own, then the spares in this order.
+        moved = self.fetcher.route if self.fetcher is not None else 0
+        pacer = (
+            self._scraper._route_pacer(self._spares[moved - 1])
+            if 0 < moved <= len(self._spares)
+            else self._own
+        )
+        if pacer is not None:
+            await pacer.wait(url, timeout=timeout)
 
 
 def _one_group(_host: str) -> str:
