@@ -18,7 +18,7 @@ def test_ats_type_includes_every_supported_platform() -> None:
     expected = {
         # Multi-tenant ATS systems
         "adp", "applitrack", "apploi", "ashby", "avature", "beisen", "beisen_legacy", "betterteam", "bite", "careerplug", "catsone",
-        "clearcompany", "concludis", "cornerstone", "crelate",
+        "clearcompany", "compleo", "concludis", "cornerstone", "crelate",
         "darwinbox", "dayforce", "easycruit", "eightfold", "factorial", "feishu_hire", "gem", "gr8people", "greenhouse", "greeting",
         "gupy", "gusto", "harri", "herp", "higherme", "hrmos",
         "hireology", "hiretrue", "hiringthing",

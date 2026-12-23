@@ -28,7 +28,7 @@ NOT_WEBSITES = frozenset({
     # ATSs and their hosted career sites.
     "adp.com", "applicantpro.com", "applitrack.com", "applytojob.com", "ashbyhq.com", "avature.net",
     "bamboohr.com", "betterteam.com", "brassring.com", "breezy.hr", "careerplug.com", "careers-page.com", "catsone.com", "clearcompany.com",
-    "comeet.co", "comeet.com", "concludis.de", "crelate.com", "csod.com", "dayforcehcm.com", "dvinci-hr.com", "dvinci.de", "easycruit.com", "eightfold.ai", "emply.com", "eploy.net", "factorial.co", "factorial.com", "factorialhr.com", "factorialhr.de", "factorialhr.es", "factorialhr.fr", "factorialhr.it", "factorialhr.pt", "governmentjobs.com", "greenhouse.io", "gusto.com", "harri.com", "higherme.com", "hireology.com",
+    "comeet.co", "comeet.com", "compleo.com.br", "concludis.de", "crelate.com", "csod.com", "dayforcehcm.com", "dvinci-hr.com", "dvinci.de", "easycruit.com", "eightfold.ai", "emply.com", "eploy.net", "factorial.co", "factorial.com", "factorialhr.com", "factorialhr.de", "factorialhr.es", "factorialhr.fr", "factorialhr.it", "factorialhr.pt", "governmentjobs.com", "greenhouse.io", "gusto.com", "harri.com", "higherme.com", "hireology.com",
     "hiretrue-prod.com", "hiretrue.co", "hiringthing.com", "homerun.co",
     "icims.com", "isolvedhire.com", "jazzhr.com", "jobvite.com", "join.com", "lever.co", "manatal.com",
     "myworkdayjobs.com", "myworkdaysite.com", "neogov.com", "newtonsoftware.com", "oraclecloud.com", "pageuppeople.com", "paycomonline.net",

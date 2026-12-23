@@ -113,6 +113,8 @@ RESOLVES = [
     ),
     ("https://ciarama.vagas.solides.com.br", ATSType.SOLIDES, "ciarama"),
     ("https://ciarama.vagas.solides.com.br/vaga/968655", ATSType.SOLIDES, "ciarama"),
+    ("https://eneva.compleo.com.br", ATSType.COMPLEO, "eneva"),
+    ("https://eneva.compleo.com.br/Visualizar/223885", ATSType.COMPLEO, "eneva"),
     ("https://kongsberg.easycruit.com", ATSType.EASYCRUIT, "kongsberg"),
     (
         "https://kongsberg.easycruit.com/vacancy/3635537/207873",
