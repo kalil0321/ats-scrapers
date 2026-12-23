@@ -251,3 +251,40 @@ def test_get_details_clears_stale_employment_type_when_ambiguous() -> None:
     )
     enriched = scraper.get_details(stale)
     assert enriched.employment_type is None
+
+
+def test_permanent_engagement_does_not_override_part_time_or_fabricate_full_time() -> None:
+    xml_body = """<?xml version="1.0" encoding="UTF-8"?>
+    <VacancyList xmlns="urn:EasyCruit">
+      <Vacancy id="101">
+        <Versions>
+          <Version language="nb">
+            <Title>Sykepleier</Title>
+            <Location>Oslo</Location>
+            <Engagement>Fast stilling</Engagement>
+            <DailyHours>Deltid</DailyHours>
+            <Region><Country name="Norge"/></Region>
+          </Version>
+        </Versions>
+      </Vacancy>
+      <Vacancy id="102">
+        <Versions>
+          <Version language="da">
+            <Title>Elektriker</Title>
+            <Location>Aalborg</Location>
+            <Engagement>Permanent</Engagement>
+            <DailyHours/>
+            <Region><Country name="Danmark"/></Region>
+          </Version>
+        </Versions>
+      </Vacancy>
+    </VacancyList>
+    """
+    scraper = EasyCruitScraper("molde", include_descriptions=False)
+    scraper.transport = httpx.MockTransport(lambda req: httpx.Response(200, text=xml_body, request=req))
+    jobs = scraper.fetch()
+    assert len(jobs) == 2
+    assert jobs[0].employment_type == "PART_TIME"
+    assert jobs[0].country_iso == "NO"
+    assert jobs[1].employment_type is None
+    assert jobs[1].country_iso == "DK"

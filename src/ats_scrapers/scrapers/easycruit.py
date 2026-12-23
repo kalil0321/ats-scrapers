@@ -55,9 +55,47 @@ _TEMP_RE = re.compile(r"\b(?:temp(?:orary)?|vikar(?:iat)?|tijdelijk|befristet|se
 _CONTRACT_RE = re.compile(r"\b(?:contract(?:or)?|freelance|zzp|konsulent|fixed[\s-]*term)\b", re.I)
 _PART_TIME_RE = re.compile(r"\b(?:part[\s-]*time|deltid|deeltijd|teilzeit|temps\s+partiel)\b", re.I)
 _FULL_TIME_RE = re.compile(
-    r"\b(?:full[\s-]*time|heltid|fuldtid|voltijd|vollzeit|temps\s+plein|fast(?:\s+stilling)?|permanent)\b",
+    r"\b(?:full[\s-]*time|heltid|fuldtid|voltijd|vollzeit|temps\s+plein)\b",
     re.I,
 )
+_LOCALIZED_COUNTRIES: dict[str, str] = {
+    "belgië": "BE",
+    "belgie": "BE",
+    "belgique": "BE",
+    "danmark": "DK",
+    "deutschland": "DE",
+    "españa": "ES",
+    "espana": "ES",
+    "frankreich": "FR",
+    "frankrijk": "FR",
+    "frankrike": "FR",
+    "færøerne": "FO",
+    "færøyene": "FO",
+    "grønland": "GL",
+    "holland": "NL",
+    "island": "IS",
+    "ísland": "IS",
+    "italia": "IT",
+    "italien": "IT",
+    "nederland": "NL",
+    "nederlandene": "NL",
+    "norge": "NO",
+    "polska": "PL",
+    "schweiz": "CH",
+    "spania": "ES",
+    "spanien": "ES",
+    "storbritannia": "GB",
+    "storbritannien": "GB",
+    "suisse": "CH",
+    "suomi": "FI",
+    "sveits": "CH",
+    "sverige": "SE",
+    "tyskland": "DE",
+    "österreich": "AT",
+    "osterreich": "AT",
+    "østerrike": "AT",
+    "østrig": "AT",
+}
 
 
 def parse_easycruit_tenant(value: str) -> str:
@@ -153,6 +191,23 @@ def _pick_version(vacancy: ET.Element) -> ET.Element | None:
         if _child_text(ver, "Title") or _child_text(ver, "TitleHeading"):
             return ver
     return versions[0]
+
+
+def _resolve_country_iso(country_name: str | None, location: str | None) -> str | None:
+    if country_name:
+        key = collapse(country_name).casefold()
+        if key in _LOCALIZED_COUNTRIES:
+            return _LOCALIZED_COUNTRIES[key]
+        iso = label_country(country_name)
+        if iso:
+            return iso
+    if location:
+        for segment in reversed([part.strip() for part in location.split(",") if part.strip()]):
+            key = segment.casefold()
+            if key in _LOCALIZED_COUNTRIES:
+                return _LOCALIZED_COUNTRIES[key]
+        return label_country(location)
+    return None
 
 
 def _extract_region(version: ET.Element) -> tuple[str | None, str | None]:
@@ -400,7 +455,7 @@ class EasyCruitScraper(BaseScraper):
             if part and not any(part.lower() in existing.lower() for existing in location_parts):
                 location_parts.append(part)
         location = ", ".join(location_parts) if location_parts else None
-        country_iso = label_country(country_name) or label_country(location)
+        country_iso = _resolve_country_iso(country_name, location)
 
         engagement = _child_text(version, "Engagement")
         daily_hours = _child_text(version, "DailyHours")
