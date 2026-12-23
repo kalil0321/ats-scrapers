@@ -25,7 +25,7 @@ def test_ats_type_includes_every_supported_platform() -> None:
         "icims", "isolved_hire", "jibe", "jobscore", "join_com", "jobvite", "keka", "lever", "manatal", "mercor", "moka", "neogov", "oracle", "pageup", "paycom", "paycor", "paylocity",
         "peopleadmin", "personio", "phenom",
         "applicantpro", "applicantstack",
-        "pinpoint", "recruiterbox", "recruiterflow", "rippling", "smartrecruiters", "softgarden", "solides",
+        "pinpoint", "recruiterbox", "recruiterflow", "refline", "rippling", "smartrecruiters", "softgarden", "solides",
         "successfactors", "talentio", "traffit", "ukg", "workable", "workable_marketplace", "workday",
         "wintalent", "zoho_recruit", "pandape", "onlyfy", "onapply", "reachmee", "coveto",
         "rexx",
