@@ -159,6 +159,8 @@ class ATSType(StrEnum):
     PHENOM = "phenom"
     PINPOINT = "pinpoint"
     RECRUITERBOX = "recruiterbox"
+    # Refline Swiss/DACH career portals on apply.refline.ch (single-source sitemap).
+    REFLINE = "refline"
     # rexx systems job portals, on the employer's own host or a rexx one.
     REXX = "rexx"
     # Recruiterflow careers pages (recruiterflow.com/{slug}/jobs).

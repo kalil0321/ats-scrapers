@@ -7,6 +7,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- Refline Swiss/DACH career portals (`refline`) on `apply.refline.ch`:
+  single-source sharded XML sitemaps with schema.org `JobPosting` JSON-LD
+  extraction (~115 Swiss/DACH employers), language-variant deduplication,
+  employer websites, and closed-posting detection.
 - JobScore career portals (`jobscore`) via `careers.jobscore.com/jobs/{slug}/feed.json`:
   single-request JSON feed with full descriptions, structured compensation,
   workplace and employment types, employer websites, single-request detail
@@ -32,7 +36,7 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   and a seed catalogue of 63 live employers.
 - Eploy career portals (`eploy`) on `{tenant}.eploy.net`: live job list from
   `/live-jobs.xml`, full posting metadata and descriptions from each vacancy
-  page, and a seed catalogue of 90 live employers.
+  page, and a seed catalogue of 94 live employers.
 - Harri hospitality & retail ATS marketplace (`harri`) via
   `gateway.harri.com/core/api/v1/harri_search/search_jobs`: single-source
   paginated feed with coordinates, structured compensation, and per-posting
