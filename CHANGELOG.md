@@ -7,6 +7,9 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- Kallidus Recruit career portals (`kallidus`) on `{tenant}.kallidusrecruit.com`:
+  vacancy listing and schema.org `JobPosting` JSON-LD extraction (with employer
+  websites, locations, and HTML fallback), plus a seed catalogue of 20 live employers.
 - Refline Swiss/DACH career portals (`refline`) on `apply.refline.ch`:
   single-source sharded XML sitemaps with schema.org `JobPosting` JSON-LD
   extraction (~115 Swiss/DACH employers), language-variant deduplication,

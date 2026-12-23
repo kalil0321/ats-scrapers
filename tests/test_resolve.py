@@ -150,6 +150,12 @@ RESOLVES = [
         ATSType.JOBSCORE,
         "6amcc",
     ),
+    ("https://bakkafrost.kallidusrecruit.com", ATSType.KALLIDUS, "bakkafrost"),
+    (
+        "https://bakkafrost.kallidusrecruit.com/VacancyInformation.aspx?VId=18681",
+        ATSType.KALLIDUS,
+        "bakkafrost",
+    ),
     ("https://apply.clearcompany.com/avifoodsystems", ATSType.CLEARCOMPANY, "avifoodsystems"),
     (
         "https://apply.clearcompany.com/peopleinc-fr?jobId=dc63d201-4976-93f9-e3a0-27b849fc30d3",

@@ -1,6 +1,6 @@
 # Provider Description Matrix
 
-This table covers the 121 providers listed below.
+This table covers the 122 providers listed below.
 `API/feed` means the data comes from a machine-readable endpoint such as JSON,
 XML, RSS, GraphQL, or a markdown endpoint. `HTML` means the scraper parses a
 page/rendered page rather than a structured job payload.
@@ -71,6 +71,7 @@ page/rendered page rather than a structured job payload.
 | `jobtoolz` | Yes | Yes | HTML with embedded JSON | HTML, else JSON-LD (dates and place from JSON-LD) |
 | `jobsch` | Yes | When the listing lacks a body | API | Vacancy API, then the original posting HTML or its JSON-LD |
 | `join_com` | Yes | Yes | HTML | HTML |
+| `kallidus` | Yes | Yes | HTML | HTML (JSON-LD) |
 | `keka` | Yes | No | HTML bootstrap + API | API |
 | `lever` | Yes | No | API | API |
 | `magnit` | Yes | No | API | API |

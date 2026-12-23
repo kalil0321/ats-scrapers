@@ -80,6 +80,7 @@ _NAMED = frozenset(
         "jobscore",
         "jobtoolz",
         "jobvite",
+        "kallidus",
         "keka",
         "manatal",
         "neogov",
