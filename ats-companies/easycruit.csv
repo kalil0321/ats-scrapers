@@ -1,4 +1,5 @@
 name,slug,url
+Aalborg Portland A/S,aalborgportland,https://aalborgportland.easycruit.com
 Abrona,abrona,https://abrona.easycruit.com
 Advokatsamfundet,advokatsamfundet,https://advokatsamfundet.easycruit.com
 Aeres,aeres,https://aeres.easycruit.com
@@ -24,6 +25,7 @@ Bardu kommune,bardu,https://bardu.easycruit.com
 BAUHAUS & Co KB,bauhausse,https://bauhausse.easycruit.com
 Bauhaus Danmark,bauhausdk,https://bauhausdk.easycruit.com
 Bentec GmbH Drilling &,bentec,https://bentec.easycruit.com
+Bentec GmbH Drilling & Oilfield Systems,kcadeutag,https://kcadeutag.easycruit.com
 Bergen Røde Kors Sykehjem,brks,https://brks.easycruit.com
 Bjørnafjorden kommune,bjornafjorden,https://bjornafjorden.easycruit.com
 Bokn kommune Pleie- og omsorg,bokn,https://bokn.easycruit.com
@@ -38,8 +40,10 @@ Certe,certe,https://certe.easycruit.com
 Circulus,circulus,https://circulus.easycruit.com
 CNV,cnv,https://cnv.easycruit.com
 Colussi SUPPLY CHAIN,colussi,https://colussi.easycruit.com
+Conaxess Trade,conaxess,https://conaxess.easycruit.com
 Crossbridge Energy A/S,crossbridge,https://crossbridge.easycruit.com
 CSIS Security Group,csis,https://csis.easycruit.com
+Dassault Falcon Service,dfs,https://dfs.easycruit.com
 DCMR Milieudienst Rijnmond,dcmr,https://dcmr.easycruit.com
 De Alliantie,de-alliantie,https://de-alliantie.easycruit.com
 Dentons,dentons-eu,https://dentons-eu.easycruit.com
@@ -78,6 +82,7 @@ Gemeente Hellendoorn,hellendoorn,https://hellendoorn.easycruit.com
 Gemeente Het Hogeland,hethogeland,https://hethogeland.easycruit.com
 Gemeente IJsselstein Civiel en,ijsselstein,https://ijsselstein.easycruit.com
 Gemeente Lelystad Fysiek Domein,gemeentelelystad,https://gemeentelelystad.easycruit.com
+Gemeente Leusden,blnp,https://blnp.easycruit.com
 Gemeente Nieuwegein,nieuwegein,https://nieuwegein.easycruit.com
 Gemeente Noordoostpolder,noordoostpolder,https://noordoostpolder.easycruit.com
 Gemeente Noordwijk,gemeentenoordwijk,https://gemeentenoordwijk.easycruit.com
@@ -90,6 +95,7 @@ Gemeente Vlaardingen,gemeentevlaardingen,https://gemeentevlaardingen.easycruit.c
 Gemeente Vlissingen,vlissingen,https://vlissingen.easycruit.com
 Gemeente Woudenberg,woudenberg,https://woudenberg.easycruit.com
 GGD Hart voor Brabant,hetservicecentrum,https://hetservicecentrum.easycruit.com
+GGZ Friesland,ggzfriesland,https://ggzfriesland.easycruit.com
 Gjemnes kommune,gjemnes,https://gjemnes.easycruit.com
 Gjøvik kommune,gjovik,https://gjovik.easycruit.com
 Gol kommune,gol,https://gol.easycruit.com
@@ -107,6 +113,7 @@ Heim kommune,heim,https://heim.easycruit.com
 Hemsedal kommune,hemsedal,https://hemsedal.easycruit.com
 Herøy kommune Herøy miljøtjeneste,heroy-no,https://heroy-no.easycruit.com
 Het Molenduin,aloysiusstichting,https://aloysiusstichting.easycruit.com
+Histoire d'Or,histoiredor,https://histoiredor.easycruit.com
 Histoire d'Or,orovivo,https://orovivo.easycruit.com
 Hjelmeland kommune,hjelmeland,https://hjelmeland.easycruit.com
 Hol kommune,hol,https://hol.easycruit.com
@@ -115,10 +122,12 @@ Holmestrand kommune,holmestrand,https://holmestrand.easycruit.com
 Huisartsen OZL Huisartsen Spoedpost,huisartsenozl,https://huisartsenozl.easycruit.com
 HYLLESTAD KOMMUNE,hyllestad,https://hyllestad.easycruit.com
 Hå kommune,ha,https://ha.easycruit.com
+Höegh Evi,hoeghevi,https://hoeghevi.easycruit.com
 Höegh Evi Services ROHQ,hoegh,https://hoegh.easycruit.com
 Høyanger kommune Høyanger,hoyanger,https://hoyanger.easycruit.com
 IBFD,ibfd,https://ibfd.easycruit.com
 ICT,nijsmellinghe,https://nijsmellinghe.easycruit.com
+IF Metall,ifmetall,https://ifmetall.easycruit.com
 Indra Navia AS,ilico,https://ilico.easycruit.com
 Innlandet fylkeskommune,innlandet,https://innlandet.easycruit.com
 Intercel Group B.V.,intercel,https://intercel.easycruit.com
@@ -129,10 +138,13 @@ Jeugd en Gezin,ggz-nhn,https://ggz-nhn.easycruit.com
 Jeugdbescherming Rotterdam Rijnmond,jeugdzorg,https://jeugdzorg.easycruit.com
 Jevnaker kommune,jevnaker,https://jevnaker.easycruit.com
 Karvil Biler A/S,karvil,https://karvil.easycruit.com
+KC De Meerstroom,florente,https://florente.easycruit.com
+Kemkens,kemkensgroep,https://kemkensgroep.easycruit.com
 Kennemer Wonen,werkenbijkennemerwonen,https://werkenbijkennemerwonen.easycruit.com
 Kennemerhart,kennemerhart,https://kennemerhart.easycruit.com
 Kinderopvang Morgen,kinderopvangmorgen,https://kinderopvangmorgen.easycruit.com
 Kirkens Bymisjon,bymisjon,https://bymisjon.easycruit.com
+Kirkens Bymisjon,kirkensbymisjon,https://kirkensbymisjon.easycruit.com
 Kommunal,kommunal,https://kommunal.easycruit.com
 Kongsberg,kongsberg,https://kongsberg.easycruit.com
 Kongsberg kommune,kongsbergkommune,https://kongsbergkommune.easycruit.com
@@ -142,6 +154,7 @@ Kristiansund kommune,kristiansund,https://kristiansund.easycruit.com
 Krødsherad kommune,krodsherad,https://krodsherad.easycruit.com
 Kvik A/S,kvik,https://kvik.easycruit.com
 Kvinnherad kommune,kvinnherad,https://kvinnherad.easycruit.com
+LAT Nitrogen,borealis,https://borealis.easycruit.com
 LAT Nitrogen Grand-Quevilly,lat-nitrogen,https://lat-nitrogen.easycruit.com
 Learnmark Horsens,learnmark,https://learnmark.easycruit.com
 Leirfjord kommune Hjemmebasert omsorg,leirfjord,https://leirfjord.easycruit.com
