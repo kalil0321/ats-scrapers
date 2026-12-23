@@ -31,6 +31,9 @@ category. A day is about 12k jobs over the three views, under 500 pages.
 Requests go through ``httpx`` first and switch to ``httpcloak`` (TLS+h2
 impersonation, in the ``scrapers`` extra) on the first 403.
 
+Each route paces its listing pages and its job pages together: Cloudflare
+counts every request of an address against one limit.
+
 A job page refused or not answered through one route goes again at once
 through another that is not resting, and the refused route rests. A listing
 reader moves on at once to a spare route (an address of ``retry_routes``
@@ -99,12 +102,14 @@ PAGE_SIZE = 25
 DEFAULT_MAX_PAGES = 10_000 // PAGE_SIZE
 # A filter view without a place falls back to the country of the caller's IP.
 EVERY_COUNTRY = "allLocations=true"
-# One address reads about 0.7 pages a second under Cloudflare's limit: the
+# One address reads about 0.4 pages a second under Cloudflare's limit: the
 # whole catalogue takes most of a day on a single route.
 DEFAULT_MAX_SECONDS = 6 * 3600
-# Job pages a route starts each second when the caller gives no pacers. A
-# route carries several at once: a slow answer does not slow the next start.
-DETAIL_RATE = 0.7
+# Pages a route starts each second, listing and job pages together, when the
+# caller gives no pacers. Cloudflare refuses an address past about 130 pages
+# in 5 minutes. A route carries several at once: a slow answer does not slow
+# the next start.
+DETAIL_RATE = 0.38
 # A route refused (403, 429) or cut off rests this long before it carries
 # another job page, twice as long for each refusal in a row, at most
 # MAX_RETRY_DELAY.
@@ -188,9 +193,9 @@ class BuiltInScraper(BaseScraper):
       addresses of ``retry_routes`` are spares: a listing reader moves on
       to them when its route refuses a page, and job pages take them while
       every route rests.
-    - ``pacers``: one per route, pacing the job pages it starts;
-      ``get_description`` takes the route that would start first. Defaults
-      to ``DETAIL_RATE`` pages a second on each route.
+    - ``pacers``: one per route, pacing the listing and job pages it
+      starts; ``get_description`` takes the route that would start first.
+      Defaults to ``DETAIL_RATE`` pages a second on each route.
     - ``max_seconds``: time budget of the listing and job pages. Past it
       the views left unread are dropped, and the jobs left unread keep
       no description, with a warning. ``None`` reads everything.
@@ -312,19 +317,19 @@ class BuiltInScraper(BaseScraper):
         async with contextlib.AsyncExitStack() as stack:
             # A reader moves on to the spare routes only: one on another
             # reader's route would double the load there.
-            readers = [
-                (
-                    await stack.enter_async_context(self.make_fetcher(
-                        proxy=route,
-                        retries=MAX_RETRIES,
-                        retry_base_delay=RETRY_BASE_DELAY,
-                        max_retry_delay=MAX_RETRY_DELAY,
-                        routes=spares,
-                    )),
-                    [route, *spares],
-                )
-                for route in self.routes
-            ]
+            readers: list[tuple[Fetcher, list[str | None]]] = []
+            for index, route in enumerate(self.routes):
+                pacer = _ReaderPacer(self, self._pacers[index], spares)
+                fetcher = await stack.enter_async_context(self.make_fetcher(
+                    proxy=route,
+                    retries=MAX_RETRIES,
+                    retry_base_delay=RETRY_BASE_DELAY,
+                    max_retry_delay=MAX_RETRY_DELAY,
+                    routes=spares,
+                    pacer=pacer,
+                ))
+                pacer.fetcher = fetcher
+                readers.append((fetcher, [route, *spares]))
             first = await self._request_html(*readers[0], _listing_url(LISTING_PATH, 1))
             absorb(self._parse_listing(first))
             facets = _board_facets(first)
@@ -646,6 +651,13 @@ class BuiltInScraper(BaseScraper):
             self._refusals_in_a_row.append(0)
             self._waiting.append(0)
 
+    def _route_pacer(self, route: str | None) -> HostPacer | None:
+        """The pacer of ``route``'s job pages, one of ``routes`` or a spare."""
+        with self._detail_lock:
+            self._take_spares()
+            addresses = [*self.routes, *(self._spares or [])]
+        return self._pacers[addresses.index(route)] if route in addresses else None
+
     def _route(self, index: int) -> str | None:
         """Route ``index`` of the job pages: one of ``routes``, then the spares."""
         if index < len(self.routes):
@@ -833,6 +845,8 @@ class BuiltInScraper(BaseScraper):
 
         last_status: int | None = None
         for attempt in range(1, MAX_RETRIES + 1):
+            if (pacer := self._route_pacer(routes[0])) is not None:
+                await pacer.wait(url)
             text = await asyncio.to_thread(self._httpcloak_get_sync, url, routes[0])
             if isinstance(text, str):
                 return text
@@ -871,6 +885,32 @@ class BuiltInScraper(BaseScraper):
         if isinstance(content, bytes):
             return content.decode("utf-8", errors="replace")
         return content
+
+
+class _ReaderPacer(HostPacer):
+    """Paces each attempt of a listing reader's fetcher with the job pages of
+    the route it goes through: the reader's own, or the spare a refusal moved
+    the fetcher to."""
+
+    def __init__(
+        self, scraper: BuiltInScraper, own: HostPacer | None, spares: list[str],
+    ) -> None:
+        super().__init__(DETAIL_RATE)
+        self._scraper = scraper
+        self._own = own
+        self._spares = list(spares)
+        self.fetcher: Fetcher | None = None
+
+    async def wait(self, url: str, *, timeout: float | None = None) -> None:
+        # The fetcher's routes are its own, then the spares in this order.
+        moved = self.fetcher.route if self.fetcher is not None else 0
+        pacer = (
+            self._scraper._route_pacer(self._spares[moved - 1])
+            if 0 < moved <= len(self._spares)
+            else self._own
+        )
+        if pacer is not None:
+            await pacer.wait(url, timeout=timeout)
 
 
 def _one_group(_host: str) -> str:
