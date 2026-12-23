@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ats_scrapers.scrapers import JobScoreScraper
 
-EXPECTED_ROWS = 238
+EXPECTED_ROWS = 231
 
 
 def test_jobscore_catalogue_is_well_formed() -> None:

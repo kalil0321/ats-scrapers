@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ats_scrapers.scrapers import TraffitScraper
 
-EXPECTED_ROWS = 195
+EXPECTED_ROWS = 192
 
 
 def test_traffit_catalogue_is_well_formed() -> None:

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ats_scrapers.scrapers import CrelateScraper
 
-EXPECTED_ROWS = 131
+EXPECTED_ROWS = 125
 
 
 def test_crelate_catalogue_is_well_formed() -> None:

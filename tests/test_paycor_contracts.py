@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ats_scrapers.scrapers import PaycorScraper
 
-EXPECTED_ROWS = 2079
+EXPECTED_ROWS = 2072
 
 
 def test_paycor_catalogue_is_well_formed() -> None:

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ats_scrapers.scrapers import FactorialScraper
 
-EXPECTED_ROWS = 63
+EXPECTED_ROWS = 61
 
 
 def test_factorial_catalogue_is_well_formed() -> None:

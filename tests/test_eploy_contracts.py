@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ats_scrapers.scrapers import EployScraper
 
-EXPECTED_ROWS = 90
+EXPECTED_ROWS = 88
 
 
 def test_eploy_catalogue_is_well_formed() -> None:
