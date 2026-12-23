@@ -63,6 +63,7 @@ _NAMED = frozenset(
         "darwinbox",
         "dayforce",
         "dvinci",
+        "easycruit",
         "eightfold",
         "emply",
         "eploy",

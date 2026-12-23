@@ -398,6 +398,15 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
             return None
         return ResolvedCareersUrl(ATSType.SOLIDES, slug)
 
+    if host.endswith(".easycruit.com"):
+        from ats_scrapers.scrapers.easycruit import parse_easycruit_tenant
+
+        try:
+            tenant = parse_easycruit_tenant(parsed.geturl())
+        except ScraperError:
+            return None
+        return ResolvedCareersUrl(ATSType.EASYCRUIT, tenant)
+
     if host.endswith(".eploy.net"):
         from ats_scrapers.scrapers.eploy import parse_eploy_tenant
 
