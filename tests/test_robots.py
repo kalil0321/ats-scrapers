@@ -125,6 +125,22 @@ async def test_a_robots_txt_answering_a_server_error_closes_the_site_even_if_una
     assert site.rules == CLOSED
 
 
+async def test_with_rules_off_robots_txt_only_paces(httpx_mock, monkeypatch) -> None:
+    import ats_scrapers.scrapers._robots as robots
+
+    monkeypatch.setattr(robots, "OBEY_RULES", False)
+    httpx_mock.add_response(url="https://x.example.com/robots.txt", text="User-agent: *\nDisallow: /\nCrawl-delay: 5\n")
+    httpx_mock.add_response(url="https://y.example.com/robots.txt", status_code=503, is_reusable=True)
+    async with Fetcher(label="x", retries=2, retry_base_delay=0) as fetch:
+        site = await read_site(fetch, "https://x.example.com")
+        broken = await read_site(fetch, "https://y.example.com")
+
+    assert site.delay == 5.0
+    assert site.allows("https://x.example.com/job/1")
+    assert allowed(CLOSED, "https://x.example.com/job/1")
+    assert broken.rules == []
+
+
 def test_a_crawl_delay_line_ends_the_user_agents_of_its_group() -> None:
     text = "User-agent: *\nCrawl-delay: 10\n\nUser-agent: Googlebot\nDisallow: /x\n"
 
