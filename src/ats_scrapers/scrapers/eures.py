@@ -608,7 +608,10 @@ class EuresScraper(BaseScraper):
                     lost.append(_Lost(base))
                 return None
 
-        payload = await self._search(fetcher, sem, base=base, page=1)
+        # Lost slices are read again after the crawl; the opening query is
+        # not, so a failure there ends the whole run.
+        search = self._search if base else self._search_with_rest
+        payload = await search(fetcher, sem, base=base, page=1)
         total = int(payload.get("numberRecords") or 0)
         if not base:
             self._announced = total
@@ -691,7 +694,7 @@ class EuresScraper(BaseScraper):
             tasks.append(read_capped())
         await _gather_tolerant(tasks, label=dimension.name)
 
-    async def _change_page(
+    async def _search_with_rest(
         self,
         fetcher: Fetcher,
         sem: asyncio.Semaphore,
@@ -700,8 +703,8 @@ class EuresScraper(BaseScraper):
         page: int,
         size: int | None = None,
     ) -> dict[str, Any]:
-        """Give a transient failure one more chance after a rest. Unlike a
-        full crawl, a changes read has no later round for lost slices."""
+        """Give a transient failure one more chance after a rest, for a read
+        with no later round: a changes read, and the crawl's opening query."""
         try:
             return await self._search(fetcher, sem, base=base, page=page, size=size)
         except fetch_mod.RetryExhaustedError as exc:
@@ -725,7 +728,7 @@ class EuresScraper(BaseScraper):
         if split is None:
             return None
         try:
-            union = await self._change_page(
+            union = await self._search_with_rest(
                 fetcher, sem, base={**base, split.dimension.field: split.union_values()},
                 page=1, size=1,
             )
@@ -759,14 +762,14 @@ class EuresScraper(BaseScraper):
         a page boundary. A slice that fails fails the read, so that the next
         one starts from the same time.
         """
-        payload = await self._change_page(fetcher, sem, base=base, page=1)
+        payload = await self._search_with_rest(fetcher, sem, base=base, page=1)
         total = int(payload.get("numberRecords") or 0)
         facets = payload.get("facets") or {}
         split: _Split | None = None
         place = _changes_split(facets, base, total)
         deep = min(_CHANGED_PAGES_IN_A_ROW, PAGE_LIMIT) if place else PAGE_LIMIT
         if total > deep * PAGE_SIZE and _all_changed(payload.get("jvs") or [], since):
-            probe = await self._change_page(fetcher, sem, base=base, page=deep)
+            probe = await self._search_with_rest(fetcher, sem, base=base, page=deep)
             if _all_changed(probe.get("jvs") or [], since):
                 split = place or await self._checked_split(
                     fetcher, sem, base=base, facets=facets, total=total,
@@ -811,7 +814,7 @@ class EuresScraper(BaseScraper):
                 if page == PAGE_LIMIT:
                     break
                 page += 1
-                payload = await self._change_page(fetcher, sem, base=base, page=page)
+                payload = await self._search_with_rest(fetcher, sem, base=base, page=page)
             split = place
         del payload, facets
         if split is None:
@@ -876,7 +879,7 @@ class EuresScraper(BaseScraper):
             if window is not None:
                 page, size = window
                 vacancies = len({str(row.get("id")) for row in rows[first:last + 1]})
-                payload = await self._change_page(fetcher, sem, base=base, page=page, size=size)
+                payload = await self._search_with_rest(fetcher, sem, base=base, page=page, size=size)
                 items = payload.get("jvs") or []
                 await absorb([item for item in items if _modified(item) >= since])
                 held = _Reread(page, size, stamp, vacancies, first, last).holds_run(items)
@@ -918,7 +921,7 @@ class EuresScraper(BaseScraper):
                 continue
             positions: list[int] = []
             for index in range(start, stop):
-                payload = await self._change_page(
+                payload = await self._search_with_rest(
                     fetcher, sem, base=base, page=index + 1, size=size,
                 )
                 items = payload.get("jvs") or []
