@@ -110,6 +110,8 @@ _LOC = re.compile(rf"{_LOC_TAG}\s*(?:<!\[CDATA\[)?\s*([^<\]\s]+)")
 _URL = re.compile(rf"<{_NS}url{_ATTRS}>(.*?)</{_NS}url>", re.DOTALL)
 _SITEMAP = re.compile(rf"<{_NS}sitemap{_ATTRS}>(.*?)</{_NS}sitemap>", re.DOTALL)
 _LASTMOD = re.compile(rf"<{_NS}lastmod{_ATTRS}>\s*([^<\s]+)\s*</{_NS}lastmod>")
+# Some plugins sign their sitemaps in a comment after the last tag.
+_AFTER_ROOT = r"\s*(?:<!--[^>]*-->\s*)*"
 # Each root's entries: every opening tag must start an entry that is read.
 _ENTRIES = {
     "urlset": (re.compile(rf"<{_NS}url(?=[\s>])"), _URL),
@@ -467,7 +469,9 @@ class SitemapPostingScraper(BaseScraper):
             raise CompanyNotFoundError(f"{self.source} site {self.company_slug}: {url} redirects elsewhere")
         text = response.text
         for found in (root,) if root else ("sitemapindex", "urlset"):
-            if re.search(rf"<{_NS}{found}\b", text) and re.search(rf"</{_NS}{found}>\s*$", text):
+            if re.search(rf"<{_NS}{found}\b", text) and re.search(
+                rf"</{_NS}{found}>{_AFTER_ROOT}$", text,
+            ):
                 opening, entry = _ENTRIES[found]
                 # An entry left unread would report its postings closed.
                 if len(opening.findall(text)) != len(entry.findall(text)):
