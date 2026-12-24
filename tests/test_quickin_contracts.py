@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ats_scrapers.scrapers import QuickinScraper
 
-EXPECTED_ROWS = 263
+EXPECTED_ROWS = 267
 
 
 def test_quickin_catalogue_is_well_formed() -> None:

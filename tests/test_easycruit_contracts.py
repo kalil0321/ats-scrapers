@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ats_scrapers.scrapers import EasyCruitScraper
 
-EXPECTED_ROWS = 267
+EXPECTED_ROWS = 277
 
 
 def test_easycruit_catalogue_is_well_formed() -> None:

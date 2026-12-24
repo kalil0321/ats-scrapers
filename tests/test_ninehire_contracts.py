@@ -11,7 +11,7 @@ def test_ninehire_catalog_contains_only_selected_direct_employers() -> None:
     ) as handle:
         rows = list(csv.DictReader(handle))
 
-    assert len(rows) == 90
+    assert len(rows) == 98
     assert len({row["slug"] for row in rows}) == len(rows)
     assert len({row["url"] for row in rows}) == len(rows)
     assert all(row["name"].strip() for row in rows)

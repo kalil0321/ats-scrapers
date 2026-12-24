@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ats_scrapers.scrapers import NeogovScraper
 
-EXPECTED_ROWS = 1586
+EXPECTED_ROWS = 1590
 
 
 def test_neogov_catalogue_is_well_formed() -> None:
