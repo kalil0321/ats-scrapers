@@ -319,6 +319,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Fixed
 
+- Sitemap readers accept a sitemap signed in a comment after its last tag, as
+  WordPress plugins write it.
 - Sitemap readers pick up a pay range given on `baseSalary` when its nested
   `value` gives only the pay period.
 - EURES can now read more than 10,000 changed vacancies in a single region.
