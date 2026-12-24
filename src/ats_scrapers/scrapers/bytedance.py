@@ -45,7 +45,8 @@ if TYPE_CHECKING:
     from ats_scrapers.fetch import Fetcher
 
 API_URL = "https://jobs.bytedance.com/api/v1/public/supplier/search/job/posts"
-PAGE_SIZE = 100
+# Larger than either list: one request reads it whole, so its count cannot change between pages.
+PAGE_SIZE = 5000
 MAX_RETRIES = 4
 MAX_CATALOGUE_ATTEMPTS = 2
 

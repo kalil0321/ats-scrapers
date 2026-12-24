@@ -38,6 +38,15 @@ def test_registered_with_its_own_endpoint_and_headers(httpx_mock) -> None:
     ]
 
 
+def test_a_list_of_todays_size_is_read_in_one_request(httpx_mock) -> None:
+    httpx_mock.add_response(url=API_URL, json=_page(0, 3600, 3600))
+
+    jobs = TikTokScraper("tiktok").fetch()
+
+    assert len({j.ats_id for j in jobs}) == 3600
+    assert [json.loads(r.content)["limit"] for r in httpx_mock.get_requests()] == [PAGE_SIZE]
+
+
 @pytest.mark.parametrize(
     "cut",
     [
