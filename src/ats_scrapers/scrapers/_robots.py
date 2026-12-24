@@ -9,6 +9,10 @@ unreserved characters decoded.
 ``Crawl-delay`` is outside RFC 9309, but sites set it: :func:`crawl_delay`
 reads it from the same groups as the rules, and :func:`read_site` reads a
 site's robots.txt once for a run.
+
+A caller that reads robots.txt only for its ``Crawl-delay`` sets
+:data:`OBEY_RULES` to ``False``: no rule, and no unreadable robots.txt, then
+closes a page.
 """
 
 from __future__ import annotations
@@ -32,6 +36,8 @@ Rule = tuple[bool, int, str]  # (allow, length of the pattern, pattern)
 TOKEN = "ats-scrapers"
 # Every rule of a site that answers robots.txt with a server error.
 CLOSED: list[Rule] = [(False, 1, "/")]
+# Whether the rules close pages. Off, robots.txt only paces the requests.
+OBEY_RULES = True
 # Answers to a robots.txt request returned as they are: 429 and server errors
 # are tried again first.
 _ANSWERS = frozenset(range(300, 500)) - {429}
@@ -101,12 +107,12 @@ async def read_site(
     except RetryExhaustedError as exc:
         if raise_unanswered and isinstance(exc.__cause__, httpx.TransportError):
             raise
-        return SiteRobots(CLOSED)
+        return SiteRobots(CLOSED if OBEY_RULES else [])
     if 200 <= response.status_code < 300:
         text = response.text
         delay = crawl_delay(text, token, leading_delay=leading_delay)
         return SiteRobots(rules(text, token), delay, sitemaps(text))
-    if 400 <= response.status_code < 500:
+    if 400 <= response.status_code < 500 or not OBEY_RULES:
         return SiteRobots([])
     return SiteRobots(CLOSED)
 
@@ -144,7 +150,10 @@ def _chosen(text: str, token: str, *, leading_delay: bool = False) -> list[_Grou
 
 
 def allowed(found: list[Rule], url: str) -> bool:
-    """The longest matching rule decides, Allow winning a tie; no match allows."""
+    """The longest matching rule decides, Allow winning a tie; no match allows.
+    Everything is allowed while :data:`OBEY_RULES` is off."""
+    if not OBEY_RULES:
+        return True
     parts = urlsplit(url)
     path = canonical((parts.path or "/") + (f"?{parts.query}" if parts.query else ""))
     best: tuple[int, bool] | None = None
