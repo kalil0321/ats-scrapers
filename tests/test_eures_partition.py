@@ -818,6 +818,55 @@ def test_a_page_the_cdn_drops_goes_out_again_at_once_through_the_next_route(
     assert waits == []
 
 
+def test_the_opening_query_gets_another_chance_after_the_cdn_drops_every_try(
+    httpx_mock, small_pages, monkeypatch,
+) -> None:
+    vacancies = [_Vacancy(f"m{i}", "mt", "mt001") for i in range(4)]
+    portal = _FakePortal(vacancies, max_results=4)
+    dropped = [eures.fetch_mod.DEFAULT_RETRIES]
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if dropped[0]:
+            dropped[0] -= 1
+            return httpx.Response(307, text="<html>Network Error</html>")
+        return portal(request)
+
+    httpx_mock.add_callback(answer, method="POST", url=_API, is_reusable=True)
+    waits: list[float] = []
+    sleep = eures.asyncio.sleep
+
+    async def waited(seconds: float) -> None:
+        waits.append(seconds)
+        await sleep(0)
+
+    monkeypatch.setattr(eures.asyncio, "sleep", waited)
+
+    assert _ids(EuresScraper("eures").fetch()) == {v.id for v in vacancies}
+    assert waits[-1] == eures.fetch_mod.DEFAULT_MAX_RETRY_DELAY
+
+
+def test_an_opening_query_the_cdn_keeps_dropping_still_fails_the_crawl(
+    httpx_mock, small_pages, one_attempt, monkeypatch,
+) -> None:
+    sent: list[dict] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.read()))
+        return httpx.Response(307, text="<html>Network Error</html>")
+
+    httpx_mock.add_callback(answer, method="POST", url=_API, is_reusable=True)
+    sleep = eures.asyncio.sleep
+
+    async def waited(seconds: float) -> None:
+        await sleep(0)
+
+    monkeypatch.setattr(eures.asyncio, "sleep", waited)
+
+    with pytest.raises(ScraperError, match="307"):
+        EuresScraper("eures").fetch()
+    assert len(sent) == 2
+
+
 def test_a_slice_whose_page_keeps_failing_is_read_again_after_the_crawl(
     httpx_mock, small_pages, one_attempt, caplog,
 ) -> None:
