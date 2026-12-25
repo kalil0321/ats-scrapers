@@ -186,7 +186,10 @@ class PinpointScraper(BaseScraper):
         """The day each job of the feed was published, by job id. A feed that
         fails gives none: the jobs are kept without a date."""
         try:
-            feed = await fetch.get_text(FEED_TEMPLATE.format(slug=self.company_slug))
+            feed = await fetch.get_text(
+                FEED_TEMPLATE.format(slug=self.company_slug),
+                headers={"Accept": "application/rss+xml, application/xml"},
+            )
             items = ET.fromstring(feed).findall("./channel/item")
         except (ScraperError, ET.ParseError) as exc:
             logger.warning("Pinpoint (%s) feed not read: %s", self.company_slug, exc)

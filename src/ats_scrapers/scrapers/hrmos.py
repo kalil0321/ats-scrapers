@@ -119,7 +119,7 @@ class HrmosScraper(BaseScraper):
             read = self.get_details(job)
         except DetailFetchError:
             return None
-        job.posted_at = job.posted_at or read.posted_at
+        self._adopt_detail(job, read)
         return read.description
 
     def get_details(self, job: Job) -> Job:
