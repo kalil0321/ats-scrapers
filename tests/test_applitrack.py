@@ -115,9 +115,10 @@ def test_a_page_that_names_no_charset_keeps_its_accents_and_dashes(httpx_mock, c
     assert job.title == "Café Aide – Lunch"
     assert text in (job.description or "")
 
+    posting = _posting(title="Café Aide – Lunch", description=f"<p>{text}</p>").replace("'", r"\'")
     httpx_mock.add_response(
         url=str(job.url).replace("/view.asp?", "/Output.asp?"),
-        content=page.encode(charset), headers={"content-type": "text/html"},
+        content=f"document.write('{posting}');".encode(charset), headers={"content-type": "text/html"},
     )
     read = scraper.get_details(job)
     assert read.title == job.title
