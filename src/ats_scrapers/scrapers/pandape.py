@@ -546,7 +546,10 @@ class PandapeScraper(BaseScraper):
             if job.ats_id:
                 job.description = _printed_text(page, job.ats_id)
             return
-        job.description = body_text(posting.get("description"))[:25_000] or None
+        # Some postings leave their text out of the schema.org data: the page still prints it.
+        job.description = body_text(posting.get("description"))[:25_000] or (
+            _printed_text(page, job.ats_id) if job.ats_id else None
+        )
         organization = _organization(posting)
         if organization and organization.casefold() != _UNNAMED:
             job.company = organization
@@ -808,7 +811,7 @@ def _short_by_at_most(announced: int) -> int:
 
 
 def _printed_text(page_html: str, job_id: str) -> str | None:
-    """The text of a vacancy page that carries no schema.org data.
+    """The text of a vacancy page whose schema.org data carries none.
 
     Its description tag holds what the data holds on the pages that have it.
     Only the page of this vacancy counts, which links to its application: a

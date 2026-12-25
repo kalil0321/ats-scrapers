@@ -357,6 +357,21 @@ def test_reads_the_text_of_a_vacancy_page_without_posting_data(httpx_mock) -> No
     assert job.company == "Acme Brasil"
 
 
+def test_a_posting_without_its_text_takes_the_text_the_page_prints(httpx_mock) -> None:
+    httpx_mock.add_response(url=LIST_URL, text=_list([_card(7, "Vendedor")]))
+    page = _posting(description=None).replace(
+        "</head><body></body>",
+        '<meta name="description" content="J&#xE1;&#xA0;pensou em vender?" /></head>'
+        '<body><a href="/Apply/7">Candidate-se</a></body>',
+    )
+    httpx_mock.add_response(url="https://acme.pandape.infojobs.com.br/Detail/7", text=page)
+
+    job = PandapeScraper("acme").fetch()[0]
+
+    assert job.description == "J\xe1\xa0pensou em vender?"
+    assert job.company == "Acme Varejo"
+
+
 def test_a_page_that_is_not_of_the_vacancy_gives_no_text(httpx_mock) -> None:
     httpx_mock.add_response(url=LIST_URL, text=_list([_card(7, "Vendedor"), _card(8, "Caixa")]))
     httpx_mock.add_response(
