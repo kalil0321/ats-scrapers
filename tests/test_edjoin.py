@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from pydantic import HttpUrl
@@ -252,10 +252,14 @@ def test_known_postings_are_read_again_only_when_lastmod_changes(httpx_mock: HTT
 
 
 def test_a_known_posting_can_expire_without_an_edit(httpx_mock: HTTPXMock) -> None:
-    _site(httpx_mock, PAGE_A, title="Nurse")
+    today = datetime.now(UTC).date()
+    httpx_mock.add_response(url=INDEX, text=_index(JOBS))
+    httpx_mock.add_response(url=JOBS, text=_urlset(PAGE_A))
+    # The listing still shows the posting, with its closing time a few hours later in UTC.
+    _listing(httpx_mock, _row(PAGE_A, title="Nurse", until=f"{today.isoformat()}T05:00:00"))
     job = _listed()
     job.source_updated_at = datetime(2026, 12, 18, tzinfo=UTC)
-    job.application_deadline = datetime(2020, 1, 31, tzinfo=UTC)
+    job.application_deadline = datetime(today.year, today.month, today.day, tzinfo=UTC) - timedelta(hours=1)
     job.description = "Care for students."
 
     assert EdJoinScraper(known={PAGE_A: job}).fetch() == []
@@ -343,6 +347,23 @@ def test_a_stored_posting_is_read_again_when_its_listed_title_changes(httpx_mock
     (job,) = EdJoinScraper(known=known).fetch()
 
     assert job.title == known[PAGE_A].title == "School Nurse"
+
+
+def test_a_stored_posting_is_read_again_when_the_listing_drops_its_closing_day(httpx_mock: HTTPXMock) -> None:
+    _site(httpx_mock, PAGE_A)
+    httpx_mock.add_response(url=PAGE_A, text=_page())
+    stored = _listed()
+    stored.title = "On-Call Nurse"
+    stored.source_updated_at = datetime(2026, 12, 18, tzinfo=UTC)
+    stored.application_deadline = datetime(2026, 12, 20, tzinfo=UTC)
+    stored.description = "Care for students."
+    stored.raw = {"left_out": "is past its closing day"}
+
+    # Dropping the closing day reopens the posting.
+    (job,) = EdJoinScraper(known={PAGE_A: stored}).fetch()
+
+    assert job.application_deadline is None
+    assert len(httpx_mock.get_requests(url=PAGE_A)) == 1
 
 
 def test_a_stored_posting_the_listing_agrees_with_is_not_read(httpx_mock: HTTPXMock) -> None:

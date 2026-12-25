@@ -244,14 +244,15 @@ def _creation_day(row: dict[str, Any]) -> datetime | None:
 
 def _agrees(stored: Job, row: dict[str, Any]) -> bool:
     """Whether the posting read before has the listing's title and closing day."""
-    if (stored.raw or {}).get("left_out"):
-        return True
     title = row.get("positionTitle")
     if isinstance(title, str) and clean(title).casefold() != clean(stored.title).casefold():
         return False
     until = _closing_day(row)
     deadline = stored.application_deadline
-    return until is None or deadline is None or abs((deadline.date() - until).days) <= 1
+    if until is None or deadline is None:
+        # A closing day added, or dropped to reopen the posting, is an edit.
+        return until is None and deadline is None
+    return abs((deadline.date() - until).days) <= 1
 
 
 def _expired(job: Job) -> bool:
