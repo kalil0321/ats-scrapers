@@ -754,6 +754,7 @@ def test_the_order_of_a_date_depends_on_the_language(lang: str, date: str, expec
     page = f'<html lang="{lang}"><body><div id="x_divBeginDate"><h3>Date</h3>{date}</div></body></html>'
 
     assert _parse_offer(page).posted_at == expected
+    assert _parse_offer(page.replace(f' lang="{lang}"', ""), lang).posted_at == expected
 
 
 @pytest.mark.parametrize(

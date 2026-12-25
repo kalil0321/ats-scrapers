@@ -188,7 +188,7 @@ class GupyScraper(BaseScraper):
     ) -> None:
         async with semaphore:
             detail = await self._fetch_detail(fetch, str(job.url))
-        if detail is None:
+        if detail is None or str(detail.get("id") or job.ats_id) != job.ats_id:
             return
         job.description = _compose_description(detail) or job.description
         job.posted_at = job.posted_at or _parse_iso(detail.get("publishedAt"))

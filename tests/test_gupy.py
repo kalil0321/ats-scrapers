@@ -112,6 +112,18 @@ def test_enriches_descriptions_when_enabled(httpx_mock) -> None:
     assert jobs[0].posted_at == datetime(2026, 12, 15, 20, 5, 44, 343000, tzinfo=UTC)
 
 
+def test_the_page_of_another_job_gives_nothing(httpx_mock) -> None:
+    listed = {key: value for key, value in PAGE_PROPS["jobs"][0].items() if key != "publishedAt"}
+    detail = {"job": {"id": 2, "description": "Other", "publishedAt": "2026-12-15T20:05:44.343Z"}}
+    httpx_mock.add_response(url=URL, text=wrap({**PAGE_PROPS, "jobs": [listed]}))
+    httpx_mock.add_response(url="https://petz.gupy.io/jobs/1", text=wrap(detail))
+
+    (job,) = GupyScraper("petz").fetch()
+
+    assert job.description is None
+    assert job.posted_at is None
+
+
 def test_get_description_fetches_one_detail(httpx_mock) -> None:
     httpx_mock.add_response(url=URL, text=wrap(PAGE_PROPS))
     job = GupyScraper("petz", include_descriptions=False).fetch()[0]

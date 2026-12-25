@@ -338,7 +338,7 @@ class TalentsoftScraper(BaseScraper):
                 page = await fetch.get_text(str(job.url))
             except ScraperError:
                 return
-        offer = _parse_offer(page)
+        offer = _parse_offer(page, job.language)
         if offer.description and not job.description:
             job.description = offer.description
         if offer.contract:
@@ -577,13 +577,15 @@ def _parse_row(item: Node) -> _Row | None:
     )
 
 
-def _parse_offer(page: str) -> _Offer:
+def _parse_offer(page: str, language: str | None = None) -> _Offer:
+    """``language`` is the listing's, for an offer page that names none."""
     offer = _Offer()
     place = None
     area = None
     root = parse_html(page)
     html_node = root.find("html")
-    english = html_node is not None and html_node.attrs.get("lang", "").lower().startswith("en")
+    language = (html_node.attrs.get("lang") if html_node else None) or language or ""
+    english = language.lower().startswith("en")
     for node in root.walk():
         identifier = node.attrs.get("id", "").lower()
         if not identifier:

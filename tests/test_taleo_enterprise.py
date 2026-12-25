@@ -930,16 +930,18 @@ def test_get_description_fetches_the_detail_page(httpx_mock) -> None:
 
 
 def _named_detail_page(
-    posted: str, *, contest: str = "7", names: str = "'reqlistitem.no',", closing: str = "Jan 4, 2027"
+    *posted: str, contest: str = "7", names: str = "'reqlistitem.no',", closing: str = "Jan 4, 2027"
 ) -> str:
     """A detail page that names the values of its posting."""
-    values = ("ftlx0", "reset", "descRequisition", "rdPager!$!499702", contest, posted, closing)
+    values = ("ftlx0", "reset", "descRequisition", "rdPager!$!499702", contest, *posted, closing,
+              "false!$!ftlerrors", "")
     encoded = "!|!".join(quote(value, safe="") for value in values)
     return (
         f'<input type="hidden" name="initialHistory" value="{encoded}" />'
         "<script>listRequisition: { _hlid: ['reqlistitem.title'] },\n"
         "descRequisition: { _size: 1, _hlid: ["
-        f"{names}'reqlistitem.contestnumber','reqlistitem.postingdate','reqlistitem.unpostingdate']"
+        f"{names}'reqlistitem.contestnumber','reqlistitem.postingdate','reqlistitem.unpostingdate',"
+        "'reqlistitem.displayjobcartactionjobdesc']"
         " }</script>"
     )
 
@@ -963,6 +965,7 @@ def test_posting_date_named_by_the_detail_page(posted: str, expected: datetime |
 def test_detail_values_that_do_not_line_up_give_no_date() -> None:
     assert _posting_date(_named_detail_page("Dec 22, 2026", names=""), "7") is None
     assert _posting_date(_named_detail_page("Dec 22, 2026", contest="8"), "7") is None
+    assert _posting_date(_named_detail_page(), "7") is None
     assert _posting_date(_detail_page("!*!<p>Text</p>"), "7") is None
 
 

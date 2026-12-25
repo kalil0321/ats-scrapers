@@ -132,7 +132,7 @@ _LEGACY_LIST = "listRequisition"
 _LEGACY_INTERFACE = "requisitionListInterface"
 _LEGACY_FIELDS_RE = re.compile(r"\blistRequisition:\s*\{[^{}]*?\b_hlid:\s*\[([^\]]*)\]")
 _DETAIL_FIELDS_RE = re.compile(r"\bdescRequisition:\s*\{[^{}]*?\b_hlid:\s*\[([^\]]*)\]")
-# The posting's values follow this one, which ends with the first of them.
+# What comes right before the first of the posting's values.
 _DETAIL_START = "rdPager!$!"
 _TIME_OF_DAY_RE = re.compile(r",? \d{1,2}:\d{2}(?::\d{2})?(?: [AP]M)?$", re.IGNORECASE)
 _QUOTED_RE = re.compile(r"'([^'\\]*)'")
@@ -727,14 +727,20 @@ def _posting_date(page: str, key: str) -> datetime | None:
     The closing date is the next value: names and values that do not line up
     on ``key`` give no date.
     """
-    names = _DETAIL_FIELDS_RE.search(page)
+    fields = _DETAIL_FIELDS_RE.search(page)
     values = _history(page)
     start = next((i for i, value in enumerate(values) if value.startswith(_DETAIL_START)), None)
-    if names is None or start is None:
+    if fields is None or start is None:
         return None
-    values[start] = values[start].removeprefix(_DETAIL_START)
+    names = _QUOTED_RE.findall(fields.group(1))
+    values = values[start:]
+    values[0] = values[0].removeprefix(_DETAIL_START)
+    # The separator of the next part is in the last value.
+    end = next((i for i, value in enumerate(values, 1) if _PART_SEPARATOR in value), None)
+    if end != len(names):
+        return None
     row: dict[str, str] = {}
-    for name, value in zip(_QUOTED_RE.findall(names.group(1)), values[start:], strict=False):
+    for name, value in zip(names, values, strict=False):
         row.setdefault(name, _ESCAPE_RE.sub(r"\1", value).strip())
     if key not in (row.get("reqlistitem.contestnumber"), row.get("reqlistitem.no")):
         return None
