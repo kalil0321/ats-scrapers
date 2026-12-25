@@ -8,6 +8,11 @@ Each page contains up to 100 postings with titles, substantial descriptions,
 locations, and classification tags. Larger employers use ``?page=N``.
 No account, API key, browser, JavaScript rendering, or per-job detail request
 is required.
+
+The listing gives no date. A posting's own page holds a schema.org
+``JobPosting`` with its full text and ``datePosted``, the start of its
+publication. ``get_details`` reads it, as does ``get_description`` for a job
+listed without a text.
 """
 
 from __future__ import annotations
@@ -18,8 +23,12 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import urljoin, urlparse
 
-from ats_scrapers.exceptions import ScraperError
+import httpx
+
+from ats_scrapers.exceptions import DetailFetchError, ScraperError
 from ats_scrapers.models import ATSType, EmploymentType, Job
+from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
+from ats_scrapers.scrapers._posting_detail import job_posting
 from ats_scrapers.scrapers._slug import require_host_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -102,6 +111,58 @@ class HrmosScraper(BaseScraper):
                 f"received {len(jobs)}"
             )
         return jobs
+
+    def get_description(self, job: Job) -> str | None:
+        if job.description:
+            return job.description
+        try:
+            read = self.get_details(job)
+        except DetailFetchError:
+            return None
+        self._adopt_detail(job, read)
+        return read.description
+
+    def get_details(self, job: Job) -> Job:
+        """Read the job's own page once and return a copy of ``job`` with its
+        full description and publication time. Never mutates ``job``.
+
+        Raises :class:`DetailFetchError` when the page is not a posting: one
+        taken down answers 404.
+        """
+        url = str(job.url)
+        try:
+            job_id, _ = _trusted_job_url(url, tenant=self.company_slug)
+        except ScraperError as exc:
+            raise DetailFetchError(str(exc), status_code=None, url=url) from exc
+        if job.ats_id not in (None, f"{self.company_slug}:{job_id}"):
+            raise DetailFetchError(
+                f"HRMOS job {job.ats_id} links to another posting: {url}", status_code=None, url=url
+            )
+        response: httpx.Response | None = None
+        try:
+            response = detail_request(self, url, follow_redirects=False, preserve_status=True)
+            if response.status_code != 200:
+                raise response_error("HRMOS", url, response)
+            posting = job_posting(response.text)
+            title = posting.get("title")
+            if not isinstance(title, str) or not title.strip():
+                raise response_error("HRMOS", url, response, reason="a page without the job")
+            text = posting.get("description")
+            description = _parse_html(text).get_text("\n", strip=True) if isinstance(text, str) else ""
+        except DetailFetchError:
+            raise
+        except Exception as exc:
+            if response is None:
+                raise transport_error("HRMOS", url, exc) from exc
+            raise response_error("HRMOS", url, response, reason="an unreadable page") from exc
+        return job.model_copy(
+            deep=True,
+            update={
+                "description": description[:25_000] or job.description,
+                "posted_at": _parse_iso(posting.get("datePosted")) or job.posted_at,
+                "fetched_at": datetime.now(UTC),
+            },
+        )
 
     def _parse_page(self, html: str) -> _Page:
         soup = _parse_html(html)
@@ -266,6 +327,16 @@ def _parse_html(html: str) -> BeautifulSoup:
             "install `ats-scrapers[scrapers]`"
         ) from exc
     return BeautifulSoup(html, "html.parser")
+
+
+def _parse_iso(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return parsed.astimezone(UTC) if parsed.tzinfo else None
+    except (OverflowError, ValueError):
+        return None
 
 
 def _says_no_jobs(soup: BeautifulSoup) -> bool:
