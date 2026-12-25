@@ -116,6 +116,7 @@ class GupyScraper(BaseScraper):
             _, detail = self._detail_page(job)
         except (DetailFetchError, PostingClosedError):
             return None
+        job.posted_at = job.posted_at or _parse_iso(detail.get("publishedAt"))
         return _compose_description(detail)
 
     def get_details(self, job: Job) -> Job:
@@ -186,22 +187,20 @@ class GupyScraper(BaseScraper):
         job: Job,
     ) -> None:
         async with semaphore:
-            description = await self._fetch_description(fetch, str(job.url))
-        if description:
-            job.description = description
+            detail = await self._fetch_detail(fetch, str(job.url))
+        if detail is None:
+            return
+        job.description = _compose_description(detail) or job.description
+        job.posted_at = job.posted_at or _parse_iso(detail.get("publishedAt"))
 
-    async def _fetch_description(self, fetch: Fetcher, url: str) -> str | None:
+    async def _fetch_detail(self, fetch: Fetcher, url: str) -> dict[str, Any] | None:
         try:
             html = await fetch.get_text(url)
         except ScraperError:
             return None
         page_props = _safe_extract_page_props(html)
-        if page_props is None:
-            return None
-        detail = page_props.get("job")
-        if not isinstance(detail, dict):
-            return None
-        return _compose_description(detail)
+        detail = page_props.get("job") if page_props else None
+        return detail if isinstance(detail, dict) else None
 
     def _extract_page_props(self, html: str) -> dict[str, Any]:
         page_props = _safe_extract_page_props(html)

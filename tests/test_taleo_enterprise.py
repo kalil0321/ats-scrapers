@@ -19,6 +19,7 @@ from ats_scrapers.scrapers.taleo_enterprise import (
     _parse_date,
     _parse_slug,
     _places,
+    _posting_date,
 )
 
 # Retry pacing is zeroed suite-wide by the `_no_retry_delays` fixture in
@@ -926,6 +927,60 @@ def test_get_description_fetches_the_detail_page(httpx_mock) -> None:
 
     assert scraper.get_description(job) == "Forge things."
     assert job.description == "Forge things."
+
+
+def _named_detail_page(
+    posted: str, *, contest: str = "7", names: str = "'reqlistitem.no',", closing: str = "Jan 4, 2027"
+) -> str:
+    """A detail page that names the values of its posting."""
+    values = ("ftlx0", "reset", "descRequisition", "rdPager!$!499702", contest, posted, closing)
+    encoded = "!|!".join(quote(value, safe="") for value in values)
+    return (
+        f'<input type="hidden" name="initialHistory" value="{encoded}" />'
+        "<script>listRequisition: { _hlid: ['reqlistitem.title'] },\n"
+        "descRequisition: { _size: 1, _hlid: ["
+        f"{names}'reqlistitem.contestnumber','reqlistitem.postingdate','reqlistitem.unpostingdate']"
+        " }</script>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("posted", "expected"),
+    [
+        ("Dec 22, 2026", datetime(2026, 12, 22, tzinfo=UTC)),
+        ("Dec 21, 2026, 11\\:40\\:54 AM", datetime(2026, 12, 21, tzinfo=UTC)),
+        ("2026-11-06, 10\\:30\\:46 AM", datetime(2026, 11, 6, tzinfo=UTC)),
+        ("Dec-22-2026", datetime(2026, 12, 22, tzinfo=UTC)),
+        ("08/01/2027", None),
+        ("Ongoing", None),
+        ("", None),
+    ],
+)
+def test_posting_date_named_by_the_detail_page(posted: str, expected: datetime | None) -> None:
+    assert _posting_date(_named_detail_page(posted), "7") == expected
+
+
+def test_detail_values_that_do_not_line_up_give_no_date() -> None:
+    assert _posting_date(_named_detail_page("Dec 22, 2026", names=""), "7") is None
+    assert _posting_date(_named_detail_page("Dec 22, 2026", contest="8"), "7") is None
+    assert _posting_date(_detail_page("!*!<p>Text</p>"), "7") is None
+
+
+@pytest.mark.parametrize(
+    ("listed", "expected"),
+    [
+        ("Nov 12, 2026", datetime(2026, 11, 12, tzinfo=UTC)),
+        ("2027-01-12, 10:59:00 PM", datetime(2026, 12, 22, tzinfo=UTC)),
+    ],
+)
+def test_detail_page_dates_a_posting_listed_without_a_date(httpx_mock, listed, expected) -> None:
+    httpx_mock.add_response(url=SEARCH_PAGE, text=_search_page())
+    _serve(httpx_mock, [_row("7", "Smith", date=listed)])
+    httpx_mock.add_response(
+        url=f"{SECTION}/jobdetail.ftl?job=7&lang=en", text=_named_detail_page("Dec 22, 2026")
+    )
+
+    assert TaleoEnterpriseScraper(SLUG).fetch()[0].posted_at == expected
 
 
 def test_failed_detail_page_keeps_the_posting(monkeypatch, httpx_mock) -> None:

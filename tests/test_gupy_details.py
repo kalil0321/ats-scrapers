@@ -180,6 +180,16 @@ def test_get_description_reads_the_same_page(httpx_mock) -> None:
     )
 
 
+@pytest.mark.parametrize("known", [None, datetime(2026, 10, 1, tzinfo=UTC)])
+def test_get_description_dates_a_job_listed_without_a_date(httpx_mock, known) -> None:
+    httpx_mock.add_response(url=URL, text=_page(_detail()))
+    job = _job().model_copy(update={"posted_at": known})
+
+    GupyScraper("irssl").get_description(job)
+
+    assert job.posted_at == (known or datetime(2026, 10, 19, 22, 40, 12, 174000, tzinfo=UTC))
+
+
 def test_get_description_of_a_page_that_fails_is_none(httpx_mock) -> None:
     httpx_mock.add_response(url=URL, status_code=503)
 

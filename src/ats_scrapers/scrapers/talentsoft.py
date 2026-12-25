@@ -57,7 +57,10 @@ defines keep their element ids, and three are read by id: the contract
 (``fldjobdescription_contract``), the place
 (``fldlocation_joblocation`` and
 ``fldlocation_location_geographicalareacollection``) and the pay
-(``fldjobdescription_salaryrange``).
+(``fldjobdescription_salaryrange``). The site can print the day the offer was
+first published above them, in an element whose id ends in ``_divBeginDate``:
+that is the posting date. ``_divMajDate`` and the ``Date`` of the page's meta
+description move when the offer is edited, so they are not read.
 
 The site answers one request at a time per session: offer pages read at
 once on the session the list opened wait for each other. They are read
@@ -121,6 +124,8 @@ _CONTRACT_ID = "fldjobdescription_contract"
 _SALARY_ID = "fldjobdescription_salaryrange"
 _PLACE_ID = "fldlocation_joblocation"
 _AREA_ID = "fldlocation_location_geographicalareacollection"
+_BEGIN_DATE_ID_SUFFIX = "_divbegindate"
+_DAY_RE = re.compile(r"\b(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$")
 
 
 @ScraperRegistry.register(ATSType.TALENTSOFT)
@@ -342,6 +347,8 @@ class TalentsoftScraper(BaseScraper):
             job.location = offer.location
         if offer.salary:
             job.salary_summary = offer.salary
+        if offer.posted_at:
+            job.posted_at = offer.posted_at
 
 
 @dataclass(slots=True)
@@ -403,6 +410,7 @@ class _Offer:
     contract: str | None = None
     location: str | None = None
     salary: str | None = None
+    posted_at: datetime | None = None
 
 
 def _parse_listing(page: str) -> _Listing:
@@ -573,7 +581,10 @@ def _parse_offer(page: str) -> _Offer:
     offer = _Offer()
     place = None
     area = None
-    for node in parse_html(page).walk():
+    root = parse_html(page)
+    html_node = root.find("html")
+    english = html_node is not None and html_node.attrs.get("lang", "").lower().startswith("en")
+    for node in root.walk():
         identifier = node.attrs.get("id", "").lower()
         if not identifier:
             continue
@@ -588,9 +599,28 @@ def _parse_offer(page: str) -> _Offer:
             place = place or node.text() or None
         elif identifier == _AREA_ID:
             area = area or node.text() or None
+        elif identifier.endswith(_BEGIN_DATE_ID_SUFFIX):
+            offer.posted_at = offer.posted_at or _day(node.text(), english=english)
     # The place first, then the area it is in, each as the site gives it.
     offer.location = ", ".join(part for part in (place, area) if part) or None
     return offer
+
+
+def _day(text: str, *, english: bool) -> datetime | None:
+    """The day a date gives, day first. English sites write either order: a
+    date that reads both ways there is left out."""
+    match = _DAY_RE.search(text)
+    if match is None:
+        return None
+    day, month, year = map(int, match.groups())
+    if english and month > 12:
+        day, month = month, day
+    elif english and day <= 12 and day != month:
+        return None
+    try:
+        return datetime(year, month, day, tzinfo=UTC)
+    except ValueError:
+        return None
 
 
 def _parse_slug(value: str) -> str:
