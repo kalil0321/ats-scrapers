@@ -7,7 +7,7 @@ import pytest
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.fetch import HostPacer
-from ats_scrapers.models import ATSType
+from ats_scrapers.models import ATSType, Job
 from ats_scrapers.resolve import resolve_careers_url
 from ats_scrapers.scrapers import ApplicantStackScraper
 from ats_scrapers.scrapers.base import ScraperRegistry
@@ -307,6 +307,70 @@ def test_a_job_that_closed_keeps_its_listing(httpx_mock, status: int) -> None:
     assert job.ats_id == JOB_ID
     assert job.company == "College - Arts & Sciences"
     assert job.description is None
+
+
+def _read_once(httpx_mock, known: dict[str, Job], **kwargs: object) -> Job:
+    _listing(httpx_mock, _board(_row()))
+    httpx_mock.add_response(url=DETAIL, text=_job_page())
+    (job,) = ApplicantStackScraper("kckcc", known=known, **kwargs).fetch()
+    return job
+
+
+def test_a_job_listed_as_before_is_taken_from_known(httpx_mock) -> None:
+    known: dict[str, Job] = {}
+    read = _read_once(httpx_mock, known)
+    _listing(httpx_mock, _board(_row()))
+
+    (again,) = ApplicantStackScraper("kckcc", known=known).fetch()
+
+    assert [str(r.url) for r in httpx_mock.get_requests()].count(DETAIL) == 1
+    assert again.model_dump(exclude={"fetched_at"}) == read.model_dump(exclude={"fetched_at"})
+    assert again.raw == {"postal_code": "66112"}
+    assert again.fetched_at >= read.fetched_at
+
+
+@pytest.mark.parametrize("values", [
+    ("Kansas City, KS", "Enrollment", "Full-Time", "12/19/2026", "$45,000"),
+    ("Kansas City, KS", "Enrollment", "Full-Time", "12/22/2026", "$40,000   -  $50,000"),
+])
+def test_a_changed_listing_row_reads_the_job_page_again(httpx_mock, values) -> None:
+    known: dict[str, Job] = {}
+    _read_once(httpx_mock, known)
+    _listing(httpx_mock, _board(_row(values=values)))
+    httpx_mock.add_response(url=DETAIL, text=_job_page(title="Senior Administrative Assistant"))
+
+    (again,) = ApplicantStackScraper("kckcc", known=known).fetch()
+
+    assert again.title == known[DETAIL].title == "Senior Administrative Assistant"
+
+
+def test_a_renamed_board_reads_its_job_pages_again(httpx_mock) -> None:
+    known: dict[str, Job] = {}
+    _read_once(httpx_mock, known, company_name="KCKCC")
+    _listing(httpx_mock, _board(_row()))
+    httpx_mock.add_response(url=DETAIL, text=_job_page())
+
+    (again,) = ApplicantStackScraper("kckcc", company_name="Kansas City KCC", known=known).fetch()
+
+    assert again.company == "Kansas City KCC"
+
+
+def test_a_job_page_without_its_description_is_not_stored(httpx_mock) -> None:
+    known: dict[str, Job] = {}
+    _listing(httpx_mock, _board(_row()))
+    httpx_mock.add_response(url=DETAIL, status_code=404)
+
+    ApplicantStackScraper("kckcc", known=known).fetch()
+
+    assert known == {}
+
+
+def test_a_job_no_longer_listed_leaves_the_read(httpx_mock) -> None:
+    known: dict[str, Job] = {}
+    _read_once(httpx_mock, known)
+    _listing(httpx_mock, _board(""))
+
+    assert ApplicantStackScraper("kckcc", known=known).fetch() == []
 
 
 def test_get_description_reads_robots_and_paces_a_separate_request(httpx_mock, monkeypatch) -> None:
