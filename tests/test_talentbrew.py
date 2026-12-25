@@ -113,6 +113,39 @@ def test_listing_only(httpx_mock) -> None:
     assert query["SearchResultsModuleName"] == ["Search Results"]
 
 
+@pytest.mark.parametrize("card", [
+    pytest.param(
+        '<span class="search-results--link-jobtitle">Security Officer </span>'
+        '<span class="job-location">Archbald, PA</span><span class="sr-only">Archbald, PA</span>'
+        '<span class="job-categories">SECURITY</span><span class="search-results--link-job-type">Permanent</span>',
+        id="classed-jobtitle",
+    ),
+    pytest.param(
+        '<span class="visually-hidden">View job</span><span class="job-list__title">&#xA; Security Officer</span>'
+        '<ul><li><span class="job-list__location">Archbald, PA</span></li></ul>',
+        id="classed-title-after-a-hidden-label",
+    ),
+    pytest.param(
+        '<span class="job-location">Archbald, PA</span>'
+        '<span class="job-title">Security Officer <span class="job-Id">Job ID: 10628248</span></span>',
+        id="requisition-number-inside-the-title",
+    ),
+    pytest.param(
+        '<div><p>Security Officer</p><span class="job-location">Archbald, PA</span></div>'
+        '<span class="job-view-more-btn btn">View Job</span>',
+        id="paragraph",
+    ),
+    pytest.param("Security Officer", id="link-text"),
+])
+def test_a_card_without_a_heading_gives_its_title_alone(httpx_mock, card: str) -> None:
+    row = f'<li><a href="/job/archbald/security-officer/22950/103" data-job-id="103">{card}</a></li>'
+    httpx_mock.add_response(url=SEARCH, json=_fragment([row], 1))
+
+    jobs = TalentBrewScraper(HOST, company_name="Example", include_descriptions=False).fetch()
+
+    assert [job.title for job in jobs] == ["Security Officer"]
+
+
 def test_details_fill_the_posting(httpx_mock) -> None:
     httpx_mock.add_response(url=SEARCH, json=_fragment([_row("103")], 1))
     httpx_mock.add_response(url=DETAIL, text=_detail())

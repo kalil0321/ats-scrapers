@@ -145,6 +145,10 @@ _SITEMAP_POSTING_RE = re.compile(
 # type 2 a country, type 3 a region under it.
 _COUNTRY_PAGE_RE = re.compile(r"^(?:/[a-z]{2}(?:-[a-z]{2})?)?/location/[^/]+/\d+/(\d+)/2/?$", re.IGNORECASE)
 _REGION_PAGE_RE = re.compile(r"^(?:/[a-z]{2}(?:-[a-z]{2})?)?/location/[^/]+/\d+/(\d+)-\d+/3/?$", re.IGNORECASE)
+# The part of a result card that holds its title, on sites whose cards have no
+# heading, and the requisition number some of them print inside it.
+_CARD_TITLE_RE = re.compile(r"(?:^|[-_])(?:job-?)?title$", re.IGNORECASE)
+_CARD_ID_RE = re.compile(r"^job-?id$", re.IGNORECASE)
 _META_RE = re.compile(r"<meta\b[^>]*>", re.IGNORECASE)
 _SECTION_TAG_RE = re.compile(r"<(/?)section\b[^>]*>", re.IGNORECASE)
 _NOT_FOUND_RE = re.compile(
@@ -785,8 +789,14 @@ def _text(value: object) -> str | None:
 
 
 def _link_title(link: Tag) -> str | None:
-    heading = link.find(["h2", "h3", "h4"])
-    return _text((heading or link).get_text(" ", strip=True))
+    """The title on a result card: its heading, else the part classed as the
+    title, else its first paragraph, else the whole link."""
+    part = link.find(["h2", "h3", "h4"]) or link.find(class_=_CARD_TITLE_RE) or link.find("p")
+    if part is None:
+        return _text(link.get_text(" ", strip=True))
+    number = part.find(class_=_CARD_ID_RE)
+    skip = set(map(id, number.strings)) if number is not None else set()
+    return _text(" ".join(s for s in part.strings if id(s) not in skip)) or _text(link.get_text(" ", strip=True))
 
 
 def _link_location(link: Tag) -> str | None:
