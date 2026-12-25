@@ -217,7 +217,7 @@ _PAGEUP_CLIENT_RE = re.compile(r"^\d+$")
 _PAGEUP_SEGMENT_RE = re.compile(r"^[A-Za-z0-9-]+$")
 _PAGEUP_LOCALE_RE = re.compile(r"^[A-Za-z]{2}(?:-[A-Za-z]{2})?$")
 _UKG_HOST_RE = re.compile(
-    r"^(?:recruiting\d*\.ultipro\.(?:com|ca)|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.rec\.pro\.ukg\.net)$", re.IGNORECASE
+    r"^(?:recruiting\d*\.ultipro\.(?:com|ca)|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.rec\.pro\.ukg\.net)$", re.IGNORECASE
 )
 _UKG_TENANT_RE = re.compile(r"^[A-Za-z0-9]+$")
 _UUID_RE = re.compile(

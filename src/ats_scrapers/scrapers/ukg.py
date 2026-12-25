@@ -30,7 +30,7 @@ DETAIL_CONCURRENCY = 8
 # (store and plant jobs), 2 remote (``CA Remote``).
 _WORKPLACES: dict[int, WorkplaceType] = {0: "hybrid", 1: "onsite", 2: "remote"}
 _HOST_RE = re.compile(
-    r"^(?:recruiting\d*\.ultipro\.(?:com|ca)|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.rec\.pro\.ukg\.net)$", re.IGNORECASE
+    r"^(?:recruiting\d*\.ultipro\.(?:com|ca)|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.rec\.pro\.ukg\.net)$", re.IGNORECASE
 )
 _TENANT_RE = re.compile(r"^[A-Za-z0-9]+$")
 _UUID_RE = re.compile(

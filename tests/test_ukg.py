@@ -347,6 +347,8 @@ def test_empty_description_keeps_listing_job(httpx_mock) -> None:
         "11111111-2222-3333-4444-555555555555",
         "https://rec.pro.ukg.net/ACM1000/JobBoard/"
         "11111111-2222-3333-4444-555555555555",
+        f"https://{'a' * 64}.rec.pro.ukg.net/ACM1000/JobBoard/"
+        "11111111-2222-3333-4444-555555555555",
         "https://acme.pro.ukg.net/ACM1000/JobBoard/"
         "11111111-2222-3333-4444-555555555555",
         "https://recruiting.ultipro.com/bad_slug/JobBoard/"
