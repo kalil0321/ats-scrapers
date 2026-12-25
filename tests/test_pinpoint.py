@@ -129,6 +129,26 @@ def test_a_feed_that_fails_keeps_the_postings(httpx_mock, answer) -> None:
     assert job.posted_at is None
 
 
+def test_a_repeated_posting_keeps_no_other_job_s_day(httpx_mock) -> None:
+    repeated = {**_undated("p1", "12"), "title": ""}
+    httpx_mock.add_response(url=URL, json={"data": [_undated("p1", "11"), repeated]})
+    httpx_mock.add_response(
+        url=FEED,
+        text=_feed(j11="Fri, 31 Dec 9999 23:59:59 -0500", j12="Tue, 03 Nov 2026 15:04:33 +0000"),
+    )
+
+    (job,) = PinpointScraper("acme").fetch()
+
+    assert job.posted_at is None
+
+
+def test_the_feed_is_not_read_when_it_cannot_date_a_posting(httpx_mock) -> None:
+    postings = [_undated("p1", ""), _undated("p2", "12"), _undated("p3", "12")]
+    httpx_mock.add_response(url=URL, json={"data": postings})
+
+    assert len(PinpointScraper("acme").fetch()) == 3
+
+
 def test_returns_empty_for_empty_data(httpx_mock) -> None:
     httpx_mock.add_response(url=URL, json={"data": []})
     assert PinpointScraper("acme").fetch() == []

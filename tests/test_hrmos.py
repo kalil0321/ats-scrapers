@@ -304,8 +304,9 @@ def test_get_description_keeps_the_text_of_the_listing(httpx_mock) -> None:
     assert httpx_mock.get_requests() == []
 
 
-def test_a_job_page_without_a_readable_date_gives_none(httpx_mock) -> None:
-    httpx_mock.add_response(url=JOB_URL, text=_job_page("soon"))
+@pytest.mark.parametrize("posted", ["soon", "2026-12-07", "0001-01-01T00:00:00+09:00"])
+def test_a_job_page_without_a_readable_date_gives_none(httpx_mock, posted) -> None:
+    httpx_mock.add_response(url=JOB_URL, text=_job_page(posted))
 
     assert HrmosScraper(TENANT).get_details(_job()).posted_at is None
 
@@ -315,6 +316,7 @@ def test_a_job_page_without_a_readable_date_gives_none(httpx_mock) -> None:
     [
         ({"status_code": 404}, 404),
         ({"text": "<html></html>"}, 200),
+        ({"content": b"<html>", "headers": {"Content-Type": "text/html; charset=utf-16"}}, 200),
         ({"text": '<script type="application/ld+json">{"@type":"JobPosting"}</script>'}, 200),
     ],
 )
@@ -326,6 +328,15 @@ def test_a_page_that_is_not_the_job_is_a_failure(httpx_mock, answer, status) -> 
 
     assert caught.value.status_code == status
     assert HrmosScraper(TENANT).get_description(_job()) is None
+
+
+def test_a_request_that_cannot_be_made_is_a_failure() -> None:
+    scraper = HrmosScraper(TENANT, proxy="http://proxy.test:bad")
+
+    with pytest.raises(DetailFetchError) as caught:
+        scraper.get_details(_job())
+
+    assert caught.value.status_code is None
 
 
 def test_a_link_to_another_posting_is_not_requested(httpx_mock) -> None:

@@ -155,11 +155,7 @@ class PinpointScraper(BaseScraper):
                     f"Pinpoint returned unexpected payload for {self.company_slug}"
                 )
             jobs: dict[str, Job] = {}
-            job_ids = {
-                str(item.get("id") or "").strip(): _job_id(item)
-                for item in data
-                if isinstance(item, dict)
-            }
+            job_ids: dict[str, str] = {}
             for item in data:
                 if not isinstance(item, dict):
                     continue
@@ -167,12 +163,23 @@ class PinpointScraper(BaseScraper):
                 if job is None or job.ats_id is None or job.ats_id in jobs:
                     continue
                 jobs[job.ats_id] = job
-            if any(job.posted_at is None for job in jobs.values()):
+                job_ids[job.ats_id] = _job_id(item)
+            # Postings left out above count too: the feed's day may be theirs.
+            postings = Counter(
+                job_id
+                for _, job_id in {
+                    (str(item.get("id")), _job_id(item)) for item in data if isinstance(item, dict)
+                }
+            )
+            undated = {
+                job_ids[ats_id]: job
+                for ats_id, job in jobs.items()
+                if job.posted_at is None and job_ids[ats_id] and postings[job_ids[ats_id]] == 1
+            }
+            if undated:
                 published = await self._published(fetch)
-                postings = Counter(job_ids.values())
-                for ats_id, job in jobs.items():
-                    if job.posted_at is None and postings[job_ids[ats_id]] == 1:
-                        job.posted_at = published.get(job_ids[ats_id])
+                for job_id, job in undated.items():
+                    job.posted_at = published.get(job_id)
         return list(jobs.values())
 
     async def _published(self, fetch: Fetcher) -> dict[str, datetime]:
@@ -189,10 +196,10 @@ class PinpointScraper(BaseScraper):
             job_id = (item.findtext("guid") or "").rstrip("/").rsplit("/", 1)[-1]
             try:
                 day = parsedate_to_datetime(item.findtext("pubDate") or "")
+                if job_id and day.tzinfo is not None:
+                    published[job_id] = day.astimezone(UTC)
             except (OverflowError, ValueError):
                 continue
-            if job_id and day.tzinfo is not None:
-                published[job_id] = day.astimezone(UTC)
         return published
 
     def _parse_posting(self, item: dict[str, Any]) -> Job | None:

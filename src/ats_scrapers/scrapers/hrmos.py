@@ -140,11 +140,14 @@ class HrmosScraper(BaseScraper):
             )
         try:
             response = detail_request(self, url, follow_redirects=False, preserve_status=True)
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
             raise transport_error("HRMOS", url, exc) from exc
         if response.status_code != 200:
             raise response_error("HRMOS", url, response)
-        posting = _job_posting(_parse_html(response.text))
+        try:
+            posting = _job_posting(_parse_html(response.text))
+        except ValueError as exc:
+            raise response_error("HRMOS", url, response, reason="an unreadable page") from exc
         title = posting.get("title") if posting else None
         if posting is None or not isinstance(title, str) or not title.strip():
             raise response_error("HRMOS", url, response, reason="a page without the job")
@@ -340,9 +343,9 @@ def _parse_iso(value: object) -> datetime | None:
         return None
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
+        return parsed.astimezone(UTC) if parsed.tzinfo else None
+    except (OverflowError, ValueError):
         return None
-    return parsed.astimezone(UTC) if parsed.tzinfo else None
 
 
 def _says_no_jobs(soup: BeautifulSoup) -> bool:
