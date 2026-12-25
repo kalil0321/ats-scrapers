@@ -74,15 +74,25 @@ def test_live_vacancy_is_returned_filled_from_its_id(httpx_mock) -> None:
     assert len(httpx_mock.get_requests()) == 1
 
 
-def _with_last_application(when: datetime) -> dict:
+def _off_year_end(when: datetime) -> datetime:
+    """A date off 31 December and 1 January, which name no deadline."""
+    return when - timedelta(days=3) if (when.month, when.day) in ((12, 31), (1, 1)) else when
+
+
+def _ms(when: datetime) -> int:
+    return int(when.timestamp() * 1000)
+
+
+def _with_last_application(when: datetime, **answer_fields: object) -> dict:
     answer = json.loads(_fixture("live.json"))
     for profile in answer["jvProfiles"].values():
-        profile["lastApplicationDate"] = int(when.timestamp() * 1000)
-    return answer
+        profile["lastApplicationDate"] = _ms(when)
+    answer["creationDate"] = _ms(when - timedelta(days=30))
+    return {**answer, **answer_fields}
 
 
 def test_a_vacancy_past_its_last_application_date_is_closed(httpx_mock) -> None:
-    passed = datetime.now(UTC) - timedelta(days=2)
+    passed = _off_year_end(datetime.now(UTC) - timedelta(days=2))
     httpx_mock.add_response(url=API.format(LIVE_ID), json=_with_last_application(passed))
 
     with pytest.raises(PostingClosedError, match=f"took applications until {passed:%Y-%m-%d}"):
@@ -91,12 +101,32 @@ def test_a_vacancy_past_its_last_application_date_is_closed(httpx_mock) -> None:
 
 def test_a_vacancy_open_for_applications_gives_its_last_date(httpx_mock) -> None:
     # A date of yesterday is still within the day's grace somewhere.
-    for when in (datetime.now(UTC) - timedelta(hours=12), datetime.now(UTC) + timedelta(days=20)):
+    for when in (datetime.now(UTC) - timedelta(hours=12), _off_year_end(datetime.now(UTC) + timedelta(days=20))):
         httpx_mock.add_response(url=API.format(LIVE_ID), json=_with_last_application(when))
 
         result = EuresScraper("eures").get_details(_job(LIVE_ID, ats_id=LIVE_ID))
 
-        assert result.application_deadline == datetime.fromtimestamp(int(when.timestamp() * 1000) / 1000, tz=UTC)
+        assert result.application_deadline == datetime.fromtimestamp(_ms(when) / 1000, tz=UTC)
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["year end", "new year", "on its creation day", "modified since"],
+)
+def test_a_date_that_names_no_deadline_closes_nothing(httpx_mock, case) -> None:
+    # Placeholder dates seen on vacancies still open at their source.
+    passed = _off_year_end(datetime.now(UTC) - timedelta(days=40))
+    answer = {
+        "year end": lambda: _with_last_application(datetime(passed.year - 1, 12, 31, tzinfo=UTC)),
+        "new year": lambda: _with_last_application(datetime(passed.year - 1, 1, 1, tzinfo=UTC)),
+        "on its creation day": lambda: _with_last_application(passed, creationDate=_ms(passed)),
+        "modified since": lambda: _with_last_application(passed, lastModificationDate=_ms(passed + timedelta(days=5))),
+    }[case]()
+    httpx_mock.add_response(url=API.format(LIVE_ID), json=answer)
+
+    result = EuresScraper("eures").get_details(_job(LIVE_ID, ats_id=LIVE_ID))
+
+    assert result.application_deadline is None
 
 
 def test_live_vacancy_is_read_from_its_portal_url_alone(httpx_mock) -> None:

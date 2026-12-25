@@ -1394,20 +1394,40 @@ def _listing_row(payload: dict[str, Any], jv_id: str, job: Job) -> dict[str, Any
     return row
 
 
+def _utc_ms(value: object) -> datetime | None:
+    """An epoch-ms value in UTC; None for one that is no date."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        return None
+    try:
+        return datetime.fromtimestamp(value / 1000, tz=UTC)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
 def _last_application(payload: dict[str, Any]) -> datetime | None:
-    """The latest ``lastApplicationDate`` (epoch ms) of the detail answer's
-    profiles, in UTC; a value that is no date is left out."""
+    """The latest ``lastApplicationDate`` of the detail answer's profiles,
+    when it reads as the day applications close.
+
+    Some services fill in a date that is no deadline, and their vacancies stay
+    open past it. None for a date on 31 December or 1 January, a date on or
+    before the vacancy's creation day, or a date the vacancy was modified
+    after (more than ``APPLICATION_GRACE`` later)."""
     profiles = payload.get("jvProfiles")
-    dates = []
-    for profile in profiles.values() if isinstance(profiles, dict) else ():
-        value = profile.get("lastApplicationDate") if isinstance(profile, dict) else None
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
-            continue
-        try:
-            dates.append(datetime.fromtimestamp(value / 1000, tz=UTC))
-        except (OverflowError, OSError, ValueError):
-            continue
-    return max(dates, default=None)
+    dates = [
+        date
+        for profile in (profiles.values() if isinstance(profiles, dict) else ())
+        if isinstance(profile, dict) and (date := _utc_ms(profile.get("lastApplicationDate")))
+    ]
+    deadline = max(dates, default=None)
+    if deadline is None or (deadline.month, deadline.day) in ((12, 31), (1, 1)):
+        return None
+    created = _utc_ms(payload.get("creationDate"))
+    if created is not None and deadline.date() <= created.date():
+        return None
+    modified = _utc_ms(payload.get("lastModificationDate"))
+    if modified is not None and modified > deadline + APPLICATION_GRACE:
+        return None
+    return deadline
 
 
 def _location_map(locations: object) -> dict[str, list[str]]:
