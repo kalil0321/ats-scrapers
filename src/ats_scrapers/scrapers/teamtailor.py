@@ -315,8 +315,8 @@ def _names_posting(page: str, posting: dict[str, Any], job_id: str) -> bool:
 def _shows_closed_notice(page: str, job_id: str) -> bool:
     """Whether the page shows what Teamtailor puts in place of the closed posting
     ``job_id``, in any language: a page kept from search engines, whose main element
-    opens on the title, one line and one sentence, with no link to this job's
-    application form."""
+    opens on the title, one line and one sentence, with neither a link to this job's
+    application form nor the form itself."""
     root, _ = visible_html(page)
     main = root.find("main")
     if main is None or main.attrs.get("data-careersite--jobs--form-overlay-job-id-value") != job_id:
@@ -324,10 +324,10 @@ def _shows_closed_notice(page: str, job_id: str) -> bool:
     first = next((child for child in main.children if isinstance(child, Node)), None)
     if first is None or [node.tag for node in first.walk()] != ["div", "h1", "h2", "p"]:
         return False
-    form = re.compile(rf"/jobs/{job_id}(?:-[^/]*)?/applications/new")
+    applying = re.compile(rf"/jobs/{job_id}(?:-[^/]*)?/applications\b")
     noindex = False
     for node in root.walk():
-        if node.tag == "a" and form.search(node.attrs.get("href", "")):
+        if applying.search(node.attrs.get({"a": "href", "form": "action"}.get(node.tag, ""), "")):
             return False
         if node.tag == "meta" and node.attrs.get("name", "").lower() == "robots":
             noindex = noindex or "noindex" in node.attrs.get("content", "").lower()

@@ -113,6 +113,7 @@ def test_410_of_another_posting_is_not_a_closure(httpx_mock) -> None:
 
 @pytest.mark.parametrize(("old", "new"), [
     ("</main>", f"<a href='{CLOSED_200}/applications/new'>Apply</a></main>"),
+    ("</main>", f'<form action="{CLOSED_200}/applications" method="post"></form></main>'),
     ("noindex", "index"),
     ("</h1>", "</h1><p>Stockholm</p>"),
     ("<section", "<section hidden"),
