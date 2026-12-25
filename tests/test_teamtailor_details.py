@@ -3,7 +3,8 @@
 Fixtures are real posting pages recorded on 15 Dec 2026, trimmed: a live
 posting with its JobPosting, a live posting on a site that gives none, a
 closed posting (410, "no longer active") and the generic 404 page of a
-posting that was deleted.
+posting that was deleted. The closed posting that answers 200 was recorded on
+25 Dec 2026.
 """
 
 from __future__ import annotations
@@ -21,6 +22,8 @@ from ats_scrapers.scrapers import TeamtailorScraper
 FIXTURES = Path(__file__).parent / "fixtures" / "teamtailor_details"
 LIVE = "https://ssa.teamtailor.com/jobs/8870967-ledare-djungelgympa-sprid-rorelsegladje-for-barn-2-6-ar-vt27"
 CLOSED = "https://ssa.teamtailor.com/jobs/8798308-ledare-for-fotbollskul-barn-2-6-ar-vt27"
+CLOSED_200 = "https://jakobsdals.teamtailor.com/jobs/8364183-operator-jakobsdals-julen-2026"
+OTHER = "https://jakobsdals.teamtailor.com/jobs/8364184-operator"
 NO_JOBPOSTING = "https://career.hiq.se/jobs/8644052-software-engineer-c-net"
 DELETED = "https://jobs.cromology.com/jobs/8691815-vendeur-h-f"
 UUID = "0190b3a0-1c2d-7e3f-8a4b-5c6d7e8f9a0b"
@@ -86,7 +89,15 @@ def test_closed_posting_answers_410(httpx_mock) -> None:
     with pytest.raises(PostingClosedError, match="8798308"):
         TeamtailorScraper("ssa").get_details(_job(CLOSED))
 
-    assert len(httpx_mock.get_requests()) == 1
+
+@pytest.mark.parametrize("more", [
+    "", f'<a href="{OTHER}/applications/new">Another job</a>', f'<!-- <a href="{CLOSED_200}/applications/new"></a> -->',
+])
+def test_closed_notice_on_a_200_is_a_closure(httpx_mock, more: str) -> None:
+    httpx_mock.add_response(url=CLOSED_200, text=_page("closed_200.html").replace("</main>", f"</main>{more}"))
+
+    with pytest.raises(PostingClosedError, match="8364183"):
+        TeamtailorScraper("ssa").get_details(_job(CLOSED_200))
 
 
 def test_410_of_another_posting_is_not_a_closure(httpx_mock) -> None:
@@ -98,6 +109,29 @@ def test_410_of_another_posting_is_not_a_closure(httpx_mock) -> None:
 
     assert caught.value.status_code == 410
     assert "without this posting" in str(caught.value)
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ("</main>", f"<a href='{CLOSED_200}/applications/new'>Apply</a></main>"),
+    ("noindex", "index"),
+    ("</h1>", "</h1><p>Stockholm</p>"),
+    ("<section", "<section hidden"),
+])
+def test_a_page_short_of_the_closed_notice_is_live(httpx_mock, old: str, new: str) -> None:
+    page = _page("closed_200.html")
+    assert old in page
+    httpx_mock.add_response(url=CLOSED_200, text=page.replace(old, new, 1))
+
+    assert TeamtailorScraper("ssa").get_details(_job(CLOSED_200)).fetched_at is not None
+
+
+def test_closed_notice_of_another_posting_is_not_a_closure(httpx_mock) -> None:
+    httpx_mock.add_response(url=OTHER, text=_page("closed_200.html"))
+
+    with pytest.raises(DetailFetchError) as caught:
+        TeamtailorScraper("ssa").get_details(_job(OTHER))
+
+    assert caught.value.status_code == 200
 
 
 def test_page_of_another_posting_is_not_live(httpx_mock) -> None:

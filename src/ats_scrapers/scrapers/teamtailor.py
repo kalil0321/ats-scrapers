@@ -20,9 +20,9 @@ its address (``https://careers.example.com``) instead of the subdomain.
 
 A posting's own page (``/jobs/{id}-{slug}``) names its job id in its main
 element, and most sites add a schema.org JobPosting whose ``identifier`` is
-the job id. Once the posting is closed the page answers 410 with the same
-markup and a "no longer active" notice. A deleted posting answers the site's
-generic 404 page, which names no job.
+the job id. Once the posting is closed the page shows a "no longer active"
+notice, in the site's language, in place of the posting, and answers 410 or
+200. A deleted posting answers the site's generic 404 page, which names no job.
 """
 
 from __future__ import annotations
@@ -45,6 +45,7 @@ from ats_scrapers.scrapers._details import (
     transport_error,
     with_known,
 )
+from ats_scrapers.scrapers._htmltree import Node, visible_html
 from ats_scrapers.scrapers._posting_detail import job_posting
 from ats_scrapers.scrapers._slug import require_host_label, require_http_url
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -136,8 +137,9 @@ class TeamtailorScraper(BaseScraper):
         publication date. Never mutates ``job``.
 
         Raises :class:`PostingClosedError` when the page answers 410 for this
-        posting, and :class:`DetailFetchError` on any other answer that is not
-        this posting. One request, redirects followed, no retry.
+        posting or shows its closed notice, and :class:`DetailFetchError` on
+        any other answer that is not this posting. One request, redirects
+        followed, no retry.
         """
         url = str(job.url)
         match = _URL_ID_RE.search(url)
@@ -158,7 +160,7 @@ class TeamtailorScraper(BaseScraper):
         if not _names_posting(response.text, posting, job_id):
             reason = f"{response.status_code}, a page without this posting"
             raise response_error("Teamtailor", url, response, reason=reason)
-        if response.status_code == 410:
+        if response.status_code == 410 or _shows_closed_notice(response.text, job_id):
             raise PostingClosedError(f"Teamtailor posting {job_id} is no longer active: {url}")
         read = job.model_copy(deep=True)
         read.fetched_at = datetime.now(UTC)
@@ -308,6 +310,28 @@ def _names_posting(page: str, posting: dict[str, Any], job_id: str) -> bool:
         value = identifier.get("value") if isinstance(identifier, dict) else None
         return isinstance(value, (str, int)) and str(value).strip() == job_id
     return set(_PAGE_JOB_ID_RE.findall(page)) == {job_id}
+
+
+def _shows_closed_notice(page: str, job_id: str) -> bool:
+    """Whether the page shows what Teamtailor puts in place of the closed posting
+    ``job_id``, in any language: a page kept from search engines, whose main element
+    opens on the title, one line and one sentence, with no link to this job's
+    application form."""
+    root, _ = visible_html(page)
+    main = root.find("main")
+    if main is None or main.attrs.get("data-careersite--jobs--form-overlay-job-id-value") != job_id:
+        return False
+    first = next((child for child in main.children if isinstance(child, Node)), None)
+    if first is None or [node.tag for node in first.walk()] != ["div", "h1", "h2", "p"]:
+        return False
+    form = re.compile(rf"/jobs/{job_id}(?:-[^/]*)?/applications/new")
+    noindex = False
+    for node in root.walk():
+        if node.tag == "a" and form.search(node.attrs.get("href", "")):
+            return False
+        if node.tag == "meta" and node.attrs.get("name", "").lower() == "robots":
+            noindex = noindex or "noindex" in node.attrs.get("content", "").lower()
+    return noindex
 
 
 def _parse_iso(value: object) -> datetime | None:
