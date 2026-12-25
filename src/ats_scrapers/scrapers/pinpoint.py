@@ -183,8 +183,9 @@ class PinpointScraper(BaseScraper):
         return list(jobs.values())
 
     async def _published(self, fetch: Fetcher) -> dict[str, datetime]:
-        """The day each job of the feed was published, by job id. A feed that
-        fails gives none: the jobs are kept without a date."""
+        """The day each job of the feed was published, by job id. A job given
+        two different dates has none, and a feed that fails gives none: the
+        jobs are kept without a date."""
         try:
             feed = await fetch.get_text(
                 FEED_TEMPLATE.format(slug=self.company_slug),
@@ -194,16 +195,16 @@ class PinpointScraper(BaseScraper):
         except (ScraperError, ET.ParseError) as exc:
             logger.warning("Pinpoint (%s) feed not read: %s", self.company_slug, exc)
             return {}
-        published: dict[str, datetime] = {}
+        published: dict[str, set[datetime]] = {}
         for item in items:
             job_id = (item.findtext("guid") or "").rstrip("/").rsplit("/", 1)[-1]
             try:
                 day = parsedate_to_datetime(item.findtext("pubDate") or "")
                 if job_id and day.tzinfo is not None:
-                    published[job_id] = day.astimezone(UTC)
+                    published.setdefault(job_id, set()).add(day.astimezone(UTC))
             except (OverflowError, ValueError):
                 continue
-        return published
+        return {job_id: days.pop() for job_id, days in published.items() if len(days) == 1}
 
     def _parse_posting(self, item: dict[str, Any]) -> Job | None:
         ats_id = str(item.get("id") or "").strip()

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+import httpx
 import pytest
 
 from ats_scrapers.exceptions import CompanyNotFoundError, DetailFetchError, ScraperError
@@ -337,6 +338,28 @@ def test_a_request_that_cannot_be_made_is_a_failure() -> None:
         scraper.get_details(_job())
 
     assert caught.value.status_code is None
+
+
+@pytest.mark.parametrize("error", [TimeoutError("no turn in time"), OSError("no route")])
+def test_a_transport_that_fails_outside_httpx_is_a_failure(error) -> None:
+    def send(request: httpx.Request) -> httpx.Response:
+        raise error
+
+    scraper = HrmosScraper(TENANT)
+    scraper.transport = httpx.MockTransport(send)
+
+    with pytest.raises(DetailFetchError) as caught:
+        scraper.get_details(_job())
+
+    assert caught.value.status_code is None
+    assert scraper.get_description(_job()) is None
+
+
+def test_a_posting_in_a_graph_is_read(httpx_mock) -> None:
+    page = _job_page().replace('{"@context"', '{"@graph":[{"@type":"WebSite"},{"@context"').replace("}</script>", "}]}</script>")
+    httpx_mock.add_response(url=JOB_URL, text=page)
+
+    assert HrmosScraper(TENANT).get_details(_job()).posted_at == datetime(2026, 12, 7, 3, 7, 9, tzinfo=UTC)
 
 
 def test_a_link_to_another_posting_is_not_requested(httpx_mock) -> None:

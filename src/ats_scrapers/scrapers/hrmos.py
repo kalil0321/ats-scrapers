@@ -17,11 +17,10 @@ listed without a text.
 
 from __future__ import annotations
 
-import json
 import math
 import re
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import urljoin, urlparse
 
 import httpx
@@ -29,6 +28,7 @@ import httpx
 from ats_scrapers.exceptions import DetailFetchError, ScraperError
 from ats_scrapers.models import ATSType, EmploymentType, Job
 from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
+from ats_scrapers.scrapers._posting_detail import job_posting
 from ats_scrapers.scrapers._slug import require_host_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -140,19 +140,19 @@ class HrmosScraper(BaseScraper):
             )
         try:
             response = detail_request(self, url, follow_redirects=False, preserve_status=True)
-        except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
+        except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError) as exc:
             raise transport_error("HRMOS", url, exc) from exc
         if response.status_code != 200:
             raise response_error("HRMOS", url, response)
         try:
-            posting = _job_posting(_parse_html(response.text))
+            posting = job_posting(response.text)
+            text = posting.get("description")
+            description = _parse_html(text).get_text("\n", strip=True) if isinstance(text, str) else ""
         except ValueError as exc:
             raise response_error("HRMOS", url, response, reason="an unreadable page") from exc
-        title = posting.get("title") if posting else None
-        if posting is None or not isinstance(title, str) or not title.strip():
+        title = posting.get("title")
+        if not isinstance(title, str) or not title.strip():
             raise response_error("HRMOS", url, response, reason="a page without the job")
-        text = posting.get("description")
-        description = _parse_html(text).get_text("\n", strip=True) if isinstance(text, str) else ""
         return job.model_copy(
             deep=True,
             update={
@@ -325,17 +325,6 @@ def _parse_html(html: str) -> BeautifulSoup:
             "install `ats-scrapers[scrapers]`"
         ) from exc
     return BeautifulSoup(html, "html.parser")
-
-
-def _job_posting(soup: BeautifulSoup) -> dict[str, Any] | None:
-    for node in soup.select('script[type="application/ld+json"]'):
-        try:
-            data = json.loads(node.string or "")
-        except ValueError:
-            continue
-        if isinstance(data, dict) and data.get("@type") == "JobPosting":
-            return data
-    return None
 
 
 def _parse_iso(value: object) -> datetime | None:

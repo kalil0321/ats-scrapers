@@ -142,6 +142,18 @@ def test_a_repeated_posting_keeps_no_other_job_s_day(httpx_mock) -> None:
     assert job.posted_at is None
 
 
+def test_a_job_the_feed_dates_twice_has_a_day_only_when_they_agree(httpx_mock) -> None:
+    httpx_mock.add_response(url=URL, json={"data": [_undated("p1", "11"), _undated("p2", "12")]})
+    first, second = "Tue, 03 Nov 2026 15:04:33 +0000", "Wed, 04 Nov 2026 15:04:33 +0000"
+    again = _feed(j11=second, j12="Tue, 03 Nov 2026 16:04:33 +0100")
+    items = again[again.index("<item>"):again.index("</channel>")]
+    httpx_mock.add_response(url=FEED, text=_feed(j11=first, j12=first).replace("</channel>", f"{items}</channel>"))
+
+    dates = {job.ats_id: job.posted_at for job in PinpointScraper("acme").fetch()}
+
+    assert dates == {"p1": None, "p2": datetime(2026, 11, 3, 15, 4, 33, tzinfo=UTC)}
+
+
 def test_the_feed_is_not_read_when_it_cannot_date_a_posting(httpx_mock) -> None:
     postings = [_undated("p1", ""), _undated("p2", "12"), _undated("p3", "12")]
     httpx_mock.add_response(url=URL, json={"data": postings})
