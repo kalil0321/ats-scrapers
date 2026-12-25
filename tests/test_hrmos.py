@@ -318,6 +318,7 @@ def test_a_job_page_without_a_readable_date_gives_none(httpx_mock, posted) -> No
         ({"status_code": 404}, 404),
         ({"text": "<html></html>"}, 200),
         ({"content": b"<html>", "headers": {"Content-Type": "text/html; charset=utf-16"}}, 200),
+        ({"content": b"<html>", "headers": {"Content-Type": "text/html; charset=rot13"}}, 200),
         ({"text": '<script type="application/ld+json">{"@type":"JobPosting"}</script>'}, 200),
     ],
 )
@@ -340,7 +341,7 @@ def test_a_request_that_cannot_be_made_is_a_failure() -> None:
     assert caught.value.status_code is None
 
 
-@pytest.mark.parametrize("error", [TimeoutError("no turn in time"), OSError("no route")])
+@pytest.mark.parametrize("error", [TimeoutError("no turn in time"), OSError("no route"), ImportError("no socksio")])
 def test_a_transport_that_fails_outside_httpx_is_a_failure(error) -> None:
     def send(request: httpx.Request) -> httpx.Response:
         raise error

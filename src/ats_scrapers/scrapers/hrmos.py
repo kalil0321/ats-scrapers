@@ -138,21 +138,23 @@ class HrmosScraper(BaseScraper):
             raise DetailFetchError(
                 f"HRMOS job {job.ats_id} links to another posting: {url}", status_code=None, url=url
             )
+        response: httpx.Response | None = None
         try:
             response = detail_request(self, url, follow_redirects=False, preserve_status=True)
-        except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError) as exc:
-            raise transport_error("HRMOS", url, exc) from exc
-        if response.status_code != 200:
-            raise response_error("HRMOS", url, response)
-        try:
+            if response.status_code != 200:
+                raise response_error("HRMOS", url, response)
             posting = job_posting(response.text)
+            title = posting.get("title")
+            if not isinstance(title, str) or not title.strip():
+                raise response_error("HRMOS", url, response, reason="a page without the job")
             text = posting.get("description")
             description = _parse_html(text).get_text("\n", strip=True) if isinstance(text, str) else ""
-        except ValueError as exc:
+        except DetailFetchError:
+            raise
+        except Exception as exc:
+            if response is None:
+                raise transport_error("HRMOS", url, exc) from exc
             raise response_error("HRMOS", url, response, reason="an unreadable page") from exc
-        title = posting.get("title")
-        if not isinstance(title, str) or not title.strip():
-            raise response_error("HRMOS", url, response, reason="a page without the job")
         return job.model_copy(
             deep=True,
             update={
