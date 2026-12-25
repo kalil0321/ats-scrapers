@@ -92,7 +92,7 @@ def test_live_posting_is_returned_filled(httpx_mock) -> None:
     assert result.location == "Zurich, CH"
     assert result.country_iso == "CH"
     assert result.company == "Adnovum AG"
-    assert result.posted_at == datetime(2026, 11, 19, 2, tzinfo=UTC)
+    assert result.posted_at is None
     assert result.application_deadline == datetime(2027, 3, 1, tzinfo=UTC)
     assert result.description is not None
     assert "80-100% Zurich What you're going to do In an era where" in result.description
@@ -472,8 +472,31 @@ def test_get_description_reads_the_page_when_missing(httpx_mock) -> None:
     assert description is not None
     assert description.endswith("Very good command of German and English")
     assert (job.location, job.country_iso) == ("Zurich, CH", "CH")
-    assert job.posted_at == datetime(2026, 11, 19, 2, tzinfo=UTC)
+    assert job.posted_at is None
     assert job.description is None
+
+
+@pytest.mark.parametrize(
+    ("written", "expected"),
+    [
+        ("Thu Nov 19 00:00:00 UTC 2026", datetime(2026, 11, 19, tzinfo=UTC)),
+        ("Thu Nov 19 02:00:00 UTC 2026", None),
+        ("Thu Nov 19 02:01:00 UTC 2026", None),
+    ],
+)
+def test_the_time_of_a_scheduled_repost_is_not_a_posting_date(httpx_mock, written, expected) -> None:
+    page = _fixture("site_live.html").replace("Thu Nov 19 02:00:00 UTC 2026", written)
+    httpx_mock.add_response(url=LIVE_URL, text=page)
+
+    assert SuccessFactorsScraper(SITE).get_details(_job()).posted_at == expected
+
+
+def test_a_page_clears_only_the_repost_time_it_gives(httpx_mock) -> None:
+    httpx_mock.add_response(url=LIVE_URL, text=_fixture("site_live.html"), is_reusable=True)
+    reposted, fed = datetime(2026, 11, 19, 2, tzinfo=UTC), datetime(2026, 11, 3, tzinfo=UTC)
+
+    assert SuccessFactorsScraper(SITE).get_details(_job(posted_at=reposted)).posted_at is None
+    assert SuccessFactorsScraper(SITE).get_details(_job(posted_at=fed)).posted_at == fed
 
 
 def test_get_description_fills_the_missing_requisition_place_and_date(httpx_mock) -> None:

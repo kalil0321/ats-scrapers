@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -782,3 +783,28 @@ def test_window_is_read_and_shortfall_logged_when_no_facet_splits(
 def test_explicit_job_type_is_mapped():
     job = PhenomScraper(BASE)._parse_job({**_job(), "jobType": "Permanent"})
     assert job.engagement_type == "permanent" and job.commitment == "Permanent"
+
+
+@pytest.mark.parametrize(
+    ("dates", "expected"),
+    [
+        # One date for all the postings of a site, whatever the day they came.
+        (("2018-08-31T18:10:59.000+0000", "2026-02-17T21:05:24.612+0000"), None),
+        (("2022-11-02T00:00:00.000+0000", "2024-09-20T00:00:00.000+0000"), None),
+        (("2026-12-24T00:00:00.000+0000", "2026-12-25T07:16:08.155+0000"), datetime(2026, 12, 24, tzinfo=UTC)),
+        # Posted again since it came.
+        (("2026-12-24T00:00:00.000+0000", "2026-04-15T22:31:14.023+0000"), datetime(2026, 12, 24, tzinfo=UTC)),
+        (("2026-12-24T00:00:00.000+0000", None), datetime(2026, 12, 24, tzinfo=UTC)),
+        (("soon", "2026-04-15T22:31:14Z"), None),
+        ((None, "2026-04-15T22:31:14Z"), datetime(2026, 4, 15, 22, 31, 14, tzinfo=UTC)),
+    ],
+)
+def test_a_posting_day_long_before_the_posting_came_is_left_out(httpx_mock, dates, expected) -> None:
+    posted, created = dates
+    _seed_csrf(httpx_mock)
+    row = {**_job(posted=created), "postedDate": posted}
+    httpx_mock.add_response(url=WIDGETS_URL, method="POST", json=_search_response([row], 1))
+
+    (job,) = PhenomScraper(BASE).fetch()
+
+    assert job.posted_at == expected
