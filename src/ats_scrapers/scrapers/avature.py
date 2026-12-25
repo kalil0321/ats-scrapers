@@ -1842,7 +1842,7 @@ def _column_place(element: Any) -> str | None:
 
 def _place_in_facts(line: Any) -> str | None:
     """The place among a result's facts, whose order and meaning each site chooses: a part named for a place by its
-    class or label, else the one part that names a country or a town and its state."""
+    class or label, else the one part that names a country or a town and its state. Two places give none."""
     leaves = [part for part in line.find_all(["span", "li"]) if part.find(["span", "li"]) is None]
     parts: dict[str, str] = {}
     texts: list[str] = []
@@ -1856,8 +1856,8 @@ def _place_in_facts(line: Any) -> str | None:
         kinds = [match[1].lower() for name in leaf.get("class") or [] if (match := _PLACE_CLASS_RE.search(name))]
         if labelled := _FACT_LABEL_RE.match(text):
             kinds, text = [labelled[1].lower().rpartition(" ")[2].rstrip("s")], labelled[2]
-        if kinds:
-            parts.setdefault(kinds[0], text)
+        if kinds and parts.setdefault(kinds[0], text) != text:
+            return None
         texts.append(text)
     if parts:
         order = ("location", "town", "city", "state", "country")
@@ -2545,6 +2545,8 @@ def _apply_detail_to_job(job: Job, detail: _Detail) -> None:
         # "High Point, North Carolina" is no worse for a page that says "Acme Health Network".
         and (_is_place(detail_loc) or not _is_place(job.location) or job.location in detail_loc)
     )):
+        if detail_loc != job.location:
+            job.country_iso = None
         job.location = detail_loc
     if not job.location:
         job.location = _posting_place(posting.get("jobLocation"))

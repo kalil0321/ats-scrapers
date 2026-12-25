@@ -361,6 +361,7 @@ def test_parses_legacy_xml_feed(httpx_mock) -> None:
     )
 
 
+INTRODUCTION = "a company that has much to say of itself before it comes to the job, " * 10
 LEGACY_JOB_URL = "https://career8.successfactors.com/sfcareer/jobreqcareer?jobId={}&company=amkor"
 
 
@@ -376,6 +377,8 @@ def test_a_legacy_feed_without_places_takes_them_from_the_site_of_its_job_pages(
         _legacy_item(title="Clerk", requisition_id="5", description=text("clerk")),
         _legacy_item(title="Clerk", requisition_id="6", description=text("another clerk")),
         _legacy_item(title="Driver", requisition_id="7", description=text("driver")),
+        _legacy_item(title="Tester", requisition_id="8", description=text(INTRODUCTION + "phones")),
+        _legacy_item(title="Tester", requisition_id="9", description=text(INTRODUCTION + "cars")),
     ]))
     httpx_mock.add_response(
         url=LEGACY_JOB_URL.format(1), status_code=302,
@@ -387,6 +390,7 @@ def test_a_legacy_feed_without_places_takes_them_from_the_site_of_its_job_pages(
         ("Developer", "developer", "Pune, MH, IN"), ("Developer", "developer", "Dallas, TX, US"),
         ("Lawyer", "lawyer, as the site words it", "Seoul, KR"),
         ("Clerk", "a third clerk", "Tianjin, CN"),
+        ("Tester", INTRODUCTION + "phones", "Oslo, NO"),
     ]
     httpx_mock.add_response(url="https://jobs.amkor.com/sitemal.xml", text=_rss([
         f"""<item><title>{title}</title><link>https://jobs.amkor.com/job/x/{n}/</link>
@@ -401,6 +405,7 @@ def test_a_legacy_feed_without_places_takes_them_from_the_site_of_its_job_pages(
         ("Lawyer", "Seoul, KR", "KR"),
         ("Clerk", None, None), ("Clerk", None, None),
         ("Driver", None, None),
+        ("Tester", "Oslo, NO", "NO"), ("Tester", None, None),
     ]
     assert jobs[0].ats_id == "amkor:1"
 

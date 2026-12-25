@@ -3818,6 +3818,8 @@ def test_a_direct_retry_route_stays_beside_an_unset_proxy() -> None:
      None, None),
     ('<div class="article__header__text__subtitle"><span>Georgia</span></div>', None, None),
     ('<div class="article__header__text__subtitle"><span>France</span><span>Spain</span></div>', None, None),
+    ('<div class="article__header__text__subtitle"><span>Country: France</span><span>Country: Spain</span></div>',
+     None, None),
 ])
 def test_listing_facts_give_the_place(facts: str, location: str | None, country: str | None) -> None:
     html = (f'<article class="article article--result"><h3><a href="/careers/JobDetail/Analyst/1">Analyst</a></h3>'
@@ -3848,3 +3850,10 @@ def test_job_page_gives_the_place(
               ats_type=ATSType.AVATURE, ats_id="1", location=listed)
     _apply_detail_to_job(job, _Detail(fields, None, {}, None))
     assert (job.location, job.country_iso) == (location, country)
+
+
+def test_the_country_follows_a_place_taken_from_the_job_page() -> None:
+    job = Job(url="https://acme.avature.net/careers/JobDetail/1", title="Analyst", company="Acme",
+              ats_type=ATSType.AVATURE, ats_id="1", location="Paris, France", country_iso="FR")
+    _apply_detail_to_job(job, _Detail({"Location": "London, United Kingdom"}, None, {}, None))
+    assert (job.location, job.country_iso) == ("London, United Kingdom", "GB")

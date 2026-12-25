@@ -294,6 +294,7 @@ class SuccessFactorsScraper(BaseScraper):
                 target.hostname, timeout=self.timeout, proxy=self.proxy,
                 include_descriptions=self.include_descriptions,
             )
+            site.transport, site.retry_routes, site._routes_cache = self.transport, self.retry_routes, self._routes_cache
             postings = await site._read_site(site._resolve_feed_url())
         except (ScraperError, httpx.HTTPError) as exc:
             logger.warning("SuccessFactors: no site places for %s: %s", self.company_slug, exc)
@@ -802,7 +803,7 @@ def _copy_places(jobs: list[Job], postings: list[Job]) -> None:
 
 def _match_key(job: Job) -> tuple[str, str]:
     title, text = (re.sub(r"\W+", "", value or "").casefold() for value in (job.title, job.description))
-    return title, text[:400]
+    return title, text
 
 
 def _apply_site_page(job: Job, url: str, response: httpx.Response) -> None:
