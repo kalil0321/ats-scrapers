@@ -163,7 +163,11 @@ _PAGE_HEADERS = {
 }
 _JOB_SHELL_RE = re.compile(r'<div\b[^>]*\bclass="[^"]*\bjobDisplayShell\b[^>]*>', re.IGNORECASE)
 _JOB_POSTING_TYPE_RE = re.compile(r'itemtype="https?://schema\.org/JobPosting"', re.IGNORECASE)
-_JOB_MESSAGE_RE = re.compile(r'<(?P<tag>div)\b[^>]*\bclass="job"[^>]*>', re.IGNORECASE)
+_JOB_MESSAGE_RE = re.compile(r'<div\b[^>]*\bclass="job(?:\s[^"]*)?"[^>]*>', re.IGNORECASE)
+# The notice alone in that box, as every site shows it.
+_JOB_NOTICE_RE = re.compile(r"\s*<p>\s*<strong>([^<]+)</strong>\s*</p>\s*</div>", re.IGNORECASE)
+_NOINDEX_RE = re.compile(r'<meta\b[^>]*\bname="robots"[^>]*\bcontent="[^"]*noindex', re.IGNORECASE)
+_APPLY_CONTROL_RE = re.compile(r'/talentcommunity/apply/|\bclass="[^"]*\bapply\b', re.IGNORECASE)
 _TITLE_START_RE = re.compile(
     r'<(?P<tag>[a-z][a-z0-9]*)\b[^>]*\bitemprop="title"[^>]*>', re.IGNORECASE
 )
@@ -743,27 +747,30 @@ class SuccessFactorsScraper(BaseScraper):
 
 def _apply_site_page(job: Job, url: str, response: httpx.Response) -> None:
     """Fill ``job`` from a recruiting-marketing job page."""
-    # A live posting's page marks its job as a schema.org JobPosting. A closed
-    # one answers 200 with the same element untyped and the site's "position
-    # filled" message instead of a description; anything less stays unknown.
+    # A closed posting answers 200 with the site's "position filled" message in
+    # place of the job, on a page kept from search engines. Some live pages hold a
+    # title only, or load their text with a script, so a short text proves nothing:
+    # the page must also have no description and no way to apply.
     # An id the site never had redirects to /errorpage/, as a server error does.
     page = response.text
     shell = _JOB_SHELL_RE.search(page)
     if shell is None:
         raise response_error("SuccessFactors", url, response, reason="a page without a job")
-    if not _JOB_POSTING_TYPE_RE.search(shell[0]):
-        if _DESCRIPTION_START_RE.search(page):
-            raise response_error(
-                "SuccessFactors", url, response, reason="an untyped job with a description"
-            )
-        message = _page_text(_element_html(page, _JOB_MESSAGE_RE, shell.end()))
-        if not message or len(message) > _CLOSED_MESSAGE_LIMIT:
-            # A job body in place of a one-line notice: a template without
-            # schema.org markup, not a closed posting.
-            raise response_error(
-                "SuccessFactors", url, response, reason="an untyped job without a closed notice"
-            )
+    box = _JOB_MESSAGE_RE.search(page, shell.end())
+    notice = _JOB_NOTICE_RE.match(page, box.end()) if box else None
+    message = html.unescape(notice[1]).strip() if notice else ""
+    if (
+        0 < len(message) <= _CLOSED_MESSAGE_LIMIT
+        and _NOINDEX_RE.search(page)
+        and not _DESCRIPTION_START_RE.search(page)
+        and not _APPLY_CONTROL_RE.search(page)
+    ):
         raise PostingClosedError(f"SuccessFactors posting is closed ({message}): {url}")
+    # Most closed pages, and some templates, leave out the JobPosting type.
+    if not _JOB_POSTING_TYPE_RE.search(shell[0]):
+        raise response_error(
+            "SuccessFactors", url, response, reason="an untyped job without a closed notice"
+        )
     title_text = _clean_description(_element_html(page, _TITLE_START_RE))
     if not title_text:
         # A posting is live only when its own page names it.
