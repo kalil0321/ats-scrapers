@@ -790,13 +790,14 @@ def _text(value: object) -> str | None:
 
 def _link_title(link: Tag) -> str | None:
     """The title on a result card: its heading, else the part classed as the
-    title, else its first paragraph, else the whole link."""
-    part = link.find(["h2", "h3", "h4"]) or link.find(class_=_CARD_TITLE_RE) or link.find("p")
+    title, else its first paragraph with text, else the whole link. A heading
+    or title part left empty is a card without a title."""
+    part = link.find(["h2", "h3", "h4"]) or link.find(class_=_CARD_TITLE_RE)
     if part is None:
-        return _text(link.get_text(" ", strip=True))
+        part = next((p for p in link.find_all("p") if p.get_text(strip=True)), link)
     number = part.find(class_=_CARD_ID_RE)
     skip = set(map(id, number.strings)) if number is not None else set()
-    return _text(" ".join(s for s in part.strings if id(s) not in skip)) or _text(link.get_text(" ", strip=True))
+    return _text(" ".join(s for s in part.strings if id(s) not in skip))
 
 
 def _link_location(link: Tag) -> str | None:
