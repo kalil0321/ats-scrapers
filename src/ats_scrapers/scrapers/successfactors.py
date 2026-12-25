@@ -44,7 +44,7 @@ import re
 import socket
 import tempfile
 from collections.abc import Callable, Iterable, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -778,7 +778,10 @@ def _apply_site_page(job: Job, url: str, response: httpx.Response) -> None:
         job.company = company
     if description := _page_text(_element_html(page, _DESCRIPTION_START_RE)):
         job.description = description
-    if posted := _parse_page_date(_meta_content(page, "datePosted")):
+    # A posting day is a midnight. A site that posts its jobs again on a schedule
+    # writes the time of the last round instead, later than the posting.
+    posted = _parse_page_date(_meta_content(page, "datePosted"))
+    if posted and posted.time() == time.min:
         job.posted_at = posted
     if deadline := _parse_page_date(_meta_content(page, "validThrough")):
         job.application_deadline = deadline

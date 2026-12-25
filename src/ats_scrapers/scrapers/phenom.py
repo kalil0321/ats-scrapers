@@ -33,6 +33,13 @@ otherwise ``get_description`` reads it on demand.
 ``jobDetail`` block in ``phApp.ddo`` and needs no session::
 
     GET {base_url}/{country}/{lang}/job/{jobId}
+
+``postedDate`` is the employer's posting day, ``dateCreated`` the time the
+posting came to the site, within a day of it or before it (a posting can be
+dated again). Some sites give all their postings one same old ``postedDate``,
+whatever the day they came: a date well before ``dateCreated`` is left out. The
+``datePosted`` of the page's JSON-LD follows the page's updates, so it is not
+read.
 """
 
 from __future__ import annotations
@@ -42,7 +49,7 @@ import html
 import json
 import logging
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 from urllib.parse import quote, unquote, urlparse
 
@@ -69,6 +76,8 @@ MAX_CONCURRENCY = 8
 # Pages past this many rows come back empty while ``totalHits`` still counts
 # every job.
 RESULT_WINDOW = 9_900
+# How long after its posting day a posting may come to the site.
+MAX_ARRIVAL_DELAY = timedelta(days=90)
 # A site whose posting widget gives no text this many times in a row gives none
 # for any job: the rest keep their teasers without a request each.
 MAX_POSTING_REFUSALS = 5
@@ -632,7 +641,7 @@ class PhenomScraper(BaseScraper):
             commitment=commitment,
             requisition_id=str(item.get("jobSeqNo")) if item.get("jobSeqNo") else None,
             description=description,
-            posted_at=_parse_iso(item.get("postedDate") or item.get("dateCreated") or item.get("createdAt")),
+            posted_at=_posting_date(item),
             fetched_at=datetime.now(UTC),
             raw=raw or None,
         )
@@ -734,6 +743,15 @@ def _clean_description(value: object) -> str | None:
     if not cleaned:
         return None
     return cleaned[:25_000]
+
+
+def _posting_date(item: dict[str, Any]) -> datetime | None:
+    posted = _parse_iso(item.get("postedDate"))
+    created = _parse_iso(item.get("dateCreated") or item.get("createdAt"))
+    if posted is None or created is None:
+        return posted or created
+    delay = created.replace(tzinfo=UTC) - posted.replace(tzinfo=UTC)
+    return posted if delay <= MAX_ARRIVAL_DELAY else None
 
 
 def _parse_iso(value: object) -> datetime | None:
