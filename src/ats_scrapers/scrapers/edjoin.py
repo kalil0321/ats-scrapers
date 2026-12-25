@@ -7,8 +7,10 @@ job sitemaps named by ``https://www.edjoin.org/sitemap.xml`` give each
 posting its last change; a posting they leave out takes its creation day.
 Each posting is read from the schema.org JobPosting on
 ``/Home/JobPosting/<id>``, again when its title or closing day in the
-listing differs from the one read. Postings past their closing day and pages
-that are gone or redirect are left out.
+listing differs from the one read, or when the listing still shows it past
+its closing day: the page decides, as an employer can keep a posting open.
+Postings past their closing day and pages that are gone or redirect are left
+out.
 """
 
 from __future__ import annotations
@@ -95,13 +97,9 @@ class EdJoinScraper(SitemapPostingScraper):
     async def _postings(self, fetch: Fetcher) -> dict[str, tuple[str, datetime | None]]:
         changed = await self._sitemap_changes(fetch)
         rows = await self._listing(fetch)
-        today = datetime.now(UTC).date()
         postings: dict[str, tuple[str, datetime | None]] = {}
         self._listed = {}
         for posting_id, row in rows.items():
-            until = _closing_day(row)
-            if until is not None and until < today:
-                continue
             url = f"{POSTING}{posting_id}"
             self._listed[url] = row
             postings[url] = (posting_id, changed.get(posting_id) or _creation_day(row))
@@ -174,9 +172,10 @@ class EdJoinScraper(SitemapPostingScraper):
     async def _posting(self, pages: _Routes, url: str, posting_id: str, changed: datetime | None) -> Job | None:
         stored = self.known.get(url) if self.known is not None else None
         row = self._listed.get(url)
-        if stored is None or row is None or _agrees(stored, row):
+        if stored is None or row is None or (_agrees(stored, row) and not _past(row)):
             return await super()._posting(pages, url, posting_id, changed)
-        # The listing shows an edit the sitemap does not date.
+        # The listing shows an edit the sitemap does not date, or a posting
+        # still listed past its closing day.
         read = await self._read(pages, url, posting_id, changed)
         if read is None:
             return None
@@ -235,6 +234,11 @@ def _closing_day(row: dict[str, Any]) -> date | None:
     """The listing's closing day, by the UTC date the page's closing time has."""
     until = _moment(row.get("displayUntil"))
     return until.date() if until is not None else None
+
+
+def _past(row: dict[str, Any]) -> bool:
+    until = _closing_day(row)
+    return until is not None and until < datetime.now(UTC).date()
 
 
 def _creation_day(row: dict[str, Any]) -> datetime | None:

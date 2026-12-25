@@ -290,14 +290,24 @@ def test_a_posting_the_listing_leaves_out_is_closed(httpx_mock: HTTPXMock) -> No
     assert str(job.url) == PAGE_A
 
 
-def test_a_listed_posting_past_its_closing_day_is_not_read(httpx_mock: HTTPXMock) -> None:
-    _listing_with = _row(PAGE_A, until="2020-01-31T07:55:00")
+def test_a_posting_listed_past_its_closing_day_is_read_again_from_its_page(httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(url=INDEX, text=_index(JOBS))
-    httpx_mock.add_response(url=JOBS, text=_urlset(PAGE_A))
-    _listing(httpx_mock, _listing_with)
+    httpx_mock.add_response(url=JOBS, text=_urlset(PAGE_A, PAGE_B))
+    _listing(httpx_mock, _row(PAGE_A, until="2020-01-31T07:55:00"), _row(PAGE_B, until="2020-01-31T07:55:00"))
+    httpx_mock.add_response(url=PAGE_A, status_code=410)
+    # The employer kept this one open past the closing day it listed.
+    httpx_mock.add_response(url=PAGE_B, text=_page(identifier={"value": 2305106}, validThrough="2099-06-18T07:00:00Z"))
+    known = {url: _listed(url) for url in (PAGE_A, PAGE_B)}
+    for job in known.values():
+        job.title = "On-Call Nurse"
+        job.source_updated_at = datetime(2026, 12, 18, tzinfo=UTC)
+        job.application_deadline = datetime(2020, 1, 31, 7, 55, tzinfo=UTC)
+        job.description = "Care for students."
 
-    assert EdJoinScraper().fetch() == []
-    assert not httpx_mock.get_requests(url=PAGE_A)
+    (job,) = EdJoinScraper(known=known).fetch()
+
+    assert str(job.url) == PAGE_B
+    assert job.application_deadline == datetime(2099, 6, 18, 7, tzinfo=UTC)
 
 
 def test_a_listing_that_moves_while_read_is_read_again(httpx_mock: HTTPXMock) -> None:
