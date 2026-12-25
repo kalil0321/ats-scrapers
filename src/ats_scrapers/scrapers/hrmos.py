@@ -131,13 +131,22 @@ class HrmosScraper(BaseScraper):
         """
         url = str(job.url)
         try:
-            response = detail_request(self, url, follow_redirects=False)
+            job_id, _ = _trusted_job_url(url, tenant=self.company_slug)
+        except ScraperError as exc:
+            raise DetailFetchError(str(exc), status_code=None, url=url) from exc
+        if job.ats_id not in (None, f"{self.company_slug}:{job_id}"):
+            raise DetailFetchError(
+                f"HRMOS job {job.ats_id} links to another posting: {url}", status_code=None, url=url
+            )
+        try:
+            response = detail_request(self, url, follow_redirects=False, preserve_status=True)
         except httpx.HTTPError as exc:
             raise transport_error("HRMOS", url, exc) from exc
         if response.status_code != 200:
             raise response_error("HRMOS", url, response)
         posting = _job_posting(_parse_html(response.text))
-        if posting is None:
+        title = posting.get("title") if posting else None
+        if posting is None or not isinstance(title, str) or not title.strip():
             raise response_error("HRMOS", url, response, reason="a page without the job")
         text = posting.get("description")
         description = _parse_html(text).get_text("\n", strip=True) if isinstance(text, str) else ""
@@ -333,7 +342,7 @@ def _parse_iso(value: object) -> datetime | None:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
-    return parsed if parsed.tzinfo else None
+    return parsed.astimezone(UTC) if parsed.tzinfo else None
 
 
 def _says_no_jobs(soup: BeautifulSoup) -> bool:

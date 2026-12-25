@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -95,21 +95,28 @@ def _feed(**published: str) -> str:
 
 def test_the_feed_dates_the_postings(httpx_mock) -> None:
     postings = [_undated("p1", "11"), _undated("p2", "12"), _undated("p3", "12"),
-                _undated("p4", "13"), _undated("p5", "14")]
+                _undated("p4", "13"), _undated("p5", "14"), _undated("p6", "15"),
+                _undated("p7", "16"), {**_undated("p8", "16"), "title": ""}]
     httpx_mock.add_response(url=URL, json={"data": postings})
     httpx_mock.add_response(
         url=FEED,
         text=_feed(
             j11="Wed, 26 Aug 2026 19:23:04 +0100", j12="Tue, 03 Nov 2026 15:04:33 +0000", j13="soon",
+            j16="Tue, 03 Nov 2026 15:04:33 +0000",
+            j15="Tue, 03 Nov 99999999999999999999 15:04:33 +0000",
         ),
     )
 
     dates = {job.ats_id: job.posted_at for job in PinpointScraper("acme").fetch()}
 
-    # p2 and p3 are postings of one job, p4 has no readable day, p5 is not in the feed.
+    # p2 and p3 are postings of one job, as are p7 and one without a title,
+    # p4 and p6 have no readable day, p5 is not in the feed.
     assert dates == {
         "p1": datetime(2026, 8, 26, 18, 23, 4, tzinfo=UTC), "p2": None, "p3": None, "p4": None, "p5": None,
+        "p6": None,
+        "p7": None,
     }
+    assert dates["p1"].utcoffset() == timedelta(0)
 
 
 @pytest.mark.parametrize("answer", [{"status_code": 404}, {"text": "<html><p>Not a feed"}])

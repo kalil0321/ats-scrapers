@@ -312,7 +312,11 @@ def test_a_job_page_without_a_readable_date_gives_none(httpx_mock) -> None:
 
 @pytest.mark.parametrize(
     ("answer", "status"),
-    [({"status_code": 404}, 404), ({"text": "<html></html>"}, 200)],
+    [
+        ({"status_code": 404}, 404),
+        ({"text": "<html></html>"}, 200),
+        ({"text": '<script type="application/ld+json">{"@type":"JobPosting"}</script>'}, 200),
+    ],
 )
 def test_a_page_that_is_not_the_job_is_a_failure(httpx_mock, answer, status) -> None:
     httpx_mock.add_response(url=JOB_URL, is_reusable=True, **answer)
@@ -322,3 +326,12 @@ def test_a_page_that_is_not_the_job_is_a_failure(httpx_mock, answer, status) -> 
 
     assert caught.value.status_code == status
     assert HrmosScraper(TENANT).get_description(_job()) is None
+
+
+def test_a_link_to_another_posting_is_not_requested(httpx_mock) -> None:
+    for fields in ({"ats_id": f"{TENANT}:7"}, {"url": "https://hrmos.co/pages/other/jobs/0000006"}):
+        job = Job.model_validate({**_job().model_dump(), **fields})
+        with pytest.raises(DetailFetchError):
+            HrmosScraper(TENANT).get_details(job)
+
+    assert httpx_mock.get_requests() == []

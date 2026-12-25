@@ -155,7 +155,11 @@ class PinpointScraper(BaseScraper):
                     f"Pinpoint returned unexpected payload for {self.company_slug}"
                 )
             jobs: dict[str, Job] = {}
-            job_ids: dict[str, str] = {}
+            job_ids = {
+                str(item.get("id") or "").strip(): _job_id(item)
+                for item in data
+                if isinstance(item, dict)
+            }
             for item in data:
                 if not isinstance(item, dict):
                     continue
@@ -163,7 +167,6 @@ class PinpointScraper(BaseScraper):
                 if job is None or job.ats_id is None or job.ats_id in jobs:
                     continue
                 jobs[job.ats_id] = job
-                job_ids[job.ats_id] = _job_id(item)
             if any(job.posted_at is None for job in jobs.values()):
                 published = await self._published(fetch)
                 postings = Counter(job_ids.values())
@@ -186,10 +189,10 @@ class PinpointScraper(BaseScraper):
             job_id = (item.findtext("guid") or "").rstrip("/").rsplit("/", 1)[-1]
             try:
                 day = parsedate_to_datetime(item.findtext("pubDate") or "")
-            except ValueError:
+            except (OverflowError, ValueError):
                 continue
             if job_id and day.tzinfo is not None:
-                published[job_id] = day
+                published[job_id] = day.astimezone(UTC)
         return published
 
     def _parse_posting(self, item: dict[str, Any]) -> Job | None:
