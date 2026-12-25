@@ -14,6 +14,7 @@ import pytest
 from ats_scrapers import fetch as fetch_mod
 from ats_scrapers.exceptions import DetailFetchError, PostingClosedError
 from ats_scrapers.models import ATSType, Job, JobLocation
+from ats_scrapers.scrapers import eures
 from ats_scrapers.scrapers.eures import EuresScraper, _epoch_ms_to_dt
 
 FIXTURES = Path(__file__).parent / "fixtures" / "eures_details"
@@ -74,9 +75,18 @@ def test_live_vacancy_is_returned_filled_from_its_id(httpx_mock) -> None:
     assert len(httpx_mock.get_requests()) == 1
 
 
-def _off_year_end(when: datetime) -> datetime:
-    """A date off 31 December and 1 January, which name no deadline."""
-    return when - timedelta(days=3) if (when.month, when.day) in ((12, 31), (1, 1)) else when
+# A clock away from 31 December and 1 January, which name no deadline.
+NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def frozen_now(monkeypatch):
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
+
+    monkeypatch.setattr(eures, "datetime", Frozen)
 
 
 def _ms(when: datetime) -> int:
@@ -91,17 +101,17 @@ def _with_last_application(when: datetime, **answer_fields: object) -> dict:
     return {**answer, **answer_fields}
 
 
-def test_a_vacancy_past_its_last_application_date_is_closed(httpx_mock) -> None:
-    passed = _off_year_end(datetime.now(UTC) - timedelta(days=2))
+def test_a_vacancy_past_its_last_application_date_is_closed(httpx_mock, frozen_now) -> None:
+    passed = NOW - timedelta(days=2)
     httpx_mock.add_response(url=API.format(LIVE_ID), json=_with_last_application(passed))
 
     with pytest.raises(PostingClosedError, match=f"took applications until {passed:%Y-%m-%d}"):
         EuresScraper("eures").get_details(_job(LIVE_ID, ats_id=LIVE_ID))
 
 
-def test_a_vacancy_open_for_applications_gives_its_last_date(httpx_mock) -> None:
+def test_a_vacancy_open_for_applications_gives_its_last_date(httpx_mock, frozen_now) -> None:
     # A date of yesterday is still within the day's grace somewhere.
-    for when in (datetime.now(UTC) - timedelta(hours=12), _off_year_end(datetime.now(UTC) + timedelta(days=20))):
+    for when in (NOW - timedelta(hours=12), NOW + timedelta(days=20)):
         httpx_mock.add_response(url=API.format(LIVE_ID), json=_with_last_application(when))
 
         result = EuresScraper("eures").get_details(_job(LIVE_ID, ats_id=LIVE_ID))
@@ -113,9 +123,9 @@ def test_a_vacancy_open_for_applications_gives_its_last_date(httpx_mock) -> None
     "case",
     ["year end", "new year", "on its creation day", "modified since"],
 )
-def test_a_date_that_names_no_deadline_closes_nothing(httpx_mock, case) -> None:
+def test_a_date_that_names_no_deadline_closes_nothing(httpx_mock, frozen_now, case) -> None:
     # Placeholder dates seen on vacancies still open at their source.
-    passed = _off_year_end(datetime.now(UTC) - timedelta(days=40))
+    passed = NOW - timedelta(days=40)
     answer = {
         "year end": lambda: _with_last_application(datetime(passed.year - 1, 12, 31, tzinfo=UTC)),
         "new year": lambda: _with_last_application(datetime(passed.year - 1, 1, 1, tzinfo=UTC)),
