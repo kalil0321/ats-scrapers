@@ -558,6 +558,14 @@ class EuresScraper(BaseScraper):
                 log.warning(
                     "EURES slice %s was not read whole", _describe(entry.base),
                 )
+        # The share check below lets up to 5% go: a crawl missing whole
+        # slices must not stand for the whole portal.
+        if lost:
+            named = ", ".join(_describe(entry.base) for entry in lost[:5])
+            more = f" and {len(lost) - 5} more" if len(lost) > 5 else ""
+            raise ScraperError(
+                f"EURES could not read {len(lost)} of its slices in {_LOST_ROUNDS} more rounds: {named}{more}"
+            )
         if self._announced and len(seen) < MIN_READ_SHARE * self._announced:
             raise ScraperError(
                 f"EURES read {len(seen):,} of the {self._announced:,} vacancies it announces"

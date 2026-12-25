@@ -647,7 +647,7 @@ def test_warns_when_a_slice_cannot_be_split_below_the_cap(
     )
 
 
-def test_a_slice_the_api_keeps_refusing_is_given_up_and_named(
+def test_a_slice_the_api_keeps_refusing_fails_the_crawl_and_is_named(
     httpx_mock, small_pages, one_attempt, caplog,
 ) -> None:
     vacancies = [
@@ -658,10 +658,11 @@ def test_a_slice_the_api_keeps_refusing_is_given_up_and_named(
     portal = _FakePortal(vacancies, max_results=4, rejected={"de2"})
     _serve(httpx_mock, portal)
 
-    with caplog.at_level(logging.WARNING):
-        jobs = EuresScraper("eures").fetch()
+    with caplog.at_level(logging.WARNING), pytest.raises(
+        ScraperError, match=r"could not read 1 of its slices in 2 more rounds: locationCodes=de2$",
+    ):
+        EuresScraper("eures").fetch()
 
-    assert _ids(jobs) == {"f0", "d0", "d1", "d2"}
     # Once in the crawl, twice after it.
     assert sum(b["locationCodes"] == ["de2"] for b in portal.bodies) == 3
     assert _not_read_whole(caplog) == [
@@ -719,10 +720,9 @@ def test_a_failed_slice_is_named_with_its_announced_count(
     ]
     _serve(httpx_mock, _FakePortal(vacancies, max_results=4, unavailable={"de2"}))
 
-    with caplog.at_level(logging.WARNING):
-        jobs = EuresScraper("eures").fetch()
+    with caplog.at_level(logging.WARNING), pytest.raises(ScraperError, match="could not read 1 of its slices"):
+        EuresScraper("eures").fetch()
 
-    assert _ids(jobs) >= {f"d{i}" for i in range(3)}
     assert any(
         "location subtask failed" in r.getMessage()
         and "locationCodes=de2 (3 announced)" in r.getMessage()
@@ -943,7 +943,7 @@ def test_a_slice_lost_again_after_the_crawl_gets_one_more_reading(
     assert not _not_read_whole(caplog)
 
 
-def test_a_slice_that_never_answers_is_given_up_and_named(
+def test_a_slice_that_never_answers_fails_the_crawl_and_is_named(
     httpx_mock, small_pages, one_attempt, caplog,
 ) -> None:
     vacancies = [
@@ -954,10 +954,11 @@ def test_a_slice_that_never_answers_is_given_up_and_named(
     portal = _FakePortal(vacancies, max_results=4, unavailable={"de2"})
     _serve(httpx_mock, portal)
 
-    with caplog.at_level(logging.WARNING):
-        jobs = EuresScraper("eures").fetch()
+    with caplog.at_level(logging.WARNING), pytest.raises(
+        ScraperError, match=r"could not read 1 of its slices in 2 more rounds: locationCodes=de2$",
+    ):
+        EuresScraper("eures").fetch()
 
-    assert _ids(jobs) == {"f0", "d0", "d1", "d2"}
     # Once in the crawl, twice after it.
     assert sum(b["locationCodes"] == ["de2"] for b in portal.bodies) == 3
     assert _not_read_whole(caplog) == [
@@ -996,17 +997,15 @@ def test_a_refused_page_is_retried_before_it_counts_as_lost(httpx_mock, small_pa
 
 
 def test_a_crawl_that_read_too_few_of_the_announced_vacancies_fails(
-    httpx_mock, small_pages, one_attempt, monkeypatch,
+    httpx_mock, small_pages, monkeypatch,
 ) -> None:
     monkeypatch.setattr(eures, "MIN_READ_SHARE", 0.95)
-    vacancies = [
-        _Vacancy("f0", "fr", "fr10"),
-        *(_Vacancy(f"d{i}", "de", "de1") for i in range(3)),
-        *(_Vacancy(f"e{i}", "de", "de2") for i in range(3)),
-    ]
-    _serve(httpx_mock, _FakePortal(vacancies, max_results=4, unavailable={"de2"}))
+    # One slice above the cap that no filter splits: no slice is lost, but
+    # two vacancies are out of reach.
+    vacancies = [_Vacancy(f"x{i}", "mt", "mt001", occupations=("9112",)) for i in range(6)]
+    _serve(httpx_mock, _FakePortal(vacancies, max_results=4))
 
-    with pytest.raises(ScraperError, match="read 4 of the 7 vacancies it announces"):
+    with pytest.raises(ScraperError, match="read 4 of the 6 vacancies it announces"):
         EuresScraper("eures").fetch()
 
 
