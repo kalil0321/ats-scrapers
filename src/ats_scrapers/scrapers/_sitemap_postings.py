@@ -280,41 +280,53 @@ class SitemapPostingScraper(BaseScraper):
 
     async def afetch(self) -> list[Job]:
         async with AsyncExitStack() as stack:
-            async def open_route(**options: Any) -> Fetcher:
-                fetcher = self.make_fetcher(follow_redirects=False, missing_host_not_found=True, **options)
-                return await stack.enter_async_context(fetcher)
-
-            if self._spread:
-                pages = _Routes([
-                    _Route(await open_route(proxy=address, routes=None, retries=1), pacer)
-                    for address, pacer in self._spread
-                ])
-            else:
-                fetch = await open_route(retries=1 if self.pacer is not None else None)
-                if self.pacer is None:
-                    fetch.pacer = self._delays
-                pages = _Routes([_Route(fetch, self.pacer)])
+            pages = await self._open_pages(stack)
             postings = await self._postings(pages.first)
-            read: dict[str, Job | None] = {}
-            unreadable: list[str] = []
-            pending = iter(postings.items())
+            read = await self._read_pages(pages, postings)
+        jobs = [job for url in postings if (job := read.get(url)) is not None]
+        return [job for job in jobs if self._keep(job)]
 
-            async def worker() -> None:
-                for url, (posting_id, changed) in pending:
-                    try:
-                        read[url] = await self._posting(pages, url, posting_id, changed)
-                    except UnreadableError:
-                        unreadable.append(url)
+    async def _open_pages(self, stack: AsyncExitStack) -> _Routes:
+        """The routes posting pages are read through, open until ``stack`` closes."""
+        async def open_route(**options: Any) -> Fetcher:
+            fetcher = self.make_fetcher(follow_redirects=False, missing_host_not_found=True, **options)
+            return await stack.enter_async_context(fetcher)
 
-            limit = DETAIL_CONCURRENCY * pages.size
-            workers = [asyncio.ensure_future(worker()) for _ in range(min(limit, len(postings)))]
-            try:
-                await asyncio.gather(*workers)
-            finally:
-                # One failure ends the pass before the client closes.
-                for task in workers:
-                    task.cancel()
-                await asyncio.gather(*workers, return_exceptions=True)
+        if self._spread:
+            return _Routes([
+                _Route(await open_route(proxy=address, routes=None, retries=1), pacer)
+                for address, pacer in self._spread
+            ])
+        fetch = await open_route(retries=1 if self.pacer is not None else None)
+        if self.pacer is None:
+            fetch.pacer = self._delays
+        return _Routes([_Route(fetch, self.pacer)])
+
+    async def _read_pages(
+        self, pages: _Routes, postings: dict[str, tuple[str, datetime | None]],
+    ) -> dict[str, Job | None]:
+        """Each posting by URL, ``None`` when it is gone; one page that cannot
+        be read fails the read."""
+        read: dict[str, Job | None] = {}
+        unreadable: list[str] = []
+        pending = iter(postings.items())
+
+        async def worker() -> None:
+            for url, (posting_id, changed) in pending:
+                try:
+                    read[url] = await self._posting(pages, url, posting_id, changed)
+                except UnreadableError:
+                    unreadable.append(url)
+
+        limit = DETAIL_CONCURRENCY * pages.size
+        workers = [asyncio.ensure_future(worker()) for _ in range(min(limit, len(postings)))]
+        try:
+            await asyncio.gather(*workers)
+        finally:
+            # One failure ends the pass before the client closes.
+            for task in workers:
+                task.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
         # Pages without a posting past the share are a maintenance or block
         # page, not closed postings.
         if unreadable and (
@@ -324,8 +336,7 @@ class SitemapPostingScraper(BaseScraper):
                 f"{self.source} site {self.company_slug}: {len(unreadable)} of {len(postings)} posting pages"
                 " carry no posting",
             )
-        jobs = [job for url in postings if (job := read.get(url)) is not None]
-        return [job for job in jobs if self._keep(job)]
+        return read
 
     def get_description(self, job: Job) -> str | None:
         """Fill ``job`` from its page and return the description; ``None``
