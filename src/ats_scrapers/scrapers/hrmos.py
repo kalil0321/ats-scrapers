@@ -8,18 +8,27 @@ Each page contains up to 100 postings with titles, substantial descriptions,
 locations, and classification tags. Larger employers use ``?page=N``.
 No account, API key, browser, JavaScript rendering, or per-job detail request
 is required.
+
+The listing gives no date. A posting's own page holds a schema.org
+``JobPosting`` with its full text and ``datePosted``, the start of its
+publication. ``get_details`` reads it, as does ``get_description`` for a job
+listed without a text.
 """
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import urljoin, urlparse
 
-from ats_scrapers.exceptions import ScraperError
+import httpx
+
+from ats_scrapers.exceptions import DetailFetchError, ScraperError
 from ats_scrapers.models import ATSType, EmploymentType, Job
+from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
 from ats_scrapers.scrapers._slug import require_host_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -102,6 +111,44 @@ class HrmosScraper(BaseScraper):
                 f"received {len(jobs)}"
             )
         return jobs
+
+    def get_description(self, job: Job) -> str | None:
+        if job.description:
+            return job.description
+        try:
+            read = self.get_details(job)
+        except DetailFetchError:
+            return None
+        job.posted_at = job.posted_at or read.posted_at
+        return read.description
+
+    def get_details(self, job: Job) -> Job:
+        """Read the job's own page once and return a copy of ``job`` with its
+        full description and publication time. Never mutates ``job``.
+
+        Raises :class:`DetailFetchError` when the page is not a posting: one
+        taken down answers 404.
+        """
+        url = str(job.url)
+        try:
+            response = detail_request(self, url, follow_redirects=False)
+        except httpx.HTTPError as exc:
+            raise transport_error("HRMOS", url, exc) from exc
+        if response.status_code != 200:
+            raise response_error("HRMOS", url, response)
+        posting = _job_posting(_parse_html(response.text))
+        if posting is None:
+            raise response_error("HRMOS", url, response, reason="a page without the job")
+        text = posting.get("description")
+        description = _parse_html(text).get_text("\n", strip=True) if isinstance(text, str) else ""
+        return job.model_copy(
+            deep=True,
+            update={
+                "description": description[:25_000] or job.description,
+                "posted_at": _parse_iso(posting.get("datePosted")) or job.posted_at,
+                "fetched_at": datetime.now(UTC),
+            },
+        )
 
     def _parse_page(self, html: str) -> _Page:
         soup = _parse_html(html)
@@ -266,6 +313,27 @@ def _parse_html(html: str) -> BeautifulSoup:
             "install `ats-scrapers[scrapers]`"
         ) from exc
     return BeautifulSoup(html, "html.parser")
+
+
+def _job_posting(soup: BeautifulSoup) -> dict[str, Any] | None:
+    for node in soup.select('script[type="application/ld+json"]'):
+        try:
+            data = json.loads(node.string or "")
+        except ValueError:
+            continue
+        if isinstance(data, dict) and data.get("@type") == "JobPosting":
+            return data
+    return None
+
+
+def _parse_iso(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else None
 
 
 def _says_no_jobs(soup: BeautifulSoup) -> bool:

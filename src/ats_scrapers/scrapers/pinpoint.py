@@ -17,15 +17,27 @@ sections — ``key_responsibilities``, ``skills_knowledge_expertise`` and
 ``benefits`` — each with the employer's own heading in
 ``<field>_header``. We join them into ``Job.description``.
 
+The answer carries no date. The site's RSS feed, one more request per tenant,
+gives the day each job was published:
+
+    GET https://{slug}.pinpointhq.com/en/jobs.xml
+
+Its items are jobs, by the ``job.id`` of the postings. A job can have several
+postings, each published on its own day: those keep ``posted_at`` empty.
+
 Tenants without an active Pinpoint careers site return 404. Locale variants
 (``/fr/postings.json``) are supported but we always pull English.
 """
 
 from __future__ import annotations
 
+import logging
 import re
+from collections import Counter
 from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, ClassVar
+from xml.etree import ElementTree as ET
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType, Job
@@ -37,7 +49,12 @@ from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 if TYPE_CHECKING:
     from typing import Any
 
+    from ats_scrapers.fetch import Fetcher
+
 API_TEMPLATE = "https://{slug}.pinpointhq.com/postings.json"
+FEED_TEMPLATE = "https://{slug}.pinpointhq.com/en/jobs.xml"
+logger = logging.getLogger(__name__)
+
 # Tenants without an active careers site 3xx-redirect to the marketing
 # site — that's a "not found", not an error, so the shared Fetcher hands
 # these statuses back to us unmapped.
@@ -122,32 +139,58 @@ class PinpointScraper(BaseScraper):
         url = API_TEMPLATE.format(slug=self.company_slug)
         async with self.make_fetcher(follow_redirects=False) as fetch:
             response = await fetch.request("GET", url, handled=_REDIRECT_STATUSES)
-        if response.status_code in _REDIRECT_STATUSES:
-            raise CompanyNotFoundError(
-                f"Pinpoint tenant has no active careers site: {self.company_slug}"
-            )
+            if response.status_code in _REDIRECT_STATUSES:
+                raise CompanyNotFoundError(
+                    f"Pinpoint tenant has no active careers site: {self.company_slug}"
+                )
+            try:
+                payload = response.json()
+            except ValueError as exc:
+                raise ScraperError(
+                    f"Pinpoint returned malformed JSON for {self.company_slug}: {exc}"
+                ) from exc
+            data = payload.get("data") if isinstance(payload, dict) else None
+            if not isinstance(data, list):
+                raise ScraperError(
+                    f"Pinpoint returned unexpected payload for {self.company_slug}"
+                )
+            jobs: dict[str, Job] = {}
+            job_ids: dict[str, str] = {}
+            for item in data:
+                if not isinstance(item, dict):
+                    continue
+                job = self._parse_posting(item)
+                if job is None or job.ats_id is None or job.ats_id in jobs:
+                    continue
+                jobs[job.ats_id] = job
+                job_ids[job.ats_id] = _job_id(item)
+            if any(job.posted_at is None for job in jobs.values()):
+                published = await self._published(fetch)
+                postings = Counter(job_ids.values())
+                for ats_id, job in jobs.items():
+                    if job.posted_at is None and postings[job_ids[ats_id]] == 1:
+                        job.posted_at = published.get(job_ids[ats_id])
+        return list(jobs.values())
+
+    async def _published(self, fetch: Fetcher) -> dict[str, datetime]:
+        """The day each job of the feed was published, by job id. A feed that
+        fails gives none: the jobs are kept without a date."""
         try:
-            payload = response.json()
-        except ValueError as exc:
-            raise ScraperError(
-                f"Pinpoint returned malformed JSON for {self.company_slug}: {exc}"
-            ) from exc
-        data = payload.get("data") if isinstance(payload, dict) else None
-        if not isinstance(data, list):
-            raise ScraperError(
-                f"Pinpoint returned unexpected payload for {self.company_slug}"
-            )
-        seen: set[str] = set()
-        jobs: list[Job] = []
-        for item in data:
-            if not isinstance(item, dict):
+            feed = await fetch.get_text(FEED_TEMPLATE.format(slug=self.company_slug))
+            items = ET.fromstring(feed).findall("./channel/item")
+        except (ScraperError, ET.ParseError) as exc:
+            logger.warning("Pinpoint (%s) feed not read: %s", self.company_slug, exc)
+            return {}
+        published: dict[str, datetime] = {}
+        for item in items:
+            job_id = (item.findtext("guid") or "").rstrip("/").rsplit("/", 1)[-1]
+            try:
+                day = parsedate_to_datetime(item.findtext("pubDate") or "")
+            except ValueError:
                 continue
-            job = self._parse_posting(item)
-            if job is None or job.ats_id in seen:
-                continue
-            seen.add(job.ats_id)
-            jobs.append(job)
-        return jobs
+            if job_id and day.tzinfo is not None:
+                published[job_id] = day
+        return published
 
     def _parse_posting(self, item: dict[str, Any]) -> Job | None:
         ats_id = str(item.get("id") or "").strip()
@@ -206,6 +249,11 @@ class PinpointScraper(BaseScraper):
             fetched_at=datetime.now(UTC),
             raw=raw or None,
         )
+
+
+def _job_id(item: dict[str, Any]) -> str:
+    job = item.get("job")
+    return str(job.get("id") or "") if isinstance(job, dict) else ""
 
 
 def _map_employment_type(value: object) -> str | None:

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import pytest
 
-from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
-from ats_scrapers.models import ATSType
+from ats_scrapers.exceptions import CompanyNotFoundError, DetailFetchError, ScraperError
+from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers import HrmosScraper
 from ats_scrapers.scrapers.base import ScraperRegistry
 
@@ -254,3 +256,69 @@ def test_404_maps_to_company_not_found(httpx_mock) -> None:
 def test_rejects_untrusted_tenant_identifiers(slug: str) -> None:
     with pytest.raises(ScraperError, match="HrmosScraper"):
         HrmosScraper(slug)
+
+
+JOB_URL = f"{LISTING_URL}/0000006"
+
+
+def _job() -> Job:
+    return Job(
+        url=JOB_URL, title="監査", company="Acme", ats_type=ATSType.HRMOS, ats_id=f"{TENANT}:0000006",
+        location="東京都",
+    )
+
+
+def _job_page(posted: str = "2026-12-07T03:07:09.000Z") -> str:
+    return (
+        '<html><head><script type="application/ld+json">{"@context":"http://schema.org/",'
+        f'"@type":"JobPosting","datePosted":"{posted}",'
+        '"description":"\\u003Cp\\u003E■業務内容\\u003Cbr/\\u003EM\\u0026amp;A\\u003C/p\\u003E",'
+        '"title":"監査","validThrough":"2031-12-25T15:21:18.355Z"}</script></head><body></body></html>'
+    )
+
+
+def test_get_details_reads_the_job_page(httpx_mock) -> None:
+    httpx_mock.add_response(url=JOB_URL, text=_job_page())
+    job = _job()
+
+    read = HrmosScraper(TENANT).get_details(job)
+
+    assert read.posted_at == datetime(2026, 12, 7, 3, 7, 9, tzinfo=UTC)
+    assert read.description == "■業務内容\nM&A"
+    assert read.location == "東京都"
+    assert job.posted_at is None
+
+
+def test_get_description_dates_a_job_listed_without_a_text(httpx_mock) -> None:
+    httpx_mock.add_response(url=JOB_URL, text=_job_page())
+    job = _job()
+
+    assert HrmosScraper(TENANT).get_description(job) == "■業務内容\nM&A"
+    assert job.posted_at == datetime(2026, 12, 7, 3, 7, 9, tzinfo=UTC)
+
+
+def test_get_description_keeps_the_text_of_the_listing(httpx_mock) -> None:
+    job = _job().model_copy(update={"description": "Listed"})
+
+    assert HrmosScraper(TENANT).get_description(job) == "Listed"
+    assert httpx_mock.get_requests() == []
+
+
+def test_a_job_page_without_a_readable_date_gives_none(httpx_mock) -> None:
+    httpx_mock.add_response(url=JOB_URL, text=_job_page("soon"))
+
+    assert HrmosScraper(TENANT).get_details(_job()).posted_at is None
+
+
+@pytest.mark.parametrize(
+    ("answer", "status"),
+    [({"status_code": 404}, 404), ({"text": "<html></html>"}, 200)],
+)
+def test_a_page_that_is_not_the_job_is_a_failure(httpx_mock, answer, status) -> None:
+    httpx_mock.add_response(url=JOB_URL, is_reusable=True, **answer)
+
+    with pytest.raises(DetailFetchError) as caught:
+        HrmosScraper(TENANT).get_details(_job())
+
+    assert caught.value.status_code == status
+    assert HrmosScraper(TENANT).get_description(_job()) is None
