@@ -97,6 +97,15 @@ def test_rejects_other_inputs(slug: str) -> None:
         HireTrueScraper(slug)
 
 
+def test_requests_carry_a_browser_user_agent(httpx_mock) -> None:
+    _board(httpx_mock, [_item()])
+
+    HireTrueScraper(SLUG, include_descriptions=False).fetch()
+
+    agents = {r.headers["user-agent"] for r in httpx_mock.get_requests()}
+    assert len(agents) == 1 and "Chrome/" in agents.pop()
+
+
 def test_lists_open_requisitions_for_their_school_systems(httpx_mock) -> None:
     _board(
         httpx_mock,
