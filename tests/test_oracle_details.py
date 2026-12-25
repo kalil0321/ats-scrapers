@@ -1,5 +1,6 @@
 """Oracle ``get_details`` on recorded answers: a live requisition, one no
-longer posted (200 with an empty ``items`` list) and a refused request."""
+longer posted (200 with an empty ``items`` list, or with a record that has no
+posting start) and a refused request."""
 
 from __future__ import annotations
 
@@ -139,6 +140,51 @@ def test_posting_no_longer_posted_is_closed(httpx_mock) -> None:
 
     with pytest.raises(PostingClosedError, match=CLOSED_ID):
         OracleScraper(SLUG).get_details(_job(CLOSED_ID))
+
+
+def test_record_of_a_requisition_no_longer_posted_is_closed(httpx_mock) -> None:
+    base = "https://ecvz.fa.us2.oraclecloud.com"
+    httpx_mock.add_response(json=json.loads(_fixture("unposted.json")))
+    job = _job(
+        "63162",
+        url=f"{base}/hcmUI/CandidateExperience/en/sites/CX_1/job/63162",
+        ats_id="ecvz.fa.us2.oraclecloud.com:63162",
+    )
+
+    with pytest.raises(PostingClosedError, match="63162"):
+        OracleScraper(f"{base}/hcmUI/CandidateExperience/en/sites/CX_1").get_details(job)
+
+
+def test_unposted_record_of_another_requisition_closes_nothing(httpx_mock) -> None:
+    httpx_mock.add_response(json=json.loads(_fixture("unposted.json")))
+
+    with pytest.raises(DetailFetchError, match="does not name it") as caught:
+        OracleScraper(SLUG).get_details(_job())
+
+    assert not isinstance(caught.value, PostingClosedError)
+
+
+@pytest.mark.parametrize("change", [
+    {"ApplyWhenNotPostedFlag": True},
+    {"ApplyWhenNotPostedFlag": False, "ExternalPostedStartDate": None},
+    {"ExternalPostedStartDate": None},
+])
+def test_only_both_signs_together_say_a_requisition_is_not_posted(httpx_mock, change) -> None:
+    payload = _live()
+    payload["items"][0].pop("ApplyWhenNotPostedFlag", None)
+    payload["items"][0].update(change)
+    httpx_mock.add_response(url=DETAIL.format(id=LIVE_ID), json=payload)
+
+    assert OracleScraper(SLUG).get_details(_job()).title
+
+
+def test_a_flagged_record_without_the_start_field_is_live(httpx_mock) -> None:
+    payload = _live()
+    payload["items"][0]["ApplyWhenNotPostedFlag"] = True
+    del payload["items"][0]["ExternalPostedStartDate"]
+    httpx_mock.add_response(url=DETAIL.format(id=LIVE_ID), json=payload)
+
+    assert OracleScraper(SLUG).get_details(_job()).title
 
 
 @pytest.mark.parametrize("status", [429, 503])
