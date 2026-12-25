@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from ats_scrapers.exceptions import DetailFetchError
-from ats_scrapers.fetch import borrowed_transport, client_options, proxy_url_from_env
+from ats_scrapers.fetch import _ssl_context, borrowed_transport, client_options, proxy_url_from_env
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection
@@ -130,6 +130,9 @@ def detail_request(
         if send is not None:
             return send(httpx.Request(method, url, headers=merged), proxy, follow_redirects)
         options = client_options(proxy, sync=True)
+        if options.get("transport") is None:
+            # httpx loads the CA bundle for each client, twice with a proxy.
+            options["verify"] = _ssl_context(options["trust_env"])
 
     timeout: float | httpx.Timeout = scraper.timeout
     if connect_timeout is not None:
