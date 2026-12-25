@@ -115,6 +115,8 @@ def test_410_of_another_posting_is_not_a_closure(httpx_mock) -> None:
     ("</main>", f"<a href='{CLOSED_200}/applications/new'>Apply</a></main>"),
     ("</main>", f'<form action="{CLOSED_200}/applications" method="post"></form></main>'),
     ("</main>", '<form action="./8364183-operator/applications" method="post"></form></main>'),
+    ("</main>", f'<a class="hidden md:block" href="{CLOSED_200}/applications/new">Apply</a></main>'),
+    ("</main>", f"&#{'9' * 5000};</main>"),
     ("noindex", "index"),
     ("</h1>", "</h1><p>Stockholm</p>"),
     ("<section", "<section hidden"),

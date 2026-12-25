@@ -45,7 +45,7 @@ from ats_scrapers.scrapers._details import (
     transport_error,
     with_known,
 )
-from ats_scrapers.scrapers._htmltree import Node, visible_html
+from ats_scrapers.scrapers._htmltree import Node, parse_html, visible_html
 from ats_scrapers.scrapers._posting_detail import job_posting
 from ats_scrapers.scrapers._slug import require_host_label, require_http_url
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -317,8 +317,11 @@ def _shows_closed_notice(page: str, job_id: str) -> bool:
     ``job_id``, in any language: a page kept from search engines, whose main element
     opens on the title, one line and one sentence, with neither a link to this job's
     application form nor the form itself."""
-    root, _ = visible_html(page)
-    main = root.find("main")
+    try:
+        main = visible_html(page)[0].find("main")
+        everything = parse_html(page)
+    except ValueError:  # a malformed character reference
+        return False
     if main is None or main.attrs.get("data-careersite--jobs--form-overlay-job-id-value") != job_id:
         return False
     first = next((child for child in main.children if isinstance(child, Node)), None)
@@ -328,7 +331,8 @@ def _shows_closed_notice(page: str, job_id: str) -> bool:
         return False
     applying = re.compile(rf"^(?:[^?#]*/)?{job_id}(?:-[^/?#]*)?/applications\b")
     noindex = False
-    for node in root.walk():
+    # A link shown on wide screens only is hidden by its class: any link counts.
+    for node in everything.walk():
         if applying.search(node.attrs.get({"a": "href", "form": "action"}.get(node.tag, ""), "")):
             return False
         if node.tag == "meta" and node.attrs.get("name", "").lower() == "robots":
