@@ -324,7 +324,9 @@ def _shows_closed_notice(page: str, job_id: str) -> bool:
     first = next((child for child in main.children if isinstance(child, Node)), None)
     if first is None or [node.tag for node in first.walk()] != ["div", "h1", "h2", "p"]:
         return False
-    applying = re.compile(rf"/jobs/{job_id}(?:-[^/]*)?/applications\b")
+    if not all(node.text() for node in first.walk()):
+        return False
+    applying = re.compile(rf"^(?:[^?#]*/)?{job_id}(?:-[^/?#]*)?/applications\b")
     noindex = False
     for node in root.walk():
         if applying.search(node.attrs.get({"a": "href", "form": "action"}.get(node.tag, ""), "")):

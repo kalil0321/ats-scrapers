@@ -114,9 +114,13 @@ def test_410_of_another_posting_is_not_a_closure(httpx_mock) -> None:
 @pytest.mark.parametrize(("old", "new"), [
     ("</main>", f"<a href='{CLOSED_200}/applications/new'>Apply</a></main>"),
     ("</main>", f'<form action="{CLOSED_200}/applications" method="post"></form></main>'),
+    ("</main>", '<form action="./8364183-operator/applications" method="post"></form></main>'),
     ("noindex", "index"),
     ("</h1>", "</h1><p>Stockholm</p>"),
     ("<section", "<section hidden"),
+    ('<p class="text-lg"', '<p class="text-lg" hidden'),
+    ("Jobbannonsen är inte längre aktiv", "<span hidden>Jobbannonsen är inte längre aktiv</span>"),
+    ("Jobbannonsen är inte längre aktiv", ""),
 ])
 def test_a_page_short_of_the_closed_notice_is_live(httpx_mock, old: str, new: str) -> None:
     page = _page("closed_200.html")
