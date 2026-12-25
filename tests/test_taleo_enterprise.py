@@ -125,6 +125,13 @@ def test_slug_forms(slug: str) -> None:
     assert _parse_slug(slug) == ("acme.taleo.net", "ex")
 
 
+def test_a_section_on_the_customers_own_host() -> None:
+    scraper = TaleoEnterpriseScraper("https://Careers.Acme.example/careersection/ex/jobsearch.ftl?lang=en")
+    assert (scraper.host, scraper.section, scraper.zone) == ("careers.acme.example", "ex", "careers.acme.example")
+    assert scraper.search_url == "https://careers.acme.example/careersection/ex/jobsearch.ftl?lang=en"
+    assert TaleoEnterpriseScraper(SLUG).zone == "acme"
+
+
 @pytest.mark.parametrize(
     "slug",
     [
@@ -142,6 +149,12 @@ def test_slug_forms(slug: str) -> None:
         "https://acme.taleo.net:8443/careersection/ex/jobsearch.ftl",
         "https://acme.taleo.net/other/ex/jobsearch.ftl",
         "https://acme.taleo.net.evil.com/careersection/ex/jobsearch.ftl",
+        "https://acme.tbe.taleo.net/careersection/ex/jobsearch.ftl",
+        "https://localhost/careersection/ex/jobsearch.ftl",
+        "https://10.0.0.1/careersection/ex/jobsearch.ftl",
+        "https://[::1]/careersection/ex/jobsearch.ftl",
+        "http://careers.acme.example/careersection/ex/jobsearch.ftl",
+        "https://careers.acme.example/other/ex/jobsearch.ftl",
         # The whole path is checked, not only its start.
         "https://acme.taleo.net/careersection/ex/../admin",
         "https://acme.taleo.net/careersection/ex/sub/jobsearch.ftl",
@@ -269,6 +282,15 @@ def test_title_and_location_positions_come_from_the_payload(httpx_mock) -> None:
     assert job.posted_at == datetime(2026, 11, 12, tzinfo=UTC)
     assert job.raw is not None
     assert job.raw["contestNo"] == "NEW015884"
+
+
+def test_a_list_of_closing_dates_gives_no_posting_date(httpx_mock) -> None:
+    httpx_mock.add_response(url=SEARCH_PAGE, text=_search_page())
+    _serve(httpx_mock, [_row("1", "Engineer", date="2099-01-03"), _row("2", "Driver", date="2026-11-12")])
+
+    jobs = TaleoEnterpriseScraper(SLUG, include_descriptions=False).fetch()
+
+    assert [(job.title, job.posted_at) for job in jobs] == [("Engineer", None), ("Driver", None)]
 
 
 def test_row_without_location_or_date_columns(httpx_mock) -> None:
