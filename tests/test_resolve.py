@@ -266,6 +266,13 @@ RESOLVES = [
         "b27ab828-18a9-4f10-8ee1-8259de6c9e73",
     ),
     (
+        "https://acme-foods.rec.pro.ukg.net/ACM1500ACME/JobBoard/"
+        "b27ab828-18a9-4f10-8ee1-8259de6c9e73/?q=&o=postedDateDesc",
+        ATSType.UKG,
+        "https://acme-foods.rec.pro.ukg.net/ACM1500ACME/JobBoard/"
+        "b27ab828-18a9-4f10-8ee1-8259de6c9e73",
+    ),
+    (
         "https://recruiting.paylocity.com/Recruiting/Jobs/All/"
         "8e0feae7-e42f-437e-97b1-53b917185eed",
         ATSType.PAYLOCITY,
@@ -663,6 +670,8 @@ def test_icims_nonstandard_prefix_keeps_full_url() -> None:
         "https://www.hotjob.cn/wt/bad%20tenant/web/index",
         "https://bad_slug.zhiye.com/social/jobs",
         "https://recruiting.ultipro.com/bad-tenant/JobBoard/"
+        "11111111-2222-3333-4444-555555555555",
+        "https://acme.rec.pro.ukg.net.attacker.io/ACM1500ACME/JobBoard/"
         "11111111-2222-3333-4444-555555555555",
         "https://recruiting.paylocity.com/Recruiting/Jobs/Details/4363000",
         "https://jobs.dayforcehcm.com/en-CA/mayfair/"

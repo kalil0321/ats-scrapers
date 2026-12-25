@@ -191,6 +191,21 @@ def test_internal_board_id_from_page_is_used(httpx_mock) -> None:
     )
 
 
+def test_a_board_on_the_tenant_s_own_host_is_read_there(httpx_mock) -> None:
+    board = BOARD.replace("recruiting.ultipro.com", "acme.rec.pro.ukg.net")
+    job_id = "aaaaaaaa-1111-2222-3333-444444444444"
+    httpx_mock.add_response(url=board, text=_board_page())
+    httpx_mock.add_response(
+        method="POST",
+        url=f"{board}/JobBoardView/LoadSearchResults",
+        json={"opportunities": [_listing(job_id)], "totalCount": 1},
+    )
+
+    job = UKGProScraper(f"{board}/?q=", include_descriptions=False).fetch()[0]
+
+    assert str(job.url) == f"{board}/OpportunityDetail?opportunityId={job_id}"
+
+
 def test_unsafe_search_endpoint_fails_closed(httpx_mock) -> None:
     httpx_mock.add_response(
         url=BOARD,
@@ -329,6 +344,12 @@ def test_empty_description_keeps_listing_job(httpx_mock) -> None:
         "http://recruiting.ultipro.com/ACM1000/JobBoard/"
         "11111111-2222-3333-4444-555555555555",
         "https://evil.example/ACM1000/JobBoard/"
+        "11111111-2222-3333-4444-555555555555",
+        "https://rec.pro.ukg.net/ACM1000/JobBoard/"
+        "11111111-2222-3333-4444-555555555555",
+        f"https://{'a' * 64}.rec.pro.ukg.net/ACM1000/JobBoard/"
+        "11111111-2222-3333-4444-555555555555",
+        "https://acme.pro.ukg.net/ACM1000/JobBoard/"
         "11111111-2222-3333-4444-555555555555",
         "https://recruiting.ultipro.com/bad_slug/JobBoard/"
         "11111111-2222-3333-4444-555555555555",

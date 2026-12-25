@@ -331,6 +331,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   If a batch moves during these checks, the scraper rereads just that
   part of the search before reporting an incomplete update.
 
+- UKG Pro Recruiting boards on a tenant's own `{tenant}.rec.pro.ukg.net` host are
+  resolved and read.
 - ReachMee: a Norwegian open application (`Åpen søknad`) is left out, as a
   Swedish one is.
 - Career sites and Paradox: a site's robots.txt `Crawl-delay` spaces every
