@@ -11,6 +11,7 @@ from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, Scrape
 from ats_scrapers.models import ATSType, Job, JobLocation
 from ats_scrapers.scrapers import EdJoinScraper
 from ats_scrapers.scrapers.base import ScraperRegistry
+from ats_scrapers.scrapers.edjoin import LISTING, LISTING_ROWS
 from ats_scrapers.source_kind import source_kind
 
 SITE = "https://www.edjoin.org"
@@ -41,9 +42,34 @@ def _urlset(*urls: str, lastmod: str = "2026-12-18") -> str:
     return f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{entries}</urlset>'
 
 
-def _site(httpx_mock: HTTPXMock, *pages: str) -> None:
+def _listing_page(page: int) -> str:
+    return LISTING.format(rows=LISTING_ROWS, page=page)
+
+
+def _row(url: str, *, title: str = "On-Call Nurse", until: str | None = None, created: str = "2026-12-18") -> dict[str, object]:
+    def stamp(day: str) -> str:
+        return f"/Date({int(datetime.fromisoformat(day).replace(tzinfo=UTC).timestamp() * 1000)})/"
+
+    return {
+        "postingID": int(url.rsplit("/", 1)[1]),
+        "positionTitle": f"{title}  ",
+        "displayUntil": stamp(until) if until else "/Date(-62135568000000)/",
+        "CreationDate": stamp(f"{created}T17:05:13"),
+    }
+
+
+def _listing(httpx_mock: HTTPXMock, *rows: dict[str, object], total: int | None = None, reusable: bool = False) -> None:
+    count = len(rows) if total is None else total
+    httpx_mock.add_response(
+        url=_listing_page(1), json={"totalRecords": count, "data": list(rows)}, is_reusable=reusable,
+    )
+    httpx_mock.add_response(url=_listing_page(2), json={"totalRecords": count, "data": []}, is_reusable=reusable)
+
+
+def _site(httpx_mock: HTTPXMock, *pages: str, title: str = "On-Call Nurse") -> None:
     httpx_mock.add_response(url=INDEX, text=_index(JOBS))
     httpx_mock.add_response(url=JOBS, text=_urlset(*pages))
+    _listing(httpx_mock, *(_row(page, title=title) for page in pages))
 
 
 def _place(city: str) -> dict[str, object]:
@@ -145,6 +171,7 @@ def test_reads_each_id_once_at_its_canonical_url(httpx_mock: HTTPXMock) -> None:
         "https://example.org/Home/JobPosting/1", "http://www.edjoin.org/Home/JobPosting/2", f"{PAGE_A}x",
     ))
     httpx_mock.add_response(url=second, text=_urlset(PAGE_A, PAGE_B, PAGE_B, lastmod="2026-12-19"))
+    _listing(httpx_mock, _row(PAGE_A), _row(PAGE_B))
     httpx_mock.add_response(url=PAGE_A, text=_page())
     httpx_mock.add_response(url=PAGE_B, text=_page(
         hiringOrganization={"name": "County Office of Education"}, identifier={"value": 2305106},
@@ -209,6 +236,7 @@ def test_known_postings_are_read_again_only_when_lastmod_changes(httpx_mock: HTT
     httpx_mock.add_response(url=INDEX, text=_index(JOBS), is_reusable=True)
     for day in ("2026-12-18", "2026-12-18", "2026-12-19"):
         httpx_mock.add_response(url=JOBS, text=_urlset(PAGE_A, lastmod=day))
+    _listing(httpx_mock, _row(PAGE_A), reusable=True)
     httpx_mock.add_response(url=PAGE_A, text=_page())
     httpx_mock.add_response(url=PAGE_A, text=_page(title="School Nurse"))
     scraper = EdJoinScraper(known={})
@@ -224,13 +252,110 @@ def test_known_postings_are_read_again_only_when_lastmod_changes(httpx_mock: HTT
 
 
 def test_a_known_posting_can_expire_without_an_edit(httpx_mock: HTTPXMock) -> None:
-    _site(httpx_mock, PAGE_A)
+    _site(httpx_mock, PAGE_A, title="Nurse")
     job = _listed()
     job.source_updated_at = datetime(2026, 12, 18, tzinfo=UTC)
     job.application_deadline = datetime(2020, 1, 31, tzinfo=UTC)
     job.description = "Care for students."
 
     assert EdJoinScraper(known={PAGE_A: job}).fetch() == []
+
+
+def test_a_posting_only_the_listing_names_is_read_with_its_creation_day(httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(url=INDEX, text=_index(JOBS))
+    httpx_mock.add_response(url=JOBS, text=_urlset(PAGE_A))
+    _listing(httpx_mock, _row(PAGE_B, created="2026-12-20"), _row(PAGE_A))
+    httpx_mock.add_response(url=PAGE_A, text=_page())
+    httpx_mock.add_response(url=PAGE_B, text=_page(identifier={"value": 2305106}))
+
+    listed_only, in_sitemap = EdJoinScraper().fetch()
+
+    assert str(listed_only.url) == PAGE_B
+    assert listed_only.source_updated_at == datetime(2026, 12, 20, tzinfo=UTC)
+    assert in_sitemap.source_updated_at == datetime(2026, 12, 18, tzinfo=UTC)
+
+
+def test_a_posting_the_listing_leaves_out_is_closed(httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(url=INDEX, text=_index(JOBS))
+    httpx_mock.add_response(url=JOBS, text=_urlset(PAGE_A, PAGE_B))
+    _listing(httpx_mock, _row(PAGE_A))
+    httpx_mock.add_response(url=PAGE_A, text=_page())
+
+    (job,) = EdJoinScraper().fetch()
+
+    assert str(job.url) == PAGE_A
+
+
+def test_a_listed_posting_past_its_closing_day_is_not_read(httpx_mock: HTTPXMock) -> None:
+    _listing_with = _row(PAGE_A, until="2020-01-31T07:55:00")
+    httpx_mock.add_response(url=INDEX, text=_index(JOBS))
+    httpx_mock.add_response(url=JOBS, text=_urlset(PAGE_A))
+    _listing(httpx_mock, _listing_with)
+
+    assert EdJoinScraper().fetch() == []
+    assert not httpx_mock.get_requests(url=PAGE_A)
+
+
+def test_a_listing_that_moves_while_read_is_read_again(httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(url=INDEX, text=_index(JOBS))
+    httpx_mock.add_response(url=JOBS, text=_urlset(PAGE_A, PAGE_B))
+    # A posting added while the first pass read: its rows no longer add up.
+    _listing(httpx_mock, _row(PAGE_A), _row(PAGE_B), total=3)
+    _listing(httpx_mock, _row(PAGE_A), _row(PAGE_B))
+    httpx_mock.add_response(url=PAGE_A, text=_page())
+    httpx_mock.add_response(url=PAGE_B, text=_page(identifier={"value": 2305106}))
+
+    assert [str(job.url) for job in EdJoinScraper().fetch()] == [PAGE_A, PAGE_B]
+    assert len(httpx_mock.get_requests(url=_listing_page(1))) == 2
+
+
+def test_a_listing_that_keeps_moving_fails_the_read(httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(url=INDEX, text=_index(JOBS))
+    httpx_mock.add_response(url=JOBS, text=_urlset(PAGE_A, PAGE_B))
+    httpx_mock.add_response(url=_listing_page(1), json={"totalRecords": 2, "data": [_row(PAGE_A)]}, is_reusable=True)
+    httpx_mock.add_response(url=_listing_page(2), json={"totalRecords": 2, "data": [_row(PAGE_A)]}, is_reusable=True)
+    httpx_mock.add_response(url=_listing_page(3), json={"totalRecords": 2, "data": []}, is_reusable=True)
+
+    with pytest.raises(ScraperError, match="changed while read: 1 postings in 2 rows"):
+        EdJoinScraper().fetch()
+
+
+@pytest.mark.parametrize("answer", [{"text": "<html>Maintenance</html>"}, {"json": {"totalRecords": 0, "data": []}},
+                                    {"json": {"totalRecords": 1, "data": [{"postingID": "x"}]}}, {"status_code": 500}])
+def test_a_page_that_is_not_a_listing_fails_the_read(httpx_mock: HTTPXMock, answer: dict[str, object]) -> None:
+    httpx_mock.add_response(url=INDEX, text=_index(JOBS))
+    httpx_mock.add_response(url=JOBS, text=_urlset(PAGE_A))
+    httpx_mock.add_response(url=_listing_page(1), is_reusable=True, **answer)
+
+    with pytest.raises(ScraperError, match=r"listing page 1|returned 500"):
+        EdJoinScraper().fetch()
+
+
+def test_a_stored_posting_is_read_again_when_its_listed_title_changes(httpx_mock: HTTPXMock) -> None:
+    _site(httpx_mock, PAGE_A, title="School Nurse")
+    httpx_mock.add_response(url=PAGE_A, text=_page(title="School Nurse"))
+    stored = _listed()
+    stored.title = "On-Call Nurse"
+    stored.source_updated_at = datetime(2026, 12, 18, tzinfo=UTC)
+    stored.description = "Care for students."
+    known = {PAGE_A: stored}
+
+    (job,) = EdJoinScraper(known=known).fetch()
+
+    assert job.title == known[PAGE_A].title == "School Nurse"
+
+
+def test_a_stored_posting_the_listing_agrees_with_is_not_read(httpx_mock: HTTPXMock) -> None:
+    _site(httpx_mock, PAGE_A, title="on-call   NURSE")
+    stored = _listed()
+    stored.title = "On-Call Nurse"
+    stored.source_updated_at = datetime(2026, 12, 18, tzinfo=UTC)
+    stored.description = "Care for students."
+
+    (job,) = EdJoinScraper(known={PAGE_A: stored}).fetch()
+
+    assert job.title == "On-Call Nurse"
+    assert not httpx_mock.get_requests(url=PAGE_A)
 
 
 def test_robots_closing_the_site_fails_the_read(httpx_mock: HTTPXMock) -> None:
