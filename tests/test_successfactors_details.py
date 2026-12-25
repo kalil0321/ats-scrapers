@@ -25,6 +25,10 @@ LIVE_URL = "https://careers.adnovum.com/job/Zurich-IAM-Engineer-%28a%29/11649768
 CLOSED_URL = "https://careers.adnovum.com/job/Singapore-Senior-Mobile-Engineer-%28a%29/1164950855/"
 # Open in 2024, filled since.
 CLOSED_DE_URL = "https://careers.sbb.ch/job/Muttenz-Rangierlokf%C3%BChrerin/893307301/"
+# Open in December 2026, filled since: its page keeps the JobPosting type.
+CLOSED_TYPED_URL = (
+    "https://careers.sumitomocorp.com/job/Washington-Policy-Research-Intern-DC-20006/1438346500/"
+)
 # An id the site never had.
 UNKNOWN_URL = "https://careers.adnovum.com/job/Zurich-Nothing/1000000055/"
 
@@ -151,6 +155,7 @@ def test_a_job_whose_id_is_unchanged_keeps_its_global_id(httpx_mock) -> None:
     [
         (CLOSED_URL, "site_closed.html", "Sorry, this position has been filled."),
         (CLOSED_DE_URL, "site_closed_de.html", "Diese Stelle wurde leider bereits besetzt."),
+        (CLOSED_TYPED_URL, "site_closed_typed.html", "Sorry, this position has been filled."),
     ],
 )
 def test_closed_posting_raises_posting_closed(httpx_mock, url, page, message) -> None:
@@ -223,6 +228,66 @@ def test_untyped_job_with_a_description_is_not_closed(httpx_mock) -> None:
         SuccessFactorsScraper(SITE).get_details(_job())
 
     assert caught.value.status_code == 200
+
+
+def test_closed_notice_in_a_box_with_more_classes_is_closed(httpx_mock) -> None:
+    page = _fixture("site_closed_typed.html").replace('class="job"', 'class="job clearfix"', 1)
+    httpx_mock.add_response(url=CLOSED_TYPED_URL, text=page)
+
+    with pytest.raises(PostingClosedError):
+        SuccessFactorsScraper(SITE).get_details(_job(CLOSED_TYPED_URL))
+
+
+@pytest.mark.parametrize("more", [
+    '<a href="/talentcommunity/apply/1438346500/?locale=en_US">Send</a>',
+    '<button class="btn apply dialogApplyBtn">Apply now</button>',
+    '<span itemprop="description">Research trade policy.</span>',
+])
+def test_typed_job_with_a_short_text_and_more_is_live(httpx_mock, more: str) -> None:
+    page = _fixture("site_closed_typed.html").replace("</body>", f"{more}</body>")
+    httpx_mock.add_response(url=CLOSED_TYPED_URL, text=page)
+
+    result = SuccessFactorsScraper(SITE).get_details(_job(CLOSED_TYPED_URL))
+
+    assert result.title == "Policy Research Intern"
+
+
+def test_typed_job_with_a_short_text_that_search_engines_may_index_is_live(httpx_mock) -> None:
+    page = _fixture("site_closed_typed.html").replace('content="noindex"', 'content="index"', 1)
+    httpx_mock.add_response(url=CLOSED_TYPED_URL, text=page)
+
+    result = SuccessFactorsScraper(SITE).get_details(_job(CLOSED_TYPED_URL))
+
+    assert result.title == "Policy Research Intern"
+
+
+def test_typed_job_whose_text_a_script_loads_is_live(httpx_mock) -> None:
+    page = _fixture("site_closed_typed.html").replace(
+        "<p><strong>Sorry, this position has been filled.</strong></p>",
+        '<div role="region"><span id="jobDescRegion">Stellenbeschreibung</span>'
+        '<csb-loader path="de_DE" page="posting"></csb-loader></div>',
+        1,
+    )
+    httpx_mock.add_response(url=CLOSED_TYPED_URL, text=page)
+
+    assert SuccessFactorsScraper(SITE).get_details(_job(CLOSED_TYPED_URL)).title == "Policy Research Intern"
+
+
+@pytest.mark.parametrize("inside", [
+    '<h1><span itemprop="title">Praktikum - Kommunikation E-Mobility (d/m/w)</span></h1>',
+    "<p><strong>&nbsp;</strong></p>",
+    '</div><div class="job"><p><strong>Other jobs</strong></p>',
+])
+def test_untyped_job_with_another_short_text_is_not_closed(httpx_mock, inside: str) -> None:
+    page = _fixture("site_closed.html").replace(
+        "<p><strong>Sorry, this position has been filled.</strong></p>", inside, 1
+    )
+    httpx_mock.add_response(url=CLOSED_URL, text=page)
+
+    with pytest.raises(DetailFetchError, match="without a closed notice") as caught:
+        SuccessFactorsScraper(SITE).get_details(_job(CLOSED_URL))
+
+    assert not isinstance(caught.value, PostingClosedError)
 
 
 def test_untyped_job_without_a_message_is_not_closed(httpx_mock) -> None:
