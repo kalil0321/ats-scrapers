@@ -46,6 +46,14 @@ def _job(url: str = LIVE_PAGE, ats_id: str | None = LIVE_ID, own_link: str | Non
     )
 
 
+def test_a_page_that_refutes_the_listed_date_clears_it(httpx_mock) -> None:
+    page = _fixture("ups_live.html").replace('"postedDate":"2026-', '"postedDate":"2018-')
+    httpx_mock.add_response(url=LIVE_PAGE, text=page)
+    job = _job().model_copy(update={"posted_at": datetime(2018, 9, 1, tzinfo=UTC)})
+
+    assert PhenomScraper(UPS).get_details(job).posted_at is None
+
+
 def test_live_posting_is_returned_filled(httpx_mock) -> None:
     httpx_mock.add_response(url=LIVE_PAGE, text=_fixture("ups_live.html"))
     job = _job()

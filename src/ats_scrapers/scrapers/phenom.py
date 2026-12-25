@@ -246,18 +246,21 @@ class PhenomScraper(BaseScraper):
         removed posting), and :class:`DetailFetchError` when the answer is
         not the posting otherwise.
         """
-        read = self._read_page(job)
+        read, posting = self._read_page(job)
         updates = {
             name: value
             for name in type(read).model_fields
             if name not in _IDENTITY_FIELDS and (value := getattr(read, name)) is not None
         }
+        if read.posted_at is None and posting.get("postedDate"):
+            updates["posted_at"] = None
         if job.raw and read.raw:
             updates["raw"] = {**job.raw, **read.raw}
         return job.model_copy(deep=True, update=updates)
 
-    def _read_page(self, job: Job) -> Job:
-        """The posting of ``job``'s page, parsed as a listing row. One GET, no retry."""
+    def _read_page(self, job: Job) -> tuple[Job, dict[str, Any]]:
+        """The posting of ``job``'s page, parsed as a listing row, and as the
+        page gives it. One GET, no retry."""
         # A removed posting's page answers 410 with no job in its data
         # (``phApp.ddo.jobDetail`` with ``hits: 0``). A live posting asked for
         # under a /{country}/{lang} it is not published in answers the same,
@@ -310,7 +313,7 @@ class PhenomScraper(BaseScraper):
             raise response_error("Phenom", url, response, reason=reason)
         if read.description is None:
             read.description = _clean_description(posting.get("descriptionTeaser"))
-        return read
+        return read, posting
 
     def _detail_get(self, url: str) -> httpx.Response:
         return detail_request(self, url, headers=_BASE_HEADERS)
@@ -750,8 +753,12 @@ def _posting_date(item: dict[str, Any]) -> datetime | None:
     created = _parse_iso(item.get("dateCreated") or item.get("createdAt"))
     if posted is None or created is None:
         return posted or created
-    delay = created.replace(tzinfo=UTC) - posted.replace(tzinfo=UTC)
+    delay = _utc(created) - _utc(posted)
     return posted if delay <= MAX_ARRIVAL_DELAY else None
+
+
+def _utc(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
 def _parse_iso(value: object) -> datetime | None:
