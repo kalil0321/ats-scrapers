@@ -754,7 +754,10 @@ def test_the_order_of_a_date_depends_on_the_language(lang: str, date: str, expec
     page = f'<html lang="{lang}"><body><div id="x_divBeginDate"><h3>Date</h3>{date}</div></body></html>'
 
     assert _parse_offer(page).posted_at == expected
-    assert _parse_offer(page.replace(f' lang="{lang}"', ""), lang).posted_at == expected
+    page = page.replace(f' lang="{lang}"', "")
+    assert _parse_offer(page, lang).posted_at == expected
+    # Without a language, either order is possible.
+    assert _parse_offer(page).posted_at == _parse_offer(page, "en").posted_at
 
 
 @pytest.mark.parametrize(
@@ -772,22 +775,21 @@ def test_the_order_of_a_date_depends_on_the_language(lang: str, date: str, expec
             datetime(2026, 12, 24, tzinfo=UTC),
         ),
         ('<div id="x_divMajDate"><h3> Date de parution </h3> 24/12/2026 </div>', None),
-        ('<div id="x_divBeginDate"><h3> Publication start date </h3> 12/24/2026 </div>', None),
         ('<p id="fldjobdescription_date1">28/12/2026</p>', None),
     ],
 )
 def test_the_posting_date_is_the_publication_start(dates: str, expected: datetime | None) -> None:
     page = _offer_page("Texte").replace("<body>", f"<body>{dates}")
-    page = page.replace("<head>", '<head><meta name="Description" content="Date : 16/09/2026." />')
+    page = page.replace("<html>", '<html lang="fr">').replace("<head>", '<head><meta name="Description" content="Date : 16/09/2026." />')
 
     assert _parse_offer(page).posted_at == expected
 
 
 def test_the_offer_page_dates_the_job(httpx_mock) -> None:
     _serve(httpx_mock, [_item(1)])
-    _serve_offer(httpx_mock, 1, '<div id="x_divBeginDate"><h3>Début</h3>05/11/2026</div>Texte')
+    _serve_offer(httpx_mock, 1, '<div id="x_divBeginDate"><h3>Début</h3>24/11/2026</div>Texte')
 
-    assert _scraper(include_descriptions=True).fetch()[0].posted_at == datetime(2026, 11, 5, tzinfo=UTC)
+    assert _scraper(include_descriptions=True).fetch()[0].posted_at == datetime(2026, 11, 24, tzinfo=UTC)
 
 
 def test_an_offer_page_laid_out_by_the_customer_still_gives_its_text(httpx_mock) -> None:

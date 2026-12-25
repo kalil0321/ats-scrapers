@@ -584,8 +584,9 @@ def _parse_offer(page: str, language: str | None = None) -> _Offer:
     area = None
     root = parse_html(page)
     html_node = root.find("html")
-    language = (html_node.attrs.get("lang") if html_node else None) or language or ""
-    english = language.lower().startswith("en")
+    lang = (html_node.attrs.get("lang") if html_node else None) or language
+    # A page of unknown language may be an English one.
+    day_first = not (lang or "en").lower().startswith("en")
     for node in root.walk():
         identifier = node.attrs.get("id", "").lower()
         if not identifier:
@@ -602,22 +603,22 @@ def _parse_offer(page: str, language: str | None = None) -> _Offer:
         elif identifier == _AREA_ID:
             area = area or node.text() or None
         elif identifier.endswith(_BEGIN_DATE_ID_SUFFIX):
-            offer.posted_at = offer.posted_at or _day(node.text(), english=english)
+            offer.posted_at = offer.posted_at or _day(node.text(), day_first=day_first)
     # The place first, then the area it is in, each as the site gives it.
     offer.location = ", ".join(part for part in (place, area) if part) or None
     return offer
 
 
-def _day(text: str, *, english: bool) -> datetime | None:
-    """The day a date gives, day first. English sites write either order: a
-    date that reads both ways there is left out."""
+def _day(text: str, *, day_first: bool) -> datetime | None:
+    """The day a date gives. English sites write either order: without
+    ``day_first``, a date that reads both ways is left out."""
     match = _DAY_RE.search(text)
     if match is None:
         return None
     day, month, year = map(int, match.groups())
-    if english and month > 12:
+    if not day_first and month > 12:
         day, month = month, day
-    elif english and day <= 12 and day != month:
+    elif not day_first and day <= 12 and day != month:
         return None
     try:
         return datetime(year, month, day, tzinfo=UTC)

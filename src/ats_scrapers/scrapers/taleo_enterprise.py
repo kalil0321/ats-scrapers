@@ -557,7 +557,9 @@ class TaleoEnterpriseScraper(BaseScraper):
         if description and not job.description:
             job.description = description
         if job.posted_at is None:
-            job.posted_at = _posting_date(page, (job.ats_id or "").partition(":")[2])
+            job.posted_at = _posting_date(
+                page, (job.ats_id or "").partition(":")[2], contest=job.requisition_id is not None
+            )
 
 
 def _identity(row: dict[str, Any]) -> str:
@@ -721,8 +723,9 @@ def _history(page: str) -> list[str]:
     return [unquote(field) for field in html.unescape(value.group(1)).split(_FIELD_SEPARATOR)]
 
 
-def _posting_date(page: str, key: str) -> datetime | None:
-    """The day a detail page names as the posting date of requisition ``key``.
+def _posting_date(page: str, key: str, *, contest: bool = True) -> datetime | None:
+    """The day a detail page names as the posting date of requisition ``key``,
+    a contest number or, without ``contest``, a job id.
 
     The closing date is the next value: names and values that do not line up
     on ``key`` give no date.
@@ -737,12 +740,13 @@ def _posting_date(page: str, key: str) -> datetime | None:
     values[0] = values[0].removeprefix(_DETAIL_START)
     # The separator of the next part is in the last value.
     end = next((i for i, value in enumerate(values, 1) if _PART_SEPARATOR in value), None)
-    if end != len(names):
+    if end is None or end != len(names):
         return None
+    values[end - 1] = values[end - 1].partition(_PART_SEPARATOR)[0]
     row: dict[str, str] = {}
     for name, value in zip(names, values, strict=False):
         row.setdefault(name, _ESCAPE_RE.sub(r"\1", value).strip())
-    if key not in (row.get("reqlistitem.contestnumber"), row.get("reqlistitem.no")):
+    if not key or key != row.get("reqlistitem.contestnumber" if contest else "reqlistitem.no"):
         return None
     posted = _TIME_OF_DAY_RE.sub("", row.get("reqlistitem.postingdate", ""))
     return _parse_date(posted, (*_DATE_FORMATS, "%b-%d-%Y"))

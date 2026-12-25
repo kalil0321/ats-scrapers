@@ -966,6 +966,27 @@ def test_detail_values_that_do_not_line_up_give_no_date() -> None:
     assert _posting_date(_named_detail_page("Dec 22, 2026", names=""), "7") is None
     assert _posting_date(_named_detail_page("Dec 22, 2026", contest="8"), "7") is None
     assert _posting_date(_named_detail_page(), "7") is None
+    assert _posting_date(_named_detail_page("Dec 22, 2026", contest=""), "") is None
+
+
+def test_a_requisition_is_matched_on_its_own_kind_of_number() -> None:
+    page = _named_detail_page("Dec 22, 2026")
+    posted = datetime(2026, 12, 22, tzinfo=UTC)
+
+    assert _posting_date(page, "499702") is None
+    assert _posting_date(page, "499702", contest=False) == posted
+    assert _posting_date(page, "7", contest=False) is None
+
+
+def test_the_posting_date_can_be_the_last_value_named() -> None:
+    values = ("ftlx0", "rdPager!$!88", "7", "Dec 22, 2026!$!ftlerrors", "")
+    encoded = "!|!".join(quote(value, safe="") for value in values)
+    page = (
+        f'<input name="initialHistory" value="{encoded}" />descRequisition: {{ _hlid: '
+        "['reqlistitem.no','reqlistitem.contestnumber','reqlistitem.postingdate'] }"
+    )
+
+    assert _posting_date(page, "7") == datetime(2026, 12, 22, tzinfo=UTC)
     assert _posting_date(_detail_page("!*!<p>Text</p>"), "7") is None
 
 
