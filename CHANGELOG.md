@@ -319,6 +319,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Fixed
 
+- Factorial portals on `factorial.es` and `factorialhr.com.br` are read, and a
+  sitemap on any other host fails instead of giving an empty board. A posting's
+  facts are told apart by their icon: pay is no longer read as a place, the
+  place in "Hybrid (place)" is kept, and permanent part-time jobs are part-time.
 - Paycom portals served by `phx.us-west.paycomonline.net` are resolved and read;
   their slug is the portal URL.
 - Sitemap readers accept a sitemap signed in a comment after its last tag, as

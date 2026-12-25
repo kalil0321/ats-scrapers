@@ -433,7 +433,9 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
         (
             ".factorial.com",
             ".factorial.co",
+            ".factorial.es",
             ".factorialhr.com",
+            ".factorialhr.com.br",
             ".factorialhr.es",
             ".factorialhr.de",
             ".factorialhr.fr",
