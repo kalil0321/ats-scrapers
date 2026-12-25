@@ -48,7 +48,7 @@ from datetime import UTC, datetime, time
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
-from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
+from urllib.parse import parse_qs, unquote, urlencode, urljoin, urlparse, urlunparse
 from xml.etree import ElementTree as ET
 
 import httpx
@@ -166,11 +166,39 @@ _JOB_POSTING_TYPE_RE = re.compile(r'itemtype="https?://schema\.org/JobPosting"',
 _JOB_MESSAGE_RE = re.compile(r'<div\b[^>]*\bclass="job(?:\s[^"]*)?"[^>]*>', re.IGNORECASE)
 # The notice alone in that box, as every site shows it.
 _JOB_NOTICE_RE = re.compile(r"\s*<p>\s*<strong>([^<]+)</strong>\s*</p>\s*</div>", re.IGNORECASE)
+# What a requisition's address shows instead, there also when the job is open in
+# another language. The same box may hold an error, so only known texts count.
+_UNAVAILABLE_RE = re.compile(
+    r'\s*<p\s+class="jobErrMsg">\s*<strong>([^<]+)</strong>\s*</p>\s*</div>', re.IGNORECASE
+)
+_UNAVAILABLE_TEXTS = frozenset({
+    "You can't view this job because it's not available at this time.",
+    "Sie können diese Stelle nicht anzeigen, da sie derzeit nicht verfügbar ist.",
+    "Vous ne pouvez pas voir cette offre d’emploi car elle n’est pas disponible actuellement.",
+    "No puede ver este puesto porque no está disponible en este momento.",
+    "No puede visualizar este empleo porque no está disponible en este momento.",
+    "Impossibile visualizzare questo lavoro perché non è disponibile al momento.",
+    "U kunt deze vacature niet weergeven omdat deze momenteel niet beschikbaar is.",
+    "Du kan inte visa jobbet då det inte är tillgängligt just nu.",
+    "Du kan ikke få vist dette job, da det ikke er tilgængeligt p.t.",
+    "Bạn không thể xem công việc này vì nó không khả dụng vào lúc này.",
+    "Şu anda mevcut olmadığından bu işi görüntüleyemezsiniz.",
+})
+# The end of a job page's path: its posting id, or its requisition id and language.
+_PAGE_ID_RE = re.compile(r"/job/(?:.*/)?(\d+)(-[a-z]{2}_[A-Z]{2})?/?$")
+_INVITE_ID_RE = re.compile(r"/job-invite/(\d+)/?$")
+# A requisition's address leads to its invitation, then its page.
+_MAX_MOVES = 3
 _NOINDEX_RE = re.compile(r'<meta\b[^>]*\bname="robots"[^>]*\bcontent="[^"]*noindex', re.IGNORECASE)
+_APPLY_ID_RE = re.compile(r'\bhref="[^"]*/talentcommunity/apply/(\d+)', re.IGNORECASE)
+_APPLY_BUTTON_RE = re.compile(
+    r'<(?:a|button)\b[^>]*\bclass="[^"]*\bunify-apply-now\b', re.IGNORECASE
+)
 _APPLY_CONTROL_RE = re.compile(r'/talentcommunity/apply/|\bclass="[^"]*\bapply\b', re.IGNORECASE)
 _TITLE_START_RE = re.compile(
     r'<(?P<tag>[a-z][a-z0-9]*)\b[^>]*\bitemprop="title"[^>]*>', re.IGNORECASE
 )
+_OG_TITLE_RE = re.compile(r'<meta\s+property="og:title"\s+content="([^"]*)"', re.IGNORECASE)
 _DESCRIPTION_START_RE = re.compile(
     r'<(?P<tag>[a-z][a-z0-9]*)\b[^>]*\bitemprop="description"[^>]*>', re.IGNORECASE
 )
@@ -184,7 +212,9 @@ _LEGACY_POSTED_RE = re.compile(r'\bid="postedOnFastDate"\s+value="(\d+)"')
 # A closed posting's notice is one sentence; a job body is far longer.
 _CLOSED_MESSAGE_LIMIT = 400
 _STYLE_RE = re.compile(r"<(style|script)\b[^>]*>.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
-_LEGACY_CLOSED_TEXT = "It has either been deleted or is no longer available for application."
+_LEGACY_CLOSED_RE = re.compile(
+    r"<td\b[^>]*>[^<]*It has either been deleted or is no longer available for application\."
+)
 
 _EMPLOYMENT_TYPE_PATTERNS = {
     "intern": "INTERN",
@@ -648,17 +678,34 @@ class SuccessFactorsScraper(BaseScraper):
                 status_code=None,
                 url=url,
             )
-        response = self._detail_response(url)
+        asked, response = url, self._detail_response(url)
+        seen = {url}
+        requisition = legacy[2] if legacy else None
+        while len(seen) <= _MAX_MOVES:
+            requisition = requisition or _requisition_in(url)
+            moved = _moved_to(url, response, requisition)
+            if moved is None or moved in seen:
+                break
+            seen.add(moved)
+            url, response = moved, self._detail_response(moved)
         if response.status_code != 200:
             location = response.headers.get("Location")
             reason = f"{response.status_code} to {location}" if location else None
             raise response_error("SuccessFactors", url, response, reason=reason)
         detail = job.model_copy(deep=True)
         try:
-            if legacy is not None:
+            if legacy is not None and _legacy_posting(url):
                 self._apply_legacy_page(detail, url, response, legacy)
             else:
-                _apply_site_page(detail, url, response)
+                posting = _PAGE_ID_RE.search(unquote(urlparse(asked).path))
+                if legacy is not None:
+                    detail.ats_id = detail.ats_id or f"{legacy[1]}:{legacy[2]}"
+                    detail.requisition_id = legacy[2]
+                elif url != asked and posting:
+                    detail.ats_id = detail.ats_id or posting[1] + (posting[2] or "")
+                # The caller may have named the language, in an address or for the board.
+                named = (posting and posting[2]) or "locale=" in f"{job.url} {self.company_slug}"
+                _apply_site_page(detail, url, response, moved=url != asked and not named)
         except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
             raise response_error("SuccessFactors", url, response, reason="a malformed page") from exc
         detail.fetched_at = datetime.now(UTC)
@@ -712,19 +759,28 @@ class SuccessFactorsScraper(BaseScraper):
         response: httpx.Response,
         posting: tuple[str, str, str],
     ) -> None:
-        # A removed requisition answers 200 with an empty title and a message
-        # in place of the job. Only the English message is matched: other
-        # locales and other empty pages stay unknown.
+        # A removed requisition answers 200 with a message in place of the job,
+        # under an empty title, the site's own one or none. Only the English
+        # message is matched: other locales and other empty pages stay unknown.
         _, company_id, requisition_id = posting
         page = response.text
+        described = _LEGACY_DESCRIPTION_RE.search(page)
+        if (
+            _LEGACY_CLOSED_RE.search(page)
+            and not described
+            and not re.search(r'\bid="applyButton', page)
+        ):
+            raise PostingClosedError(
+                f"SuccessFactors requisition {requisition_id} of {company_id} is closed: {url}"
+            )
         heading = _LEGACY_HEADING_RE.search(page)
+        if heading is None and described:
+            # A site's own heading has no fixed markup, the page's title names the job.
+            heading = re.search(
+                rf"<title>([^<]*\({re.escape(requisition_id)}\))\s*</title>", page, re.IGNORECASE
+            )
         title = _clean_description(heading[1]) if heading else None
         if not title:
-            if heading and _LEGACY_CLOSED_TEXT in page:
-                raise PostingClosedError(
-                    f"SuccessFactors requisition {requisition_id} of {company_id} "
-                    f"is closed: {url}"
-                )
             raise response_error(
                 "SuccessFactors", url, response, reason="a page without the requisition"
             )
@@ -745,8 +801,80 @@ class SuccessFactorsScraper(BaseScraper):
                 job.posted_at = datetime.fromtimestamp(int(posted[1]) / 1000, UTC)
 
 
-def _apply_site_page(job: Job, url: str, response: httpx.Response) -> None:
-    """Fill ``job`` from a recruiting-marketing job page."""
+def _moved_to(url: str, response: httpx.Response, requisition: str | None) -> str | None:
+    """Where the page of the same job is, when ``response`` redirects there.
+
+    A site gives the requisition of a posting id, a legacy URL the invitation of
+    its requisition, and a renamed host the same id. Any other address,
+    ``/errorpage/`` first, says nothing about the job. ``requisition`` is the
+    one known so far.
+    """
+    if not response.has_redirect_location:
+        return None
+    try:
+        # A page read under SAP's name still redirects within the public host.
+        target = urljoin(url, response.headers["Location"])
+        to, source = urlparse(target), urlparse(url)
+    except ValueError:
+        return None
+    if to.scheme != "https":
+        return None
+    if invite := _INVITE_ID_RE.search(to.path):
+        handed = _is_legacy_host(source.hostname or "") and invite[1] == requisition
+        return target if handed else None
+    if not (goal := _PAGE_ID_RE.search(unquote(to.path))):
+        return None
+    page = _PAGE_ID_RE.search(unquote(source.path))
+    same_host = source.netloc == to.netloc
+    # Another employer can have the same id.
+    named = page is not None and _same_name(source.path, to.path)
+    if goal[2] and requisition:
+        same = goal[1] == requisition and (same_host or named)
+    elif goal[2]:
+        same = same_host and named
+    elif page:
+        same = not page[2] and goal[1] == page[1] and (same_host or named)
+    else:
+        same = same_host and _INVITE_ID_RE.search(source.path) is not None
+    return target if same else None
+
+
+def _requisition_in(url: str) -> str | None:
+    path = unquote(urlparse(url).path)
+    if invite := _INVITE_ID_RE.search(path):
+        return invite[1]
+    page = _PAGE_ID_RE.search(path)
+    return page[1] if page and page[2] else None
+
+
+def _same_name(path: str, other: str) -> bool:
+    """Whether two job addresses name the same job: one may add a place to it."""
+    names = []
+    for address in (path, other):
+        name = html.unescape(unquote(address.rstrip("/").split("/")[-2]))
+        words = re.findall(r"\w+", name.lower())
+        names.append(f" {' '.join(words)} ")
+    short, long = sorted(names, key=len)
+    enough = 2 * len(short.split()) >= len(long.split())
+    return enough and short.strip() not in ("", "job") and short in long
+
+
+def _takes_applications(page: str, url: str) -> bool:
+    """Whether the page has an apply button for its own id, and for no other."""
+    own = _PAGE_ID_RE.search(unquote(urlparse(url).path))
+    if own is None or not re.search(rf"\bjobID\s*:\s*{own[1]}\b", page):
+        return False
+    ids = set(_APPLY_ID_RE.findall(page))
+    return ids == {own[1]} or (not ids and _APPLY_BUTTON_RE.search(page) is not None)
+
+
+def _apply_site_page(
+    job: Job, url: str, response: httpx.Response, *, moved: bool = False
+) -> None:
+    """Fill ``job`` from a recruiting-marketing job page.
+
+    ``moved``: the site itself chose this address, and so the language of the job.
+    """
     # A closed posting answers 200 with the site's "position filled" message in
     # place of the job, on a page kept from search engines. Some live pages hold a
     # title only, or load their text with a script, so a short text proves nothing:
@@ -759,6 +887,11 @@ def _apply_site_page(job: Job, url: str, response: httpx.Response) -> None:
     box = _JOB_MESSAGE_RE.search(page, shell.end())
     notice = _JOB_NOTICE_RE.match(page, box.end()) if box else None
     message = html.unescape(notice[1]).strip() if notice else ""
+    unavailable = _UNAVAILABLE_RE.match(page, box.end()) if box else None
+    if unavailable:
+        message = html.unescape(unavailable[1]).strip()
+        if not moved or message not in _UNAVAILABLE_TEXTS:
+            message = ""
     if (
         0 < len(message) <= _CLOSED_MESSAGE_LIMIT
         and _NOINDEX_RE.search(page)
@@ -766,12 +899,17 @@ def _apply_site_page(job: Job, url: str, response: httpx.Response) -> None:
         and not _APPLY_CONTROL_RE.search(page)
     ):
         raise PostingClosedError(f"SuccessFactors posting is closed ({message}): {url}")
-    # Most closed pages, and some templates, leave out the JobPosting type.
-    if not _JOB_POSTING_TYPE_RE.search(shell[0]):
+    if unavailable:
+        raise response_error("SuccessFactors", url, response, reason="a message without a job")
+    # Some templates leave out the JobPosting type or the title's markup.
+    open_page = _takes_applications(page, url)
+    if not open_page and not _JOB_POSTING_TYPE_RE.search(shell[0]):
         raise response_error(
             "SuccessFactors", url, response, reason="an untyped job without a closed notice"
         )
     title_text = _clean_description(_element_html(page, _TITLE_START_RE))
+    if not title_text and open_page and (named := _OG_TITLE_RE.search(page)):
+        title_text = _first_text(html.unescape(named[1]))
     if not title_text:
         # A posting is live only when its own page names it.
         raise response_error("SuccessFactors", url, response, reason="a job without a title")
