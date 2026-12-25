@@ -29,7 +29,9 @@ DETAIL_CONCURRENCY = 8
 # ``JobLocationType``, read from live boards: 0 is hybrid (a third of these postings say so), 1 on-site
 # (store and plant jobs), 2 remote (``CA Remote``).
 _WORKPLACES: dict[int, WorkplaceType] = {0: "hybrid", 1: "onsite", 2: "remote"}
-_HOST_RE = re.compile(r"^recruiting\d*\.ultipro\.(?:com|ca)$", re.IGNORECASE)
+_HOST_RE = re.compile(
+    r"^(?:recruiting\d*\.ultipro\.(?:com|ca)|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.rec\.pro\.ukg\.net)$", re.IGNORECASE
+)
 _TENANT_RE = re.compile(r"^[A-Za-z0-9]+$")
 _UUID_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-"

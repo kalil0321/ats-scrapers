@@ -319,6 +319,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Fixed
 
+- UKG Pro Recruiting boards on a tenant's own `{tenant}.rec.pro.ukg.net` host are
+  resolved and read.
 - Sitemap readers accept a sitemap signed in a comment after its last tag, as
   WordPress plugins write it.
 - Sitemap readers pick up a pay range given on `baseSalary` when its nested
