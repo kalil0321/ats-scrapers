@@ -44,11 +44,14 @@ announced pages that is the only end signal there is.
 payload names are trusted: ``linkedColumn`` is the title and
 ``locationsColumns`` are locations (each a JSON list of place names). A row
 that does not name its title column is not read (no position is guessed).
-A remaining column that reads as a date is taken as the posting date.
+A remaining column that reads as a date is taken as the posting date. One
+with a time of day is not: some sections list their closing date that way.
 
 The description is on the detail page (``jobdetail.ftl?job={contestNo}``),
 inside the hidden ``initialHistory`` field: values separated by ``!|!``,
-URL-encoded, with rich-text values marked by a ``!*!`` prefix.
+URL-encoded, with rich-text values marked by a ``!*!`` prefix. The page names
+the values of the posting in the ``_hlid`` array of ``descRequisition``. A
+posting listed without a date takes the one named ``postingdate`` there.
 
 Older sections have no portal number. Their search page lists the postings
 through its own pager, and names the values of a listed row in the
@@ -128,6 +131,10 @@ _LEGACY_SORT = "10"  # posting date, newest first
 _LEGACY_LIST = "listRequisition"
 _LEGACY_INTERFACE = "requisitionListInterface"
 _LEGACY_FIELDS_RE = re.compile(r"\blistRequisition:\s*\{[^{}]*?\b_hlid:\s*\[([^\]]*)\]")
+_DETAIL_FIELDS_RE = re.compile(r"\bdescRequisition:\s*\{[^{}]*?\b_hlid:\s*\[([^\]]*)\]")
+# What comes right before the first of the posting's values.
+_DETAIL_START = "rdPager!$!"
+_TIME_OF_DAY_RE = re.compile(r",? \d{1,2}:\d{2}(?::\d{2})?(?: [AP]M)?$", re.IGNORECASE)
 _QUOTED_RE = re.compile(r"'([^'\\]*)'")
 _INPUT_RE = re.compile(r"<input\b[^>]*>", re.IGNORECASE)
 _NAME_RE = re.compile(r'\bname="([^"]*)"', re.IGNORECASE)
@@ -549,6 +556,10 @@ class TaleoEnterpriseScraper(BaseScraper):
         description = _description(page)
         if description and not job.description:
             job.description = description
+        if job.posted_at is None:
+            job.posted_at = _posting_date(
+                page, (job.ats_id or "").partition(":")[2], contest=job.requisition_id is not None
+            )
 
 
 def _identity(row: dict[str, Any]) -> str:
@@ -689,13 +700,13 @@ def _places(value: object) -> list[str]:
     return places
 
 
-def _parse_date(value: object) -> datetime | None:
+def _parse_date(value: object, formats: tuple[str, ...] = _DATE_FORMATS) -> datetime | None:
     if not isinstance(value, str):
         return None
     cleaned = _collapse(value)
     if not cleaned or len(cleaned) > 30:
         return None
-    for fmt in _DATE_FORMATS:
+    for fmt in formats:
         try:
             return datetime.strptime(cleaned, fmt).replace(tzinfo=UTC)
         except ValueError:
@@ -703,17 +714,48 @@ def _parse_date(value: object) -> datetime | None:
     return None
 
 
+def _history(page: str) -> list[str]:
+    """The values of a detail page's ``initialHistory`` field."""
+    tag = _HISTORY_INPUT_RE.search(page)
+    value = _VALUE_RE.search(tag.group(0)) if tag else None
+    if not value:
+        return []
+    return [unquote(field) for field in html.unescape(value.group(1)).split(_FIELD_SEPARATOR)]
+
+
+def _posting_date(page: str, key: str, *, contest: bool = True) -> datetime | None:
+    """The day a detail page names as the posting date of requisition ``key``,
+    a contest number or, without ``contest``, a job id.
+
+    The closing date is the next value: names and values that do not line up
+    on ``key`` give no date.
+    """
+    fields = _DETAIL_FIELDS_RE.search(page)
+    values = _history(page)
+    start = next((i for i, value in enumerate(values) if value.startswith(_DETAIL_START)), None)
+    if fields is None or start is None:
+        return None
+    names = _QUOTED_RE.findall(fields.group(1))
+    values = values[start:]
+    values[0] = values[0].removeprefix(_DETAIL_START)
+    # The separator of the next part is in the last value.
+    end = next((i for i, value in enumerate(values, 1) if _PART_SEPARATOR in value), None)
+    if end is None or end != len(names):
+        return None
+    values[end - 1] = values[end - 1].partition(_PART_SEPARATOR)[0]
+    row: dict[str, str] = {}
+    for name, value in zip(names, values, strict=False):
+        row.setdefault(name, _text(_ESCAPE_RE.sub(r"\1", value)) or "")
+    if not key or key != row.get("reqlistitem.contestnumber" if contest else "reqlistitem.no"):
+        return None
+    posted = _TIME_OF_DAY_RE.sub("", row.get("reqlistitem.postingdate", ""))
+    return _parse_date(posted, (*_DATE_FORMATS, "%b-%d-%Y"))
+
+
 def _description(page: str) -> str | None:
     """The posting text from a detail page's ``initialHistory`` field."""
-    tag = _HISTORY_INPUT_RE.search(page)
-    if not tag:
-        return None
-    value = _VALUE_RE.search(tag.group(0))
-    if not value:
-        return None
     blocks: list[str] = []
-    for field in html.unescape(value.group(1)).split(_FIELD_SEPARATOR):
-        decoded = unquote(field)
+    for decoded in _history(page):
         if not decoded.startswith(_RICH_TEXT_PREFIX):
             continue
         text = _plain_text(decoded[len(_RICH_TEXT_PREFIX):])

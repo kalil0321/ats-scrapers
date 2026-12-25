@@ -33,6 +33,13 @@ otherwise ``get_description`` reads it on demand.
 ``jobDetail`` block in ``phApp.ddo`` and needs no session::
 
     GET {base_url}/{country}/{lang}/job/{jobId}
+
+``postedDate`` is the employer's posting day, ``dateCreated`` the time the
+posting came to the site, within a day of it or before it (a posting can be
+dated again). Some sites give all their postings one same old ``postedDate``,
+whatever the day they came: a date well before ``dateCreated`` is left out. The
+``datePosted`` of the page's JSON-LD follows the page's updates, so it is not
+read.
 """
 
 from __future__ import annotations
@@ -42,7 +49,7 @@ import html
 import json
 import logging
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 from urllib.parse import quote, unquote, urlparse
 
@@ -69,6 +76,8 @@ MAX_CONCURRENCY = 8
 # Pages past this many rows come back empty while ``totalHits`` still counts
 # every job.
 RESULT_WINDOW = 9_900
+# How long after its posting day a posting may come to the site.
+MAX_ARRIVAL_DELAY = timedelta(days=90)
 # A site whose posting widget gives no text this many times in a row gives none
 # for any job: the rest keep their teasers without a request each.
 MAX_POSTING_REFUSALS = 5
@@ -237,18 +246,21 @@ class PhenomScraper(BaseScraper):
         removed posting), and :class:`DetailFetchError` when the answer is
         not the posting otherwise.
         """
-        read = self._read_page(job)
+        read, posting = self._read_page(job)
         updates = {
             name: value
             for name in type(read).model_fields
             if name not in _IDENTITY_FIELDS and (value := getattr(read, name)) is not None
         }
+        if read.posted_at is None and job.posted_at == _parse_iso(posting.get("postedDate")):
+            updates["posted_at"] = None
         if job.raw and read.raw:
             updates["raw"] = {**job.raw, **read.raw}
         return job.model_copy(deep=True, update=updates)
 
-    def _read_page(self, job: Job) -> Job:
-        """The posting of ``job``'s page, parsed as a listing row. One GET, no retry."""
+    def _read_page(self, job: Job) -> tuple[Job, dict[str, Any]]:
+        """The posting of ``job``'s page, parsed as a listing row, and as the
+        page gives it. One GET, no retry."""
         # A removed posting's page answers 410 with no job in its data
         # (``phApp.ddo.jobDetail`` with ``hits: 0``). A live posting asked for
         # under a /{country}/{lang} it is not published in answers the same,
@@ -301,7 +313,7 @@ class PhenomScraper(BaseScraper):
             raise response_error("Phenom", url, response, reason=reason)
         if read.description is None:
             read.description = _clean_description(posting.get("descriptionTeaser"))
-        return read
+        return read, posting
 
     def _detail_get(self, url: str) -> httpx.Response:
         return detail_request(self, url, headers=_BASE_HEADERS)
@@ -632,7 +644,7 @@ class PhenomScraper(BaseScraper):
             commitment=commitment,
             requisition_id=str(item.get("jobSeqNo")) if item.get("jobSeqNo") else None,
             description=description,
-            posted_at=_parse_iso(item.get("postedDate") or item.get("dateCreated") or item.get("createdAt")),
+            posted_at=_posting_date(item),
             fetched_at=datetime.now(UTC),
             raw=raw or None,
         )
@@ -734,6 +746,21 @@ def _clean_description(value: object) -> str | None:
     if not cleaned:
         return None
     return cleaned[:25_000]
+
+
+def _posting_date(item: dict[str, Any]) -> datetime | None:
+    created = _parse_iso(item.get("dateCreated") or item.get("createdAt"))
+    if not item.get("postedDate"):
+        return created
+    posted = _parse_iso(item["postedDate"])
+    if posted is None or created is None:
+        return posted
+    delay = _utc(created) - _utc(posted)
+    return posted if delay <= MAX_ARRIVAL_DELAY else None
+
+
+def _utc(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
 def _parse_iso(value: object) -> datetime | None:
