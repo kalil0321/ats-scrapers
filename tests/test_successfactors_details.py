@@ -4,6 +4,7 @@ and legacy career pages (a live requisition and a removed one)."""
 
 from __future__ import annotations
 
+import re
 import ssl
 from datetime import UTC, datetime
 from pathlib import Path
@@ -43,6 +44,17 @@ LEGACY_CLOSED_URL = (
 AHOLD_SLUG = "https://career2.successfactors.eu/career?company=ADPROD"
 AHOLD_URL = "https://career2.successfactors.eu/sfcareer/jobreqcareer?jobId=573190&company=ADPROD"
 AHOLD_POSTED_AT = datetime(2026, 12, 19, 13, 17, 17, tzinfo=UTC)
+
+# A site's redirect from a posting id to its requisition.
+MOVED_URL = "https://careers.wipro.com/job/Bath-Client-Services-Administrator-GBR/1377432855/"
+MOVED_TO = "https://careers.wipro.com/job/Bath-Client-Services-Administrator-GBR/220190-en_US/"
+MOVED_CLOSED_URL = "https://careers.wipro.com/job/Chennai-TECHNICAL-LEAD-L1-IND-600119/1369578355/"
+MOVED_CLOSED_TO = "https://careers.wipro.com/job/Chennai-TECHNICAL-LEAD-L1-IND-600119/204935-en_US/"
+UNTYPED_URL = "https://karriere.rewe-group.com/rewe_dortmund/job/Marl-Weiterbildung-45770/1445433333/"
+LEGACY_MOVED_URL = (
+    "https://career55.sapsf.eu/sfcareer/jobreqcareer?jobId=220190&company=wiprolimitP2"
+)
+INVITE_URL = "https://careers.wipro.com/job-invite/220190/?locale=en%5fUS"
 
 
 def _fixture(name: str) -> str:
@@ -176,6 +188,248 @@ def test_unknown_id_redirect_is_not_followed_nor_closed(httpx_mock) -> None:
     assert caught.value.status_code == 302
     assert errorpage in str(caught.value)
     assert len(httpx_mock.get_requests()) == 1
+
+
+def _redirect(httpx_mock, url: str, target: str, status: int = 302) -> None:
+    httpx_mock.add_response(url=url, status_code=status, headers={"Location": target})
+
+
+def test_a_posting_moved_to_its_requisition_is_read_there(httpx_mock) -> None:
+    _redirect(httpx_mock, MOVED_URL, MOVED_TO)
+    httpx_mock.add_response(url=MOVED_TO, text=_fixture("site_moved_live.html"))
+
+    detail = SuccessFactorsScraper("careers.wipro.com").get_details(_job(MOVED_URL))
+
+    assert detail.title == "Client Services Administrator (12 Months FTC)"
+    assert detail.description == "Client services in Bath."
+    assert (str(detail.url), detail.ats_id) == (MOVED_URL, "1377432855")
+
+
+def test_a_posting_moved_to_an_unavailable_requisition_is_closed(httpx_mock) -> None:
+    _redirect(httpx_mock, MOVED_CLOSED_URL, MOVED_CLOSED_TO)
+    httpx_mock.add_response(url=MOVED_CLOSED_TO, text=_fixture("site_moved_closed.html"))
+
+    with pytest.raises(PostingClosedError, match="not available at this time"):
+        SuccessFactorsScraper("careers.wipro.com").get_details(_job(MOVED_CLOSED_URL))
+
+
+def test_an_unavailable_page_open_to_search_engines_is_unknown(httpx_mock) -> None:
+    page = _fixture("site_moved_closed.html").replace('content="noindex"', 'content="index"')
+    page = page.replace(
+        'itemscope="itemscope">',
+        'itemscope="itemscope" itemtype="http://schema.org/JobPosting"><h1 itemprop="title">Lead</h1>',
+        1,
+    )
+    _redirect(httpx_mock, MOVED_CLOSED_URL, MOVED_CLOSED_TO)
+    httpx_mock.add_response(url=MOVED_CLOSED_TO, text=page)
+
+    with pytest.raises(DetailFetchError, match="message without a job") as caught:
+        SuccessFactorsScraper("careers.wipro.com").get_details(_job(MOVED_CLOSED_URL))
+
+    assert not isinstance(caught.value, PostingClosedError)
+
+
+def test_a_requisition_asked_in_one_language_is_not_closed(httpx_mock) -> None:
+    # The page is the same when the job is open in another language only.
+    httpx_mock.add_response(url=MOVED_CLOSED_TO, text=_fixture("site_moved_closed.html"))
+
+    with pytest.raises(DetailFetchError) as caught:
+        SuccessFactorsScraper("careers.wipro.com").get_details(_job(MOVED_CLOSED_TO))
+
+    assert not isinstance(caught.value, PostingClosedError)
+
+
+def test_a_requisition_asked_in_one_language_on_a_renamed_host_is_not_closed(httpx_mock) -> None:
+    renamed = MOVED_CLOSED_TO.replace("careers.wipro.com", "jobs.example.com")
+    _redirect(httpx_mock, MOVED_CLOSED_TO, renamed, 301)
+    httpx_mock.add_response(url=renamed, text=_fixture("site_moved_closed.html"))
+
+    with pytest.raises(DetailFetchError) as caught:
+        SuccessFactorsScraper("careers.wipro.com").get_details(_job(MOVED_CLOSED_TO))
+
+    assert not isinstance(caught.value, PostingClosedError)
+
+
+def test_a_legacy_requisition_is_read_on_the_employer_site(httpx_mock) -> None:
+    _redirect(httpx_mock, LEGACY_MOVED_URL, INVITE_URL)
+    _redirect(httpx_mock, INVITE_URL, MOVED_TO)
+    httpx_mock.add_response(url=MOVED_TO, text=_fixture("site_moved_live.html"))
+
+    detail = SuccessFactorsScraper("careers.wipro.com").get_details(
+        _legacy_job(LEGACY_MOVED_URL, ats_id="wiprolimitP2:220190")
+    )
+
+    assert detail.title == "Client Services Administrator (12 Months FTC)"
+    assert (detail.ats_id, detail.requisition_id) == ("wiprolimitP2:220190", "220190")
+
+
+@pytest.mark.parametrize("url, target", [
+    (MOVED_CLOSED_URL, "https://careers.wipro.com/errorpage/?errortype=Exception"),
+    (MOVED_CLOSED_URL, "https://careers.wipro.com/job/Chennai-Other-IND-600119/1369578356/"),
+    (MOVED_CLOSED_URL, "https://jobs.example.com/job/Chennai-Other-IND-600119/204935-en_US/"),
+    (MOVED_CLOSED_URL, "https://jobs.example.com/job/Chennai-Nurse-IND-600119/1369578355/"),
+    (MOVED_CLOSED_URL, "https://careers.wipro.com/job-invite/204935/"),
+    (LEGACY_MOVED_URL, "https://careers.wipro.com/job-invite/220191/?locale=en%5fUS"),
+    (LEGACY_MOVED_URL, "https://careers.wipro.com/search/"),
+    (MOVED_CLOSED_URL, "http://careers.wipro.com/job/Chennai-IND-600119/1369578355/"),
+    (MOVED_CLOSED_URL, "https://[careers.wipro.com/job/Chennai-IND-600119/1369578355/"),
+])
+def test_a_redirect_elsewhere_is_not_followed(httpx_mock, url: str, target: str) -> None:
+    _redirect(httpx_mock, url, target)
+
+    with pytest.raises(DetailFetchError) as caught:
+        SuccessFactorsScraper("careers.wipro.com").get_details(_job(url))
+
+    assert not isinstance(caught.value, PostingClosedError)
+    assert caught.value.status_code == 302
+
+
+@pytest.mark.parametrize("asked, hops", [
+    (LEGACY_MOVED_URL, [INVITE_URL, MOVED_CLOSED_TO]),
+    (INVITE_URL.replace("220190", "204935"), [MOVED_URL, MOVED_TO]),
+])
+def test_an_invitation_to_another_requisition_is_not_followed(httpx_mock, asked, hops) -> None:
+    for url, target in zip([asked, *hops], hops, strict=False):
+        _redirect(httpx_mock, url, target)
+
+    with pytest.raises(DetailFetchError) as caught:
+        SuccessFactorsScraper("careers.wipro.com").get_details(_job(asked))
+
+    assert not isinstance(caught.value, PostingClosedError)
+
+
+@pytest.mark.parametrize("typed", [False, True])
+def test_another_text_in_the_box_of_a_moved_posting_is_unknown(httpx_mock, typed: bool) -> None:
+    page = _fixture("site_moved_closed.html")
+    text = "You can't view this job because it's not available at this time."
+    assert text in page
+    _redirect(httpx_mock, MOVED_CLOSED_URL, MOVED_CLOSED_TO)
+    page = page.replace(text, "An error occurred. Please try again later.")
+    if typed:
+        page = page.replace(
+            '<div class="jobDisplayShell" itemscope="itemscope">',
+            '<div class="jobDisplayShell" itemscope="itemscope" '
+            'itemtype="http://schema.org/JobPosting"><h1 itemprop="title">Technical Lead</h1>',
+        )
+    httpx_mock.add_response(url=MOVED_CLOSED_TO, text=page)
+
+    with pytest.raises(DetailFetchError) as caught:
+        SuccessFactorsScraper("careers.wipro.com").get_details(_job(MOVED_CLOSED_URL))
+
+    assert not isinstance(caught.value, PostingClosedError)
+
+
+@pytest.mark.parametrize("target, followed", [
+    ("/India/job/TECHNICAL-LEAD-L1/204935-en_US/", True),
+    ("/job/Bath-Client-Services-Administrator-GBR/220190-en_US/", False),
+    ("/job//204935-en_US/", False),
+    ("/job/204935-en_US/", False),
+    ("/job/Chennai-IND-600119/204935-en_US/", False),
+    ("/job/Chennai/204935-en_US/", False),
+    ("/job/Chennai-TECHNICAL-LEAD-L10-IND-600119/204935-en_US/", False),
+])
+def test_a_posting_is_followed_only_to_a_job_of_its_name(httpx_mock, target, followed) -> None:
+    _redirect(httpx_mock, MOVED_CLOSED_URL, target)
+    if followed:
+        httpx_mock.add_response(
+            url=f"https://careers.wipro.com{target}", text=_fixture("site_moved_closed.html")
+        )
+
+    with pytest.raises(PostingClosedError if followed else DetailFetchError) as caught:
+        SuccessFactorsScraper("careers.wipro.com").get_details(_job(MOVED_CLOSED_URL))
+
+    assert isinstance(caught.value, PostingClosedError) is followed
+
+
+def test_a_posting_redirected_to_itself_is_asked_once(httpx_mock) -> None:
+    _redirect(httpx_mock, MOVED_URL, MOVED_URL)
+
+    with pytest.raises(DetailFetchError):
+        SuccessFactorsScraper("careers.wipro.com").get_details(_job(MOVED_URL))
+
+    assert len(httpx_mock.get_requests()) == 1
+
+
+def test_a_requisition_moved_to_another_is_not_followed(httpx_mock) -> None:
+    _redirect(httpx_mock, MOVED_URL, MOVED_TO)
+    _redirect(httpx_mock, MOVED_TO, MOVED_CLOSED_TO)
+
+    with pytest.raises(DetailFetchError) as caught:
+        SuccessFactorsScraper("careers.wipro.com").get_details(_job(MOVED_URL))
+
+    assert not isinstance(caught.value, PostingClosedError)
+
+
+@pytest.mark.parametrize("url", [
+    "https://careers.wipro.com/job-invite/204935/?locale=en_US",
+    f"{MOVED_CLOSED_URL}?locale=en_US",
+    LEGACY_MOVED_URL.replace("220190", "204935") + "&rcm_site_locale=en_US",
+])
+def test_an_address_asked_in_one_language_is_not_closed(httpx_mock, url: str) -> None:
+    if "sfcareer" in url:
+        invite = INVITE_URL.replace("220190", "204935")
+        _redirect(httpx_mock, LEGACY_MOVED_URL.replace("220190", "204935"), invite)
+        _redirect(httpx_mock, invite, MOVED_CLOSED_TO)
+    else:
+        _redirect(httpx_mock, url, MOVED_CLOSED_TO)
+    httpx_mock.add_response(url=MOVED_CLOSED_TO, text=_fixture("site_moved_closed.html"))
+
+    with pytest.raises(DetailFetchError) as caught:
+        SuccessFactorsScraper("careers.wipro.com").get_details(_job(url))
+
+    assert not isinstance(caught.value, PostingClosedError)
+
+
+def test_a_moved_posting_without_an_id_takes_the_one_asked(httpx_mock) -> None:
+    _redirect(httpx_mock, MOVED_URL, MOVED_TO.removeprefix("https://careers.wipro.com"))
+    httpx_mock.add_response(url=MOVED_TO, text=_fixture("site_moved_live.html"))
+
+    detail = SuccessFactorsScraper("careers.wipro.com").get_details(_job(MOVED_URL, ats_id=None))
+
+    assert detail.ats_id == "1377432855"
+
+
+def test_a_posting_moved_to_a_corrected_address_is_followed(httpx_mock) -> None:
+    corrected = CLOSED_URL.replace("Senior-Mobile", "Mobile")
+    _redirect(httpx_mock, CLOSED_URL, corrected, 301)
+    httpx_mock.add_response(url=corrected, text=_fixture("site_closed.html"))
+
+    with pytest.raises(PostingClosedError, match="has been filled"):
+        SuccessFactorsScraper(SITE).get_details(_job(CLOSED_URL))
+
+
+def test_a_renamed_host_keeping_the_posting_is_followed(httpx_mock) -> None:
+    renamed = CLOSED_URL.replace(SITE, "jobs.example.com")
+    _redirect(httpx_mock, CLOSED_URL, renamed, 301)
+    httpx_mock.add_response(url=renamed, text=_fixture("site_closed.html"))
+
+    with pytest.raises(PostingClosedError, match="has been filled"):
+        SuccessFactorsScraper(SITE).get_details(_job(CLOSED_URL))
+
+
+def test_an_untyped_page_that_takes_applications_is_live(httpx_mock) -> None:
+    httpx_mock.add_response(url=UNTYPED_URL, text=_fixture("site_live_untyped.html"))
+
+    detail = SuccessFactorsScraper("karriere.rewe-group.com").get_details(_job(UNTYPED_URL))
+
+    assert detail.title == "Weiterbildung zur Führungskraft (Abi Programm) - Handelsfachwirt (m/w/d)"
+    assert detail.description == "Handelsfachwirt in Marl."
+
+
+@pytest.mark.parametrize("old, new", [
+    (": 1445433333", ": 1445433334"),
+    ("/apply/1445433333/", "/apply/1445433334/"),
+    ('<a class="btn apply dialogApplyBtn" href="/talentcommunity/apply/1445433333/?locale=de_DE">',
+     '<a class="apply-container">'),
+    ('class="btn apply dialogApplyBtn" href="/talentcommunity/apply/1445433333/', 'href="/x/'),
+])
+def test_an_untyped_page_without_its_own_apply_button_is_unknown(httpx_mock, old, new) -> None:
+    page = _fixture("site_live_untyped.html")
+    assert old in page
+    httpx_mock.add_response(url=UNTYPED_URL, text=page.replace(old, new))
+
+    with pytest.raises(DetailFetchError, match="without a closed notice"):
+        SuccessFactorsScraper("karriere.rewe-group.com").get_details(_job(UNTYPED_URL))
 
 
 def test_forbidden_is_a_failure_with_its_body(httpx_mock) -> None:
@@ -483,6 +737,29 @@ def test_removed_requisition_raises_posting_closed(httpx_mock) -> None:
         SuccessFactorsScraper(LEGACY_SLUG).get_details(
             _legacy_job(LEGACY_CLOSED_URL, ats_id="amkor:29023")
         )
+
+
+@pytest.mark.parametrize("heading", ["", '<h1 id="candidateProfileTitle">Career Opportunities</h1>'])
+def test_removed_requisition_under_another_heading_is_closed(httpx_mock, heading: str) -> None:
+    page = re.sub(r"<h1\b.*?</h1>", heading, _fixture("legacy_closed.html"), flags=re.DOTALL)
+    assert page.count("<h1") == bool(heading)
+    httpx_mock.add_response(url=LEGACY_CLOSED_URL, text=page)
+
+    with pytest.raises(PostingClosedError):
+        SuccessFactorsScraper(LEGACY_SLUG).get_details(_legacy_job(LEGACY_CLOSED_URL))
+
+
+def test_requisition_under_the_site_own_heading_is_named_by_the_page(httpx_mock) -> None:
+    page = _fixture("legacy_live.html")
+    title = re.search(r"<h1\b[^>]*>(.*?)</h1>", page, re.DOTALL)
+    page = page.replace(title[0], "<h1>Let's begin!</h1>")
+    page = re.sub(r"<title>.*?</title>", "", page, flags=re.DOTALL)
+    page = page.replace("<head>", f"<head><title>{title[1].strip()}</title>", 1)
+    httpx_mock.add_response(url=LEGACY_LIVE_URL, text=page)
+
+    detail = SuccessFactorsScraper(LEGACY_SLUG).get_details(_legacy_job())
+
+    assert detail.title.startswith("Administrative Assistant")
 
 
 def test_empty_requisition_page_in_another_language_is_not_closed(httpx_mock) -> None:
