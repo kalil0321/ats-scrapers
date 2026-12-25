@@ -209,6 +209,10 @@ def test_pills_without_a_known_icon_fill_what_the_others_leave_out() -> None:
     assert (job.employment_type, job.workplace_type, job.location, job.department) == (
         "PART_TIME", "remote", "Palma, Spain", "Sales")
 
+    page = JOB_HTML.replace("<span>Palma", f"<svg><path d='{ICONS['place']}'/></svg><span>Palma")
+    job = _read(page)
+    assert (job.location, job.department) == ("Palma, Spain", "Sales")
+
 
 def test_a_page_read_again_settles_what_it_no_longer_states() -> None:
     page = _posting(contract="Indefinido", hours="Jornada completa", place="Madrid, Madrid, España")

@@ -239,14 +239,14 @@ def _stated(pills: list[tuple[str | None, str]]) -> dict[str, Any]:
     if pay := texts.get("pay"):
         fields.update(_pay(pay))
     known = {name for name, value in fields.items() if value is not None}
-    if "place" in texts:
-        known.add("location")
-    guessed = _guessed([text for kind, text in pills if not kind])
+    left = tuple(name for name, kind in (("location", "place"), ("department", "team")) if kind not in texts)
+    guessed = _guessed([text for kind, text in pills if not kind], left)
     return fields | {name: value for name, value in guessed.items() if name not in known}
 
 
-def _guessed(pills: list[str]) -> dict[str, Any]:
-    """The job fields given by pills without a known icon, told apart by their words."""
+def _guessed(pills: list[str], left: tuple[str, ...] = ("location", "department")) -> dict[str, Any]:
+    """The job fields given by pills without a known icon, told apart by their words; those that are
+    neither a contract nor a work mode are the ``left`` fields, in order."""
     fields: dict[str, Any] = {}
     others: list[str] = []
     for pill in pills:
@@ -260,7 +260,7 @@ def _guessed(pills: list[str]) -> dict[str, Any]:
             fields.setdefault("employment_type", employment)
         elif pill.lower() not in _GENERIC_PILLS:
             others.append(pill)
-    return fields | dict(zip(("location", "department"), others, strict=False))
+    return fields | dict(zip(left, others, strict=False))
 
 
 def _is_closed_redirect(location: str) -> bool:
