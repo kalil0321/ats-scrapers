@@ -39,10 +39,12 @@ import asyncio
 import contextlib
 import html
 import itertools
+import logging
 import os
 import re
 import socket
 import tempfile
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, datetime, time
 from email.utils import parsedate_to_datetime
@@ -74,6 +76,8 @@ from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
     from ats_scrapers.fetch import Fetcher, FetchResponse
+
+logger = logging.getLogger(__name__)
 
 _TAG_RE = re.compile(r"<[^>]+>")
 _TEMPLATE_TOKEN_RE = re.compile(r"\[\[([^\[\]]+)\]\]")
@@ -247,11 +251,16 @@ class SuccessFactorsScraper(BaseScraper):
                 timeout=max(self.timeout, _LEGACY_FEED_TIMEOUT)
             ) as fetch:
                 xml_text = await fetch.get_text(feed_url)
-            return self._parse_legacy_feed(
+            jobs = self._parse_legacy_feed(
                 xml_text,
                 feed_url=feed_url,
                 company_id=legacy_company_id,
             )
+            await self._place_from_site(jobs)
+            return jobs
+        return await self._read_site(feed_url)
+
+    async def _read_site(self, feed_url: str) -> list[Job]:
         fd, name = tempfile.mkstemp(prefix="successfactors-", suffix=".xml")
         os.close(fd)
         path = Path(name)
@@ -264,6 +273,32 @@ class SuccessFactorsScraper(BaseScraper):
             return self._parse_feed_file(path)
         finally:
             path.unlink(missing_ok=True)
+
+    async def _place_from_site(self, jobs: list[Job]) -> None:
+        """Fill the places a legacy feed leaves out from the employer's recruiting-marketing site.
+
+        Such a feed may have no place field at all, while its job pages redirect to a site whose
+        feed places the same postings. A site that cannot be read leaves the jobs as they are.
+        """
+        unplaced = [job for job in jobs if not job.location and not job.country_iso]
+        if len(unplaced) * 2 <= len(jobs):
+            return
+        page = str(unplaced[0].url)
+        try:
+            async with self.make_fetcher(follow_redirects=False) as fetch:
+                response = await fetch.request("GET", page, handled=_REDIRECT_STATUSES)
+            target = urlparse(httpx.Headers(response.headers).get("location") or "")
+            if not target.path.startswith("/job-invite/") or not target.hostname:
+                return
+            site = SuccessFactorsScraper(
+                target.hostname, timeout=self.timeout, proxy=self.proxy,
+                include_descriptions=self.include_descriptions,
+            )
+            postings = await site._read_site(site._resolve_feed_url())
+        except (ScraperError, httpx.HTTPError) as exc:
+            logger.warning("SuccessFactors: no site places for %s: %s", self.company_slug, exc)
+            return
+        _copy_places(unplaced, postings)
 
     async def _get_feed(self, fetch: Fetcher, url: str, path: Path) -> None:
         """Write the feed to ``path``, following redirects that keep
@@ -739,6 +774,35 @@ class SuccessFactorsScraper(BaseScraper):
         if posted := _LEGACY_POSTED_RE.search(page):
             with contextlib.suppress(OverflowError, OSError, ValueError):
                 job.posted_at = datetime.fromtimestamp(int(posted[1]) / 1000, UTC)
+
+
+def _copy_places(jobs: list[Job], postings: list[Job]) -> None:
+    """Give each job the place of the site's postings with its title and text, or of those with its
+    title when the feed has as many jobs of that title. Postings that differ on the place give the
+    country they share, if any."""
+    by_text: dict[tuple[str, str], list[Job]] = {}
+    by_title: dict[str, list[Job]] = {}
+    for posting in postings:
+        title, text = _match_key(posting)
+        by_text.setdefault((title, text), []).append(posting)
+        by_title.setdefault(title, []).append(posting)
+    titles = Counter(_match_key(job)[0] for job in jobs)
+    for job in jobs:
+        title, text = _match_key(job)
+        same = by_text.get((title, text), []) if text else []
+        if not same and len(by_title.get(title, [])) == titles[title]:
+            same = by_title[title]
+        places = {posting.location for posting in same}
+        countries = {posting.country_iso for posting in same}
+        if len(places) == 1:
+            job.location = places.pop()
+        if len(countries) == 1:
+            job.country_iso = countries.pop()
+
+
+def _match_key(job: Job) -> tuple[str, str]:
+    title, text = (re.sub(r"\W+", "", value or "").casefold() for value in (job.title, job.description))
+    return title, text[:400]
 
 
 def _apply_site_page(job: Job, url: str, response: httpx.Response) -> None:
