@@ -5,14 +5,14 @@ The 503, 307 and transport failures are synthesized."""
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
 import pytest
 
 from ats_scrapers import fetch as fetch_mod
-from ats_scrapers.exceptions import DetailFetchError
+from ats_scrapers.exceptions import DetailFetchError, PostingClosedError
 from ats_scrapers.models import ATSType, Job, JobLocation
 from ats_scrapers.scrapers.eures import EuresScraper, _epoch_ms_to_dt
 
@@ -72,6 +72,31 @@ def test_live_vacancy_is_returned_filled_from_its_id(httpx_mock) -> None:
     assert result.global_id == f"eures:{LIVE_ID}"
     assert job.model_dump() == before
     assert len(httpx_mock.get_requests()) == 1
+
+
+def _with_last_application(when: datetime) -> dict:
+    answer = json.loads(_fixture("live.json"))
+    for profile in answer["jvProfiles"].values():
+        profile["lastApplicationDate"] = int(when.timestamp() * 1000)
+    return answer
+
+
+def test_a_vacancy_past_its_last_application_date_is_closed(httpx_mock) -> None:
+    passed = datetime.now(UTC) - timedelta(days=2)
+    httpx_mock.add_response(url=API.format(LIVE_ID), json=_with_last_application(passed))
+
+    with pytest.raises(PostingClosedError, match=f"took applications until {passed:%Y-%m-%d}"):
+        EuresScraper("eures").get_details(_job(LIVE_ID, ats_id=LIVE_ID))
+
+
+def test_a_vacancy_open_for_applications_gives_its_last_date(httpx_mock) -> None:
+    # A date of yesterday is still within the day's grace somewhere.
+    for when in (datetime.now(UTC) - timedelta(hours=12), datetime.now(UTC) + timedelta(days=20)):
+        httpx_mock.add_response(url=API.format(LIVE_ID), json=_with_last_application(when))
+
+        result = EuresScraper("eures").get_details(_job(LIVE_ID, ats_id=LIVE_ID))
+
+        assert result.application_deadline == datetime.fromtimestamp(int(when.timestamp() * 1000) / 1000, tz=UTC)
 
 
 def test_live_vacancy_is_read_from_its_portal_url_alone(httpx_mock) -> None:
