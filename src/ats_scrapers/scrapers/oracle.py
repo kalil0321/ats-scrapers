@@ -225,6 +225,8 @@ class OracleScraper(BaseScraper):
         ):
             # A requisition is live only when its own record names it: its id and title.
             raise response_error("Oracle", url, response, reason="a record that does not name it")
+        if _is_unposted(detail):
+            raise PostingClosedError(f"Oracle no longer posts requisition {source_id}: {url}")
         try:
             read = self._parse_job(_as_listing(detail), base, site)
             # A known text wins over the record's summary; the record's own
@@ -774,6 +776,16 @@ def _detail_answer(url: str, response: httpx.Response) -> dict[str, Any] | None:
         return _detail_record(response.json())
     except ValueError as exc:
         raise response_error("Oracle", url, response, reason="an unreadable body") from exc
+
+
+def _is_unposted(detail: dict[str, Any]) -> bool:
+    """Whether the record is of a requisition its career site no longer lists.
+    An employer that takes applications for those has Oracle still answer them,
+    without the day the posting started."""
+    return (
+        detail.get("ApplyWhenNotPostedFlag") is True
+        and detail.get("ExternalPostedStartDate", "") is None
+    )
 
 
 # Fields of a ``get_details`` result that stay as the caller's job has them.
