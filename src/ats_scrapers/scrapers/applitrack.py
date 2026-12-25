@@ -193,6 +193,15 @@ _REMEMBERED_TEXTS = 512
 _GONE = frozenset({404, 410})
 
 
+def _undeclared_encoding(content: bytes) -> str:
+    """AppliTrack answers in Windows-1252 and names no charset."""
+    try:
+        content.decode("utf-8")
+    except UnicodeDecodeError:
+        return "windows-1252"
+    return "utf-8"
+
+
 @ScraperRegistry.register(ATSType.APPLITRACK)
 class AppliTrackScraper(BaseScraper):
     """Scrape one public Frontline AppliTrack tenant."""
@@ -285,6 +294,8 @@ class AppliTrackScraper(BaseScraper):
                 or response.headers.get("cf-mitigated", "").lower() == "challenge"
             ):
                 raise response_error("AppliTrack", url, response)
+            if response.charset_encoding is None:
+                response.encoding = _undeclared_encoding(response.content)
             read = self._page_posting(response.text, job_id, district_id)
             if read is None:
                 raise PostingClosedError(f"AppliTrack has no result for posting {url}")
@@ -364,7 +375,8 @@ class AppliTrackScraper(BaseScraper):
     def _fetcher(self) -> Fetcher:
         # A connection opens in well under a second when the site is up.
         return self.make_fetcher(
-            connect_timeout=min(self.connect_timeout, self.timeout)
+            connect_timeout=min(self.connect_timeout, self.timeout),
+            default_encoding=_undeclared_encoding,
         )
 
     async def _describe_from_attachments(

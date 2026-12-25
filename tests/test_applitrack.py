@@ -103,6 +103,27 @@ def test_a_changed_commitment_does_not_keep_the_old_employment_type(httpx_mock) 
     assert job.employment_type == "FULL_TIME"
 
 
+@pytest.mark.parametrize("charset", ["windows-1252", "utf-8"])
+def test_a_page_that_names_no_charset_keeps_its_accents_and_dashes(httpx_mock, charset) -> None:
+    text = "January 6 – send your résumé to the district’s office."
+    page = _payload(_posting(title="Café Aide – Lunch", description=f"<p>{text}</p>"))
+    httpx_mock.add_response(
+        url=LISTING_URL, content=page.encode(charset), headers={"content-type": "text/html"},
+    )
+    scraper = AppliTrackScraper(TENANT)
+    [job] = scraper.fetch()
+    assert job.title == "Café Aide – Lunch"
+    assert text in (job.description or "")
+
+    httpx_mock.add_response(
+        url=str(job.url).replace("/view.asp?", "/Output.asp?"),
+        content=page.encode(charset), headers={"content-type": "text/html"},
+    )
+    read = scraper.get_details(job)
+    assert read.title == job.title
+    assert text in (read.description or "")
+
+
 def test_fetches_structured_public_jobs(httpx_mock) -> None:
     httpx_mock.add_response(url=LISTING_URL, text=_payload(_posting()))
 
