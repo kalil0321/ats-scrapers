@@ -36,9 +36,14 @@ import pytest
 from ats_scrapers import CloudBrowser, RenderedPage, get_scraper_for_url
 from ats_scrapers.cloud_browser import PageStatusError
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
-from ats_scrapers.models import ATSType
+from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers import AvatureScraper, ScraperRegistry, get_scraper
-from ats_scrapers.scrapers.avature import BROWSER_RETRY_WAITS, _paginated_search_url
+from ats_scrapers.scrapers.avature import (
+    BROWSER_RETRY_WAITS,
+    _apply_detail_to_job,
+    _Detail,
+    _paginated_search_url,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -3779,3 +3784,67 @@ def test_a_direct_retry_route_stays_beside_an_unset_proxy() -> None:
 
     assert [route.spare for route in unset._routes] == [False, True]
     assert [route.spare for route in direct._routes] == [False]
+
+
+@pytest.mark.parametrize(("facts", "location", "country"), [
+    ('<div class="article__header__text__subtitle"><span> Mexico · Guanajuato · LEÓN GTO </span></div>',
+     "Mexico · Guanajuato · LEÓN GTO", "MX"),
+    ('<div class="article__header__text__subtitle"><span>Woodstock, Virginia, United States</span> · '
+     '<span>Posted 15-Dec-2026</span></div>', "Woodstock, Virginia, United States", "US"),
+    ('<ul class="list article__header__text__subtitle"><li class="list-item-jobCreationDate">25-12-2026</li>'
+     '<li class="list-item-jobCountry">Cambodia</li>'
+     '<li class="list-item-jobEmployerCompany">Marketing (Cambodia) Co., Ltd.</li></ul>', "Cambodia", "KH"),
+    ('<div class="list__item__text__subtitle"><span>00390666,</span> <span>07-Nov-2026,</span> '
+     '<span>Mauritius</span></div>', "Mauritius", "MU"),
+    ('<div class="list__item__text__subtitle"><span>Country: USA.</span><span>State: Michigan. </span>'
+     '<span>City: Grand Rapids. </span></div>', "Grand Rapids, Michigan, USA", "US"),
+    ('<div class="list__item__text__subtitle">Air Traffic Management | Slovakia | Bratislava | '
+     'Solutions s.r.o.</div>', "Slovakia", "SK"),
+    ('<p class="tPad05">Acme | Glasgow, United Kingdom of Great Britain and Northern Ireland | '
+     'Ref#: 147986</p>', "Glasgow, United Kingdom of Great Britain and Northern Ireland", "GB"),
+    ('<div class="article__header__text__subtitle"><span>Irvine, CA</span></div>', "Irvine, CA", None),
+    ('<span class="job-location">Jamaica, New York</span>', "Jamaica, New York", None),
+    ('<div class="article__header__text__subtitle"><span>Contrato Fijo</span>'
+     '<span class="list-item-town">Palma</span></div>', "Palma", None),
+    ('<div class="article__content__field__label">Location:</div>'
+     '<div class="article__content__field__value">Zhuhai, Guangdong</div>', "Zhuhai, Guangdong", None),
+    ('<img class="icon" src="/icon-location.svg" alt="Office Location:"><p>Seoul Office</p>', "Seoul Office", None),
+    ('<div class="article__header__text__subtitle"><span class="list-item-location">Remote</span>'
+     '<span>United States</span></div>', "Remote", "US"),
+    ('<div class="article__header__text__subtitle"><span>勤務地</span><span>東京都 日本橋</span></div>',
+     "東京都 日本橋", None),
+    # Facts that name no place, or two.
+    ('<div class="article__header__text__subtitle"><span>Building Services</span><span>Experienced</span></div>',
+     None, None),
+    ('<div class="article__header__text__subtitle"><span>Georgia</span></div>', None, None),
+    ('<div class="article__header__text__subtitle"><span>France</span><span>Spain</span></div>', None, None),
+])
+def test_listing_facts_give_the_place(facts: str, location: str | None, country: str | None) -> None:
+    html = (f'<article class="article article--result"><h3><a href="/careers/JobDetail/Analyst/1">Analyst</a></h3>'
+            f'{facts}</article>')
+    [job] = AvatureScraper("acme")._parse_page(html, "https://acme.avature.net/careers", "Acme")
+    assert (job.location, job.country_iso) == (location, country)
+
+
+def test_listing_table_gives_the_place_under_its_heading() -> None:
+    html = """<table><thead><tr><th>Name</th><th>Location(s)</th><th>Attendance</th></tr></thead><tbody><tr>
+      <th><a href="/careers/JobDetail/Advisor/2">Senior Advisor</a></th><td>Montreal, Quebec</td><td>Hybrid</td>
+    </tr></tbody></table>"""
+    [job] = AvatureScraper("acme")._parse_page(html, "https://acme.avature.net/careers", "Acme")
+    assert job.location == "Montreal, Quebec"
+
+
+@pytest.mark.parametrize(("listed", "fields", "location", "country"), [
+    (None, {"Country/Region": "United Kingdom", "Province/City": "London"}, "London, United Kingdom", "GB"),
+    (None, {"Ciudad": "Villavicencio"}, "Villavicencio", None),
+    ("High Point, North Carolina", {"Location": "Acme Health Network"},
+     "High Point, North Carolina", None),
+    ("Phnom Penh", {"City": "Phnom Penh", "Country": "Cambodia"}, "Phnom Penh, Cambodia", "KH"),
+])
+def test_job_page_gives_the_place(
+    listed: str | None, fields: dict[str, str], location: str, country: str | None,
+) -> None:
+    job = Job(url="https://acme.avature.net/careers/JobDetail/1", title="Analyst", company="Acme",
+              ats_type=ATSType.AVATURE, ats_id="1", location=listed)
+    _apply_detail_to_job(job, _Detail(fields, None, {}, None))
+    assert (job.location, job.country_iso) == (location, country)
