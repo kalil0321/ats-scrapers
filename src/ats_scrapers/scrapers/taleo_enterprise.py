@@ -745,7 +745,7 @@ def _posting_date(page: str, key: str, *, contest: bool = True) -> datetime | No
     values[end - 1] = values[end - 1].partition(_PART_SEPARATOR)[0]
     row: dict[str, str] = {}
     for name, value in zip(names, values, strict=False):
-        row.setdefault(name, _ESCAPE_RE.sub(r"\1", value).strip())
+        row.setdefault(name, _text(_ESCAPE_RE.sub(r"\1", value)) or "")
     if not key or key != row.get("reqlistitem.contestnumber" if contest else "reqlistitem.no"):
         return None
     posted = _TIME_OF_DAY_RE.sub("", row.get("reqlistitem.postingdate", ""))

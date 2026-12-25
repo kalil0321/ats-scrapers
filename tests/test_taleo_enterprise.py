@@ -952,6 +952,7 @@ def _named_detail_page(
         ("Dec 22, 2026", datetime(2026, 12, 22, tzinfo=UTC)),
         ("Dec 21, 2026, 11\\:40\\:54 AM", datetime(2026, 12, 21, tzinfo=UTC)),
         ("2026-11-06, 10\\:30\\:46 AM", datetime(2026, 11, 6, tzinfo=UTC)),
+        ("Dec 21, 2026, 11:40:54\u202fAM", datetime(2026, 12, 21, tzinfo=UTC)),
         ("Dec-22-2026", datetime(2026, 12, 22, tzinfo=UTC)),
         ("08/01/2027", None),
         ("Ongoing", None),
