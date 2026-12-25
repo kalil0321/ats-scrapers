@@ -319,6 +319,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Fixed
 
+- Paycom portals served by `phx.us-west.paycomonline.net` are resolved and read;
+  their slug is the portal URL.
 - Sitemap readers accept a sitemap signed in a comment after its last tag, as
   WordPress plugins write it.
 - Sitemap readers pick up a pay range given on `baseSalary` when its nested

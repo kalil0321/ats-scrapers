@@ -41,10 +41,12 @@ from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 if TYPE_CHECKING:
     from ats_scrapers.fetch import Fetcher
 
-PORTAL_URL = (
-    "https://www.paycomonline.net/v4/ats/web.php/portal/{token}/career-page"
-)
-JOB_URL = "https://www.paycomonline.net/v4/ats/web.php/portal/{token}/jobs/{job_id}"
+DEFAULT_HOST = "www.paycomonline.net"
+# A client of a regional host has its portal there only: the default host
+# answers that its token does not exist.
+REGIONAL_HOSTS = frozenset({"phx.us-west.paycomonline.net"})
+PORTAL_URL = "https://{host}/v4/ats/web.php/portal/{token}/career-page"
+JOB_URL = "https://{host}/v4/ats/web.php/portal/{token}/jobs/{job_id}"
 SEARCH_PATH = "/api/ats/job-posting-previews/search"
 DETAIL_PATH = "/api/ats/job-postings/{job_id}"
 PAGE_SIZE = 100
@@ -126,7 +128,8 @@ class _Session(NamedTuple):
 
 @ScraperRegistry.register(ATSType.PAYCOM)
 class PaycomScraper(BaseScraper):
-    """Scrape one public Paycom career portal token."""
+    """Scrape one public Paycom career portal, given by its token, or by its
+    URL when a regional host serves it."""
 
     ats = ATSType.PAYCOM
     default_headers: ClassVar[dict[str, str]] = {
@@ -149,14 +152,16 @@ class PaycomScraper(BaseScraper):
             include_descriptions=include_descriptions,
             proxy=proxy,
         )
-        self.portal_token = _normalize_portal_token(company_slug)
-        self.company_slug = self.portal_token
+        self.portal_host, self.portal_token = _portal(company_slug)
+        self.portal_url = PORTAL_URL.format(host=self.portal_host, token=self.portal_token)
+        self.company_slug = (
+            self.portal_url if self.portal_host in REGIONAL_HOSTS else self.portal_token
+        )
         self.company_name = (
             company_name.strip()
             if isinstance(company_name, str) and company_name.strip()
             else None
         )
-        self.portal_url = PORTAL_URL.format(token=self.portal_token)
         self._detail_session: _Session | None = None
 
     async def afetch(self) -> list[Job]:
@@ -447,6 +452,7 @@ class PaycomScraper(BaseScraper):
         position_type = _string(preview.get("positionType"))
         description = _string(preview.get("description"))
         job_url = JOB_URL.format(
+            host=self.portal_host,
             token=self.portal_token,
             job_id=job_id,
         )
@@ -522,8 +528,10 @@ class PaycomScraper(BaseScraper):
         return job
 
 
-def _normalize_portal_token(value: str) -> str:
+def _portal(value: str) -> tuple[str, str]:
+    """The host and the token of a portal."""
     raw = value.strip().rstrip("/")
+    host = DEFAULT_HOST
     if raw.startswith(("http://", "https://")):
         try:
             parsed = urlparse(raw)
@@ -535,7 +543,7 @@ def _normalize_portal_token(value: str) -> str:
         segments = [segment for segment in parsed.path.split("/") if segment]
         if (
             parsed.scheme != "https"
-            or parsed.hostname not in {"paycomonline.net", "www.paycomonline.net"}
+            or parsed.hostname not in {"paycomonline.net", DEFAULT_HOST, *REGIONAL_HOSTS}
             or parsed.username is not None
             or parsed.password is not None
             or port not in {None, 443}
@@ -548,12 +556,14 @@ def _normalize_portal_token(value: str) -> str:
                 "Paycom URL must be an HTTPS public career portal URL"
             )
         raw = segments[4]
+        if parsed.hostname in REGIONAL_HOSTS:
+            host = parsed.hostname
     if not _TOKEN_RE.fullmatch(raw):
         raise ScraperError(
             f"PaycomScraper: invalid portal token {value!r}; "
             "expected exactly 32 hexadecimal characters"
         )
-    return raw.lower()
+    return host, raw.lower()
 
 
 def _extract_config(html_text: str) -> dict[str, Any]:

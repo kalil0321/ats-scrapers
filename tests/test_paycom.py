@@ -12,7 +12,7 @@ from ats_scrapers.scrapers.base import ScraperRegistry
 from ats_scrapers.scrapers.paycom import (
     LISTING_READS,
     _extract_config,
-    _normalize_portal_token,
+    _portal,
 )
 
 TOKEN = "0" * 32
@@ -616,6 +616,10 @@ def test_untrusted_bootstrap_service_is_rejected(httpx_mock) -> None:
             f"{TOKEN}/career-page?internal=true"
         ),
         (
+            "https://phx.us-west.paycomonline.net.evil.example/v4/ats/web.php/portal/"
+            f"{TOKEN}/career-page"
+        ),
+        (
             "https://www.paycomonline.net:invalid/v4/ats/web.php/portal/"
             f"{TOKEN}/career-page"
         ),
@@ -627,7 +631,23 @@ def test_rejects_untrusted_portal_identifiers(value: str) -> None:
 
 
 def test_normalizes_trusted_portal_url() -> None:
-    assert _normalize_portal_token(PORTAL_URL.replace(TOKEN, TOKEN.upper())) == TOKEN
+    assert _portal(PORTAL_URL.replace(TOKEN, TOKEN.upper())) == ("www.paycomonline.net", TOKEN)
+
+
+def test_a_regional_portal_is_read_on_its_own_host(httpx_mock) -> None:
+    service = "https://portal-applicant-tracking.us-west.paycomonline.net"
+    portal = PORTAL_URL.replace("www.", "phx.us-west.")
+    httpx_mock.add_response(url=portal, text=_bootstrap(service_url=f"{service}/"))
+    httpx_mock.add_response(url=SEARCH_URL.replace("us-cent", "us-west"), json=_search([_preview(1741)], count=1))
+    scraper = PaycomScraper(portal.replace(TOKEN, TOKEN.upper()), include_descriptions=False)
+
+    job = scraper.fetch()[0]
+
+    assert scraper.company_slug == portal
+    assert PaycomScraper(scraper.company_slug).portal_url == portal
+    assert str(job.url) == portal.replace("career-page", "jobs/1741")
+    assert job.ats_id == f"{CLIENT_CODE}:1741"
+    assert httpx_mock.get_requests()[-1].headers["Portal-Host-Referrer"] == portal
 
 
 @pytest.mark.parametrize(

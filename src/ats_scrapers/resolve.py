@@ -223,6 +223,8 @@ _UUID_RE = re.compile(
     r"[0-9a-f]{4}-[0-9a-f]{12}$",
     re.IGNORECASE,
 )
+# A portal of these hosts is not on www: its slug is its URL.
+_PAYCOM_REGIONAL_HOSTS = frozenset({"phx.us-west.paycomonline.net"})
 _PAYCOM_TOKEN_RE = re.compile(r"^[0-9a-f]{32}$", re.IGNORECASE)
 _KEKA_PORTAL_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$", re.IGNORECASE)
 _KEKA_RESERVED_SEGMENTS = frozenset(
@@ -622,14 +624,17 @@ def resolve_careers_url(url: str) -> ResolvedCareersUrl | None:
                 return ResolvedCareersUrl(ATSType.KEKA, portal_url)
         return None
 
-    if host in {"paycomonline.net", "www.paycomonline.net"}:
+    if host in {"paycomonline.net", "www.paycomonline.net", *_PAYCOM_REGIONAL_HOSTS}:
         segments = [segment for segment in parsed.path.split("/") if segment]
         if (
             len(segments) >= 5
             and segments[:4] == ["v4", "ats", "web.php", "portal"]
             and _PAYCOM_TOKEN_RE.fullmatch(segments[4])
         ):
-            return ResolvedCareersUrl(ATSType.PAYCOM, segments[4].lower())
+            token = segments[4].lower()
+            if host in _PAYCOM_REGIONAL_HOSTS:
+                token = f"https://{host}/v4/ats/web.php/portal/{token}/career-page"
+            return ResolvedCareersUrl(ATSType.PAYCOM, token)
         return None
 
     if host == "jobs.jobvite.com":

@@ -231,6 +231,13 @@ RESOLVES = [
         "00f1f305d986350f2a5df3d1ae79350f",
     ),
     (
+        "https://phx.us-west.paycomonline.net/v4/ats/web.php/portal/"
+        "00F1F305D986350F2A5DF3D1AE79350F/jobs/466263",
+        ATSType.PAYCOM,
+        "https://phx.us-west.paycomonline.net/v4/ats/web.php/portal/"
+        "00f1f305d986350f2a5df3d1ae79350f/career-page",
+    ),
+    (
         "https://abeking.career.softgarden.de/jobs/60111660/example",
         ATSType.SOFTGARDEN,
         "abeking",
