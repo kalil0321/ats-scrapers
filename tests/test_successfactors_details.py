@@ -491,6 +491,14 @@ def test_the_time_of_a_scheduled_repost_is_not_a_posting_date(httpx_mock, writte
     assert SuccessFactorsScraper(SITE).get_details(_job()).posted_at == expected
 
 
+def test_a_page_clears_only_the_repost_time_it_gives(httpx_mock) -> None:
+    httpx_mock.add_response(url=LIVE_URL, text=_fixture("site_live.html"), is_reusable=True)
+    reposted, fed = datetime(2026, 11, 19, 2, tzinfo=UTC), datetime(2026, 11, 3, tzinfo=UTC)
+
+    assert SuccessFactorsScraper(SITE).get_details(_job(posted_at=reposted)).posted_at is None
+    assert SuccessFactorsScraper(SITE).get_details(_job(posted_at=fed)).posted_at == fed
+
+
 def test_get_description_fills_the_missing_requisition_place_and_date(httpx_mock) -> None:
     httpx_mock.add_response(url=AHOLD_URL, text=_fixture("legacy_row_brand_place.html"))
     job = _ahold_job()

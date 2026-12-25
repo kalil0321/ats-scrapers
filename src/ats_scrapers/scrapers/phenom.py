@@ -252,7 +252,7 @@ class PhenomScraper(BaseScraper):
             for name in type(read).model_fields
             if name not in _IDENTITY_FIELDS and (value := getattr(read, name)) is not None
         }
-        if read.posted_at is None and posting.get("postedDate"):
+        if read.posted_at is None and job.posted_at == _parse_iso(posting.get("postedDate")):
             updates["posted_at"] = None
         if job.raw and read.raw:
             updates["raw"] = {**job.raw, **read.raw}
@@ -749,10 +749,12 @@ def _clean_description(value: object) -> str | None:
 
 
 def _posting_date(item: dict[str, Any]) -> datetime | None:
-    posted = _parse_iso(item.get("postedDate"))
     created = _parse_iso(item.get("dateCreated") or item.get("createdAt"))
+    if not item.get("postedDate"):
+        return created
+    posted = _parse_iso(item["postedDate"])
     if posted is None or created is None:
-        return posted or created
+        return posted
     delay = _utc(created) - _utc(posted)
     return posted if delay <= MAX_ARRIVAL_DELAY else None
 

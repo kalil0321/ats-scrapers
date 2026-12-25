@@ -46,12 +46,19 @@ def _job(url: str = LIVE_PAGE, ats_id: str | None = LIVE_ID, own_link: str | Non
     )
 
 
-def test_a_page_that_refutes_the_listed_date_clears_it(httpx_mock) -> None:
+@pytest.mark.parametrize(
+    ("known", "expected"),
+    [
+        (datetime(2018, 9, 1, tzinfo=UTC), None),
+        (datetime(2026, 8, 30, tzinfo=UTC), datetime(2026, 8, 30, tzinfo=UTC)),
+    ],
+)
+def test_a_page_clears_only_the_date_it_refutes(httpx_mock, known, expected) -> None:
     page = _fixture("ups_live.html").replace('"postedDate":"2026-', '"postedDate":"2018-')
     httpx_mock.add_response(url=LIVE_PAGE, text=page)
-    job = _job().model_copy(update={"posted_at": datetime(2018, 9, 1, tzinfo=UTC)})
+    job = _job().model_copy(update={"posted_at": known})
 
-    assert PhenomScraper(UPS).get_details(job).posted_at is None
+    assert PhenomScraper(UPS).get_details(job).posted_at == expected
 
 
 def test_live_posting_is_returned_filled(httpx_mock) -> None:

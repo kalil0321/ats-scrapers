@@ -795,6 +795,7 @@ def test_explicit_job_type_is_mapped():
         # Posted again since it came.
         (("2026-12-24T00:00:00.000+0000", "2026-04-15T22:31:14.023+0000"), datetime(2026, 12, 24, tzinfo=UTC)),
         (("2026-12-24T00:00:00.000+0000", None), datetime(2026, 12, 24, tzinfo=UTC)),
+        (("soon", "2026-04-15T22:31:14Z"), None),
         ((None, "2026-04-15T22:31:14Z"), datetime(2026, 4, 15, 22, 31, 14, tzinfo=UTC)),
     ],
 )

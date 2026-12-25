@@ -783,6 +783,8 @@ def _apply_site_page(job: Job, url: str, response: httpx.Response) -> None:
     posted = _parse_page_date(_meta_content(page, "datePosted"))
     if posted and posted.time() == time.min:
         job.posted_at = posted
+    elif posted and posted == job.posted_at:
+        job.posted_at = None
     if deadline := _parse_page_date(_meta_content(page, "validThrough")):
         job.application_deadline = deadline
     if not job.ats_id:
