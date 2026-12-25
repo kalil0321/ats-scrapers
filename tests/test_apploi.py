@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, Mock, call
 
@@ -13,7 +14,8 @@ from pytest_httpx import HTTPXMock
 from ats_scrapers.exceptions import PostingClosedError, ScraperError
 from ats_scrapers.fetch import HostPacer, RetryExhaustedError
 from ats_scrapers.models import ATSType, Job, JobLocation
-from ats_scrapers.scrapers import ApploiScraper, _sitemap_postings
+from ats_scrapers.scrapers import ApploiScraper, _sitemap_postings, apploi
+from ats_scrapers.scrapers._sitemap_postings import SitemapPostingScraper
 from ats_scrapers.scrapers.base import ScraperRegistry
 
 SITE = "https://apply-jobs.apploi.com"
@@ -27,6 +29,13 @@ PAGE_C = f"{SITE}/job/2045501"
 LASTMOD = "2026-12-19"
 PROXY = "http://proxy.example:8080"
 
+
+
+class _Pages(ApploiScraper):
+    """Apploi read from its posting pages alone, the way it reads the postings
+    the search leaves out."""
+
+    afetch = SitemapPostingScraper.afetch
 
 @pytest.fixture(autouse=True)
 def _robots(request: pytest.FixtureRequest, httpx_mock: HTTPXMock) -> None:
@@ -87,6 +96,229 @@ def _listed() -> Job:
     )
 
 
+
+@pytest.fixture(autouse=True)
+def _small_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(apploi, "SEARCH_RATE", 1e6)
+    monkeypatch.setattr(apploi, "TEAM_BATCH", 4)
+    monkeypatch.setattr(apploi, "TEAM_TAIL", 2)
+
+
+def _row(posting_id: str, team: int, **fields: object) -> dict[str, object]:
+    return {
+        "id": posting_id, "team_id": team, "name": " Dining Room  Server ", "published": True, "hidden": False,
+        "brand_name": "Merrill Gardens  at Willow Glen",
+        "company_logo_url": f"https://s3.amazonaws.com/apploi-company-profile-assets/logo-{team}",
+        "published_date": "2026-12-18", "job_type": "Per Diem", "job_code": " MG-1 ",
+        "description": "<p>Serve meals in the dining room.</p>",
+        "city": "San Jose", "state": "California", "address": "1 Main St,\nSan Jose, CA 95125, USA",
+        "salary_min": 18.45, "salary_max": 22.25, "salary_rate": "PER_HOUR", "salary_type": "RANGE",
+        "job_owner_email": "owner@example.com", "job_owner_id": 7,
+        **fields,
+    }
+
+
+def _search(httpx_mock: HTTPXMock, *rows: dict[str, object], errors: list[str] | None = None) -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        query = request.url.params
+        teams = {int(team) for team in query["teams"].split(",")}
+        page, size = int(query["page"]), int(query["size"])
+        hits = [row for row in rows if row["team_id"] in teams][(page - 1) * size:page * size]
+        return httpx.Response(200, json={"data": hits, "errors": errors or [], "elasticsearch_errors": [], "buckets": []})
+
+    httpx_mock.add_callback(answer, url=re.compile(re.escape(apploi.SEARCH) + r"\?.*"), is_reusable=True)
+
+
+def _asked(httpx_mock: HTTPXMock) -> list[tuple[str, str]]:
+    asked = []
+    for request in httpx_mock.get_requests():
+        if str(request.url).startswith(apploi.SEARCH):
+            teams = request.url.params["teams"].split(",")
+            asked.append((f"{teams[0]}-{teams[-1]}", request.url.params["page"]))
+    return asked
+
+
+def _known(team: int, company: str = "Merrill Gardens") -> dict[str, Job]:
+    url = f"{SITE}/job/1"
+    return {url: Job(
+        url=HttpUrl(url), title="Server", company=company, ats_type=ATSType.APPLOI,
+        ats_id="apply-jobs.apploi.com:1", raw={"team_id": team},
+    )}
+
+
+def _team_page(team: int, **fields: object) -> str:
+    return _page(script=f'window.dataLayer.push({{"teamId":{team},"teamName":"Willow Glen"}});', **fields)
+
+
+def test_reads_listed_postings_from_the_search(httpx_mock: HTTPXMock) -> None:
+    _site(httpx_mock, PAGE_A, PAGE_B)
+    _search(httpx_mock, _row("1100479", 3), _row("1868753", 3, name="Caregiver", job_type="Full Time"), _row("7", 3))
+    # One listed posting of a team whose employer is not known names it.
+    httpx_mock.add_response(url=PAGE_A, text=_team_page(3))
+
+    first, second = ApploiScraper().fetch()
+
+    assert (first.global_id, str(first.url)) == ("apploi:apply-jobs.apploi.com:1100479", PAGE_A)
+    assert (first.title, first.company) == ("Dining Room Server", "Merrill Gardens")
+    assert first.locations == [JobLocation(
+        label="San Jose, California, US", city="San Jose", region="California", country_iso="US",
+    )]
+    assert first.posted_at == datetime(2026, 12, 18, tzinfo=UTC)
+    assert first.source_updated_at == datetime(2026, 12, 19, tzinfo=UTC)
+    assert (first.salary_min, first.salary_max, first.salary_currency, first.salary_period) == (18.45, 22.25, "USD", "HOUR")
+    assert (first.employment_type, first.requisition_id) == ("PART_TIME", "MG-1")
+    assert first.description == "Serve meals in the dining room."
+    assert first.raw == {"team": "Merrill Gardens at Willow Glen", "team_id": 3}
+    assert "owner" not in first.model_dump_json()
+    assert (second.title, second.employment_type, second.company) == ("Caregiver", "FULL_TIME", "Merrill Gardens")
+    assert not httpx_mock.get_requests(url=PAGE_B)
+    assert _asked(httpx_mock) == [("1-4", "1"), ("5-8", "1"), ("9-12", "1")]
+
+
+def test_pages_read_for_an_employer_are_kept_for_the_next_read(httpx_mock: HTTPXMock) -> None:
+    known: dict[str, Job] = {}
+    _site(httpx_mock, PAGE_A)
+    _search(httpx_mock, _row("1100479", 3))
+    httpx_mock.add_response(url=PAGE_A, text=_team_page(3))
+    ApploiScraper(known=known).fetch()
+
+    _site(httpx_mock, PAGE_A)
+    (job,) = ApploiScraper(known=known).fetch()
+
+    assert job.company == "Merrill Gardens"
+    assert len(httpx_mock.get_requests(url=PAGE_A)) == 1
+
+
+def test_an_employer_named_on_a_stored_page_needs_no_read(httpx_mock: HTTPXMock) -> None:
+    _site(httpx_mock, PAGE_A)
+    _search(httpx_mock, _row("1100479", 3), _row("8", 4, company_logo_url=_row("1", 3)["company_logo_url"]))
+
+    (job,) = ApploiScraper(known=_known(4, "Merrill Gardens")).fetch()
+
+    assert job.company == "Merrill Gardens"
+    assert not httpx_mock.get_requests(url=PAGE_A)
+
+
+def test_a_team_named_on_its_own_page_keeps_its_employer_in_a_shared_logo(httpx_mock: HTTPXMock) -> None:
+    logo = "https://s3.amazonaws.com/apploi-company-profile-assets/shared"
+    _site(httpx_mock, f"{SITE}/job/1", f"{SITE}/job/2", f"{SITE}/job/3")
+    _search(
+        httpx_mock, _row("1", 3, company_logo_url=logo), _row("2", 4, company_logo_url=logo),
+        _row("3", 5, company_logo_url="https://s3.amazonaws.com/apploi-company-profile-assets/missing-logo.png"),
+    )
+    known = {**_known(3, "New York Life Bethesda"), **{f"{SITE}/job/9": _known(4, "New York Life")[f"{SITE}/job/1"]}}
+    # The placeholder logo groups no teams: team 5 is named by a page of its own.
+    httpx_mock.add_response(url=f"{SITE}/job/3", text=_team_page(5, hiringOrganization={"name": "Brush Hill Care"}))
+
+    first, second, third = ApploiScraper(known=known).fetch()
+
+    assert (first.company, second.company, third.company) == ("New York Life Bethesda", "New York Life", "Brush Hill Care")
+
+def test_a_stored_page_due_again_names_no_employer(httpx_mock: HTTPXMock) -> None:
+    class Due(dict[str, Job]):
+        def __getitem__(self, url: str) -> Job:
+            raise KeyError(url)
+
+    _site(httpx_mock, PAGE_A)
+    _search(httpx_mock, _row("1100479", 3))
+    httpx_mock.add_response(url=PAGE_A, text=_team_page(3, hiringOrganization={"name": "Merrill Gardens LLC"}))
+
+    (job,) = ApploiScraper(known=Due(_known(3))).fetch()
+
+    assert job.company == "Merrill Gardens LLC"
+
+def test_an_employer_whose_pages_are_gone_takes_the_team_name(httpx_mock: HTTPXMock) -> None:
+    _site(httpx_mock, PAGE_A)
+    _search(httpx_mock, _row("1100479", 3))
+    httpx_mock.add_response(url=PAGE_A, status_code=404)
+
+    (job,) = ApploiScraper().fetch()
+
+    assert job.company == "Merrill Gardens at Willow Glen"
+
+
+def test_a_range_that_fills_a_page_is_split_and_a_full_team_read_twice(
+    httpx_mock: HTTPXMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(apploi, "SEARCH_PAGE", 2)
+    logo = _row("1", 1)["company_logo_url"]
+    rows = [_row("1", 1), *(_row(str(n), 2, company_logo_url=logo) for n in (2, 3, 4))]
+    _site(httpx_mock, *(f"{SITE}/job/{n}" for n in (1, 2, 3, 4)))
+    _search(httpx_mock, *rows)
+
+    jobs = ApploiScraper(known=_known(1)).fetch()
+
+    assert [job.ats_id for job in jobs] == [f"apply-jobs.apploi.com:{n}" for n in (1, 2, 3, 4)]
+    assert _asked(httpx_mock) == [
+        ("1-4", "1"), ("1-2", "1"), ("1-1", "1"), ("2-2", "1"), ("2-2", "2"), ("2-2", "1"), ("2-2", "2"),
+        ("3-4", "1"), ("5-8", "1"), ("9-12", "1"),
+    ]
+
+
+def test_a_team_past_the_last_page_fails_the_read(httpx_mock: HTTPXMock, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(apploi, "SEARCH_PAGE", 1)
+    monkeypatch.setattr(apploi, "SEARCH_PAGES", 2)
+    _site(httpx_mock, PAGE_A)
+    _search(httpx_mock, *(_row(str(n), 2) for n in (1, 2, 3)))
+
+    with pytest.raises(ScraperError, match="team 2 has more postings than the search pages through"):
+        ApploiScraper().fetch()
+
+
+def test_teams_past_the_highest_found_are_asked_for(httpx_mock: HTTPXMock) -> None:
+    _site(httpx_mock, f"{SITE}/job/1", f"{SITE}/job/2")
+    _search(httpx_mock, _row("1", 6), _row("2", 13, company_logo_url=_row("1", 6)["company_logo_url"]))
+
+    assert len(ApploiScraper(known=_known(6)).fetch()) == 2
+    assert [teams for teams, _ in _asked(httpx_mock)] == ["1-4", "5-8", "9-12", "13-16", "17-20", "21-24"]
+
+
+def test_an_answer_with_errors_fails_the_read(httpx_mock: HTTPXMock) -> None:
+    _site(httpx_mock, PAGE_A)
+    _search(httpx_mock, _row("1100479", 3), errors=["Page parameter multiplied by size cannot exceed 10000"])
+
+    with pytest.raises(ScraperError, match="answered with errors"):
+        ApploiScraper().fetch()
+
+
+def test_postings_the_search_leaves_out_are_read_from_their_pages(
+    httpx_mock: HTTPXMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(apploi, "MISSING_SHARE", 0.7)
+    _site(httpx_mock, PAGE_A, PAGE_B, PAGE_C)
+    _search(httpx_mock, _row("1100479", 3), _row("1868753", 3, published=False), _row("2045501", 3, hidden=True))
+    httpx_mock.add_response(url=PAGE_B, text=_page(title="Caregiver"))
+    httpx_mock.add_response(url=PAGE_C, status_code=404)
+
+    first, second = ApploiScraper(known=_known(3)).fetch()
+
+    assert (first.title, second.title, second.company) == ("Dining Room Server", "Caregiver", "Merrill Gardens")
+
+
+def test_a_search_missing_more_listed_postings_fails_the_read(httpx_mock: HTTPXMock) -> None:
+    _site(httpx_mock, PAGE_A, PAGE_B)
+    _search(httpx_mock, _row("1100479", 3))
+
+    with pytest.raises(ScraperError, match="the search returns 1 of the 2 postings"):
+        ApploiScraper(known=_known(3)).fetch()
+
+
+@pytest.mark.parametrize(
+    ("address", "state", "country"),
+    [("1 Main St, San Jose, CA 95125, USA", None, "US"), ("San Jose, California 95125", None, "US"),
+     ("1 Bay St, Toronto, ON, Canada", "Ontario", "CA"), ("Somewhere", "New York", "US"), ("Somewhere", None, None)],
+)
+def test_the_country_is_the_one_the_address_ends_with_else_the_state_s(
+    httpx_mock: HTTPXMock, address: str, state: str | None, country: str | None,
+) -> None:
+    _site(httpx_mock, PAGE_A)
+    _search(httpx_mock, _row("1100479", 3, address=address, state=state))
+
+    (job,) = ApploiScraper(known=_known(3)).fetch()
+
+    assert job.country_iso == country
+    assert (job.salary_currency is None) is (country != "US")
+
 def test_registry_has_apploi() -> None:
     assert ScraperRegistry.get("apploi") is ApploiScraper
 
@@ -106,7 +338,7 @@ def test_reads_each_posting_once_across_numbered_sitemaps(httpx_mock: HTTPXMock)
         script='window.dataLayer.push(\n{"teamName":"  Care &amp;  Support ","parentTeamName":null}\n);',
     ))
 
-    first, second = ApploiScraper("ignored").fetch()
+    first, second = _Pages("ignored").fetch()
 
     assert first.global_id == "apploi:apply-jobs.apploi.com:1100479"
     assert str(first.url) == PAGE_A
@@ -153,7 +385,7 @@ def test_team_data_is_optional(httpx_mock: HTTPXMock, script: str) -> None:
     _site(httpx_mock, PAGE_A)
     httpx_mock.add_response(url=PAGE_A, text=_page(hiringOrganization=None, script=script))
 
-    (job,) = ApploiScraper().fetch()
+    (job,) = _Pages().fetch()
 
     assert job.company == "apply-jobs.apploi.com"
     assert job.raw is None
@@ -166,21 +398,21 @@ def test_ignores_other_addresses_in_the_sitemap(httpx_mock: HTTPXMock) -> None:
         f"{SITE}:8443/job/3", f"{SITE}/job/4//",
     )
 
-    assert ApploiScraper().fetch() == []
+    assert _Pages().fetch() == []
 
 
 def test_an_index_without_posting_sitemaps_fails(httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(url=INDEX, text=_index(f"{SITE}/sitemap/news.xml", "https://other.example.com/sitemap/1.xml"))
 
     with pytest.raises(ScraperError, match="no posting sitemap"):
-        ApploiScraper().fetch()
+        _Pages().fetch()
 
 
 def test_too_many_sitemaps_fail_before_reading_them(httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(url=INDEX, text=_index(*(f"{SITE}/sitemap/{n}.xml" for n in range(1, 52))))
 
     with pytest.raises(ScraperError, match="51 posting sitemaps"):
-        ApploiScraper().fetch()
+        _Pages().fetch()
 
 
 def test_closed_or_moved_postings_are_left_out(httpx_mock: HTTPXMock) -> None:
@@ -188,17 +420,17 @@ def test_closed_or_moved_postings_are_left_out(httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(url=PAGE_A, status_code=404)
     httpx_mock.add_response(url=PAGE_B, status_code=302, headers={"Location": SITE})
 
-    assert ApploiScraper().fetch() == []
+    assert _Pages().fetch() == []
 
 
 def test_known_posting_is_read_again_only_when_lastmod_changes(httpx_mock: HTTPXMock) -> None:
     known: dict[str, Job] = {}
     _site(httpx_mock, PAGE_A)
     httpx_mock.add_response(url=PAGE_A, text=_page())
-    (first,) = ApploiScraper(known=known).fetch()
+    (first,) = _Pages(known=known).fetch()
 
     _site(httpx_mock, f"{PAGE_A}/")
-    (again,) = ApploiScraper(known=known, include_descriptions=False).fetch()
+    (again,) = _Pages(known=known, include_descriptions=False).fetch()
     assert again.title == first.title
     assert again.description is None
     assert known[PAGE_A].description == first.description
@@ -206,7 +438,7 @@ def test_known_posting_is_read_again_only_when_lastmod_changes(httpx_mock: HTTPX
 
     _site(httpx_mock, PAGE_A, lastmod="2026-12-20")
     httpx_mock.add_response(url=PAGE_A, text=_page(title="Lead Server"))
-    (changed,) = ApploiScraper(known=known).fetch()
+    (changed,) = _Pages(known=known).fetch()
     assert changed.title == "Lead Server"
     assert known[PAGE_A].source_updated_at == datetime(2026, 12, 20, tzinfo=UTC)
 
@@ -215,7 +447,7 @@ def test_robots_closing_the_site_fails_the_read(httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(url=ROBOTS, text="User-agent: *\nDisallow: /\n")
 
     with pytest.raises(ScraperError, match=r"robots\.txt keeps"):
-        ApploiScraper().fetch()
+        _Pages().fetch()
 
 
 def test_more_than_half_the_pages_without_postings_fails_the_read(httpx_mock: HTTPXMock) -> None:
@@ -225,7 +457,7 @@ def test_more_than_half_the_pages_without_postings_fails_the_read(httpx_mock: HT
     httpx_mock.add_response(url=PAGE_C, text="<html>Just a moment</html>")
 
     with pytest.raises(ScraperError, match="2 of 3 posting pages carry no posting"):
-        ApploiScraper().fetch()
+        _Pages().fetch()
 
 
 def test_get_details_and_get_description_read_the_posting(httpx_mock: HTTPXMock) -> None:
@@ -256,7 +488,7 @@ def _pacer(wait: float = 0.0) -> Mock:
 
 def test_only_posting_pages_take_turns_over_routes(httpx_mock: HTTPXMock) -> None:
     first, other = _pacer(), _pacer()
-    scraper = ApploiScraper(proxies=[None, PROXY], pacers=[first, other])
+    scraper = _Pages(proxies=[None, PROXY], pacers=[first, other])
     _site(httpx_mock, PAGE_A, PAGE_B, PAGE_C)
     for url in (PAGE_A, PAGE_B, PAGE_C):
         httpx_mock.add_response(url=url, text=_page())
@@ -279,7 +511,7 @@ def test_routes_sharing_a_pacer_take_turns(httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(url=PAGE_A, text=_page())
     httpx_mock.add_response(url=PAGE_B, text=_page(), proxy_url=f"{PROXY}/")
 
-    assert len(ApploiScraper(proxies=[None, PROXY], pacer=pacer).fetch()) == 2
+    assert len(_Pages(proxies=[None, PROXY], pacer=pacer).fetch()) == 2
     assert pacer.wait.await_args_list == [call(url) for url in (ROBOTS, INDEX, JOBS_A, PAGE_A, PAGE_B)]
     assert len(httpx_mock.get_requests(proxy_url=f"{PROXY}/")) == 1
 
@@ -301,7 +533,7 @@ def test_robots_crawl_delay_is_shared_across_routes_and_retries(
     for url in (PAGE_A, PAGE_B):
         httpx_mock.add_response(url=url, text=_page(), proxy_url=f"{PROXY}/")
 
-    assert len(ApploiScraper(proxies=[None, PROXY]).fetch()) == 2
+    assert len(_Pages(proxies=[None, PROXY]).fetch()) == 2
     assert now == 125.0
 
 
@@ -316,7 +548,7 @@ def test_faster_route_takes_pages_up_to_its_limit(httpx_mock: HTTPXMock) -> None
     for url in (PAGE_A, PAGE_B, PAGE_C):
         httpx_mock.add_callback(answer, url=url)
 
-    assert len(ApploiScraper(proxies=[None, PROXY], pacers=[first, faster]).fetch()) == 3
+    assert len(_Pages(proxies=[None, PROXY], pacers=[first, faster]).fetch()) == 3
 
     assert faster.wait.await_args_list == [call(PAGE_A), call(PAGE_B)]
     first.wait.assert_awaited_with(PAGE_C)
@@ -339,7 +571,7 @@ def test_page_waiting_for_a_pacer_skips_a_route_refused_meanwhile(httpx_mock: HT
     for url in (PAGE_A, PAGE_B):
         httpx_mock.add_response(url=url, text=_page(), proxy_url=f"{PROXY}/")
 
-    assert len(ApploiScraper(proxies=[None, PROXY], pacers=[first, other]).fetch()) == 2
+    assert len(_Pages(proxies=[None, PROXY], pacers=[first, other]).fetch()) == 2
     first.wait.assert_awaited_with(PAGE_B)
     other.wait.assert_awaited_with(PAGE_B)
 
@@ -359,7 +591,7 @@ def test_failed_route_rests_and_another_retries_at_once(
     for url in (PAGE_A, PAGE_B):
         httpx_mock.add_response(url=url, text=_page(), proxy_url=f"{PROXY}/")
 
-    assert len(ApploiScraper(proxies=[None, PROXY], pacers=[first, other]).fetch()) == 2
+    assert len(_Pages(proxies=[None, PROXY], pacers=[first, other]).fetch()) == 2
 
     assert other.wait.await_args_list == [call(PAGE_A), call(PAGE_B)]
     for pacer in (first, other):
@@ -375,7 +607,7 @@ def test_every_route_refused_bounds_the_tries(httpx_mock: HTTPXMock) -> None:
     attempts = _sitemap_postings.PACED_ATTEMPTS + 2
 
     with pytest.raises(RetryExhaustedError, match=f"429 after {attempts} attempts"):
-        ApploiScraper(proxies=[None, PROXY], pacers=[first, other]).fetch()
+        _Pages(proxies=[None, PROXY], pacers=[first, other]).fetch()
 
     assert len(httpx_mock.get_requests(url=PAGE_A)) == attempts
     assert first.hold.call_count + other.hold.call_count == attempts - 1
