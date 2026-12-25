@@ -112,10 +112,16 @@ _DETAIL_STATEMENT_RE = re.compile(
     | var\s+addthis_config\s*=\s*\{{ {_JS_SETUP_TOKEN}* \}}\s*;?
     | function\s+setUpPageBreaks\(\)\{{ (?:{_JS_SETUP_TOKEN}|\}})*? \}}
       \s*var\s+h\s*=\s*0\s*setTimeout\("setUpPageBreaks\(\)",\s*\d+\)\s*;?
+    | var\s+VacanciesAreOnThisPage\s*=\s*(?:true|false)\s*;?
+    | setTimeout\('AppliTrackInit\(\)',\s*\d+\)\s*;?
     | var\s+gaJsHost\s*=\s*(?:{_JS_STRING}|[^'"/`;<]++)+;
+    | document\.write\(unescape\((?:{_JS_STRING}|\s++|\+|gaJsHost)+\)\);
+    | try\s*\{{\s*var\s+pageTracker\b (?:{_JS_STRING}|[^'"/`{{}}]++)* \}}\s*catch\s*\(err\)\s*\{{\s*\}}
     """,
     re.VERBOSE | re.DOTALL,
 )
+_JS_FUNCTION_RE = re.compile(r"function\s+[\w$]+\s*\([^()]*\)\s*\{")
+_JS_BODY_TOKEN_RE = re.compile(rf"""{_JS_COMMENT}|{_JS_STRING}|[^'"`/{{}}]++|[/{{}}]""", re.DOTALL)
 _UNICODE_SURROGATE_PAIR_RE = re.compile(
     r"\\u([dD][89aAbB][0-9a-fA-F]{2})"
     r"\\u([dD][c-fC-F][0-9a-fA-F]{2})"
@@ -191,6 +197,15 @@ ATTACHMENT_CONCURRENCY = 4
 # file to many postings.
 _REMEMBERED_TEXTS = 512
 _GONE = frozenset({404, 410})
+
+
+def _undeclared_encoding(content: bytes) -> str:
+    """AppliTrack answers in Windows-1252 and names no charset."""
+    try:
+        content.decode("utf-8")
+    except UnicodeDecodeError:
+        return "windows-1252"
+    return "utf-8"
 
 
 @ScraperRegistry.register(ATSType.APPLITRACK)
@@ -285,6 +300,8 @@ class AppliTrackScraper(BaseScraper):
                 or response.headers.get("cf-mitigated", "").lower() == "challenge"
             ):
                 raise response_error("AppliTrack", url, response)
+            if response.charset_encoding is None:
+                response.encoding = _undeclared_encoding(response.content)
             read = self._page_posting(response.text, job_id, district_id)
             if read is None:
                 raise PostingClosedError(f"AppliTrack has no result for posting {url}")
@@ -364,7 +381,8 @@ class AppliTrackScraper(BaseScraper):
     def _fetcher(self) -> Fetcher:
         # A connection opens in well under a second when the site is up.
         return self.make_fetcher(
-            connect_timeout=min(self.connect_timeout, self.timeout)
+            connect_timeout=min(self.connect_timeout, self.timeout),
+            default_encoding=_undeclared_encoding,
         )
 
     async def _describe_from_attachments(
@@ -612,6 +630,21 @@ def _visible_html(page: str) -> Node:
     return root
 
 
+def _function_end(page: str, pos: int) -> int | None:
+    """Where the function declared at ``pos`` ends, ``None`` without one."""
+    declared = _JS_FUNCTION_RE.match(page, pos)
+    if not declared:
+        return None
+    pos, depth = declared.end(), 1
+    while depth:
+        token = _JS_BODY_TOKEN_RE.match(page, pos)
+        if not token:
+            return None
+        depth += {"{": 1, "}": -1}.get(token.group(), 0)
+        pos = token.end()
+    return pos
+
+
 def _detail_markup(page: str) -> str:
     """Collect only the output of AppliTrack's top-level document.write calls."""
     parts: list[str] = []
@@ -619,6 +652,9 @@ def _detail_markup(page: str) -> str:
     while pos < len(page):
         statement = _DETAIL_STATEMENT_RE.match(page, pos)
         if not statement:
+            if end := _function_end(page, pos):
+                pos = end
+                continue
             raise ScraperError("unexpected AppliTrack detail script")
         if (markup := statement.group("markup")) is not None:
             parts.append(markup)

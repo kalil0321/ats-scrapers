@@ -4,6 +4,7 @@ Adams 12 returned one posting or an empty result. Alaska Teacher
 repeated the same posting twice, one copy kept in consortium_live.js.
 With the display parameters it returned no_results.js for that job.
 Kent returned kent.js for the same composite id without those parameters.
+The setup code before and after the posting was recorded on 2026-12-25.
 """
 
 from __future__ import annotations
@@ -88,6 +89,36 @@ def test_no_result_for_a_single_district_posting_is_closed(httpx_mock, fixture) 
         AppliTrackScraper(BOARD).get_details(_job(REMOVED, "adams12:15997"))
 
     assert len(httpx_mock.get_requests()) == 1
+
+
+def _with_setup(posting: str) -> str:
+    return _fixture("setup_before.js") + posting + _fixture("setup_after.js")
+
+
+def test_the_setup_code_around_a_posting_is_skipped(httpx_mock) -> None:
+    httpx_mock.add_response(url=DETAIL, text=_with_setup(_fixture("live.js")))
+    assert AppliTrackScraper(BOARD).get_details(_job()).title == "Band Teacher - Elementary"
+
+    httpx_mock.add_response(
+        url=REMOVED.replace("view.asp", "Output.asp"), text=_with_setup(_fixture("removed.js"))
+    )
+    with pytest.raises(PostingClosedError, match="15997"):
+        AppliTrackScraper(BOARD).get_details(_job(REMOVED, "adams12:15997"))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "function shown() {" + _fixture("live.js") + "}",
+        "function shown() { var s = '}';" + _fixture("removed.js") + "}",
+        "function shown() {" + _fixture("live.js"),
+    ],
+    ids=["live", "removed", "unclosed"],
+)
+def test_a_write_inside_a_function_is_no_output(httpx_mock, body) -> None:
+    httpx_mock.add_response(url=DETAIL, text=body)
+    with pytest.raises(DetailFetchError):
+        AppliTrackScraper(BOARD).get_details(_job())
 
 
 def test_consortium_reads_only_the_composite_id_and_merges_the_copies(httpx_mock) -> None:

@@ -390,6 +390,9 @@ class Fetcher:
         A :class:`HostPacer` every attempt waits for, whatever address it
         goes through: a site's crawl delay holds for all of them together.
         It can be set on the fetcher after it was made.
+    default_encoding:
+        Encoding of a body whose response names no charset, or a function
+        that picks it from the bytes. The httpx engine only.
     missing_host_not_found:
         Raise :class:`CompanyNotFoundError` when the host name does not
         resolve, or when the last attempt failed because the host presents
@@ -418,6 +421,7 @@ class Fetcher:
         connect_timeout: float | None = None,
         routes: Sequence[str] | Routes | None = None,
         pacer: HostPacer | None = None,
+        default_encoding: str | Callable[[bytes], str] = "utf-8",
     ) -> None:
         if transport is not None and engine == "cloak":
             raise ValueError(f"{label}: the cloak engine cannot send through a transport")
@@ -434,6 +438,7 @@ class Fetcher:
         self.missing_host_not_found = missing_host_not_found
         self.transport = transport
         self.pacer = pacer
+        self.default_encoding = default_encoding
         # The proxy that stands for a ``None`` address of the routes.
         self._env_proxy = proxy_url_from_env()
         if transport is not None:
@@ -533,6 +538,7 @@ class Fetcher:
                 ),
                 follow_redirects=self.follow_redirects,
                 headers=self.headers or None,
+                default_encoding=self.default_encoding,
                 **options,
             )
             if self._jar is None:
