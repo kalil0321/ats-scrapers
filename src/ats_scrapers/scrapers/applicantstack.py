@@ -8,10 +8,17 @@ title, among them the location, department, type of work, pay and date.
 Each job's page gives its description, employer, posting time and postal
 address. The board's robots.txt is read first. Its crawl delay, usually
 five seconds, spaces the requests for both the list and the job pages.
+
+``known`` holds jobs read before, by job page address, as the scraper read
+them. A job whose listing row, board name included, is the one stored with
+it is taken from it without reading its page. A changed row, or a stored job
+without its description, is read again and stored. Give a store that forgets
+entries after a while, so every page is still read again now and then.
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, ClassVar
@@ -31,6 +38,8 @@ from ats_scrapers.scrapers._slug import require_host_label, require_http_url
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
+    from collections.abc import MutableMapping
+
     from ats_scrapers.fetch import Fetcher
     from ats_scrapers.scrapers._htmltree import Node
 
@@ -62,6 +71,7 @@ class ApplicantStackScraper(BaseScraper):
         timeout: float = 30.0,
         include_descriptions: bool = True,
         proxy: str | None = None,
+        known: MutableMapping[str, Job] | None = None,
     ) -> None:
         super().__init__(
             company_slug,
@@ -84,14 +94,31 @@ class ApplicantStackScraper(BaseScraper):
         self.origin = f"https://{self.host}"
         self.list_url = f"{self.origin}/x/openings"
         self.company_name = (company_name or "").strip() or None
+        self.known = known
+        # Each listed job's row, by job page address, as stored with the job.
+        self._rows: dict[str, str] = {}
 
     async def afetch(self) -> list[Job]:
         async with self.make_fetcher(follow_redirects=False) as fetch:
             await self._read_robots(fetch)
             jobs = await self._openings(fetch)
             if self.include_descriptions:
+                jobs = [self._stored(job) for job in jobs]
                 await fill_missing(jobs, lambda job: self._detail(fetch, job), DETAIL_CONCURRENCY)
         return jobs
+
+    def _stored(self, job: Job) -> Job:
+        url = str(job.url)
+        stored = self.known.get(url) if self.known is not None else None
+        if stored is None or not stored.description or str(stored.url) != url:
+            return job
+        raw = dict(stored.raw or {})
+        if raw.pop("listed", None) != self._rows.get(url):
+            return job
+        reused = stored.model_copy(deep=True)
+        reused.raw = raw or None
+        reused.fetched_at = datetime.now(UTC)
+        return reused
 
     def get_description(self, job: Job) -> str | None:
         if job.description:
@@ -167,6 +194,9 @@ class ApplicantStackScraper(BaseScraper):
             }
             job_id = match[1]
             url = HttpUrl(f"{self.origin}{href.path}")
+            self._rows[str(url)] = hashlib.sha1(
+                "\x1f".join([company, title, *(f"{k}\x1e{v}" for k, v in fields.items())]).encode(),
+            ).hexdigest()
             location = _first(fields, "location", "locations", "job location", "address")
             if not location:
                 location = ", ".join(fields[k] for k in ("city", "state", "country") if k in fields)
@@ -216,6 +246,10 @@ class ApplicantStackScraper(BaseScraper):
         postal = address.get("postalCode") if isinstance(address, dict) else None
         if isinstance(postal, str) and postal.strip():
             job.raw = {**(job.raw or {}), "postal_code": postal.strip()}
+        if self.known is not None and job.description and (row := self._rows.get(url)):
+            stored = job.model_copy(deep=True)
+            stored.raw = {**(stored.raw or {}), "listed": row}
+            self.known[url] = stored
 
 
 def _company(tree: Node) -> str | None:
