@@ -83,16 +83,19 @@ _PILL_ICONS = {
     "M16 4.678": "place", "M6.335 7.665": "team",
 }
 _CONTRACTS: list[tuple[re.Pattern[str], EmploymentType]] = [
-    (re.compile(r"\b(?:intern(?:ship)?|pr[aàá]ctic\w*|praktik\w*|est[aá]gi\w*|stage|becari?[ao]?)\b", re.I), "INTERN"),
+    (re.compile(r"\b(?:intern(?:ship)?|pr[aàá]ctic\w*|praktik\w*|est[aá]gi\w*|stage|bec(?:a|ari[ao]?))\b", re.I), "INTERN"),
     (re.compile(r"\b(?:temp(?:orary)?|temporal|tempor[aá]rio|befristet|saisonal|cdd)\b", re.I), "TEMPORARY"),
-    (re.compile(r"\b(?:contractor|freelance\w*|aut[oóòô]nom[oe]?|selbst[aä]ndig|pj)\b", re.I), "CONTRACT"),
+    (re.compile(r"\b(?:contract(?:or)?|freelance\w*|aut[oóòô]nom[oe]?|selbst[aä]ndig|pj)\b", re.I), "CONTRACT"),
 ]
-_PART_TIME = re.compile(r"\bpart\b|parcial|partiel|parziale|teilzeit|medi[ao]\b", re.I)
-_FULL_TIME = re.compile(r"\bfull\b|complet|integral|vollzeit|plein|pieno", re.I)
+_PART_TIME = re.compile(r"\bpart|parcial|parziale|teilzeit|\bmedi[ao]\b", re.I)
+_FULL_TIME = re.compile(r"\bfull|complet|integral|vollzeit|plein|pieno", re.I)
 _MODE_AND_PLACE = re.compile(r"(?P<mode>[^()]+?)\s*(?:\((?P<place>.+)\))?")
 _HYBRID = re.compile(r"h[iíy]bride?o?", re.I)
 _REMOTE = re.compile(r"remot[eo]|teletrabajo|t[eé]l[eé]travail|teletreball|(?:a|à) dist[aà]ncia|home[\s-]*office", re.I)
-_PAY = re.compile(r"(?P<low>\d[\d.,]*)(?:\D+?(?P<high>\d[\d.,]*))?\D*")
+_AMOUNT = r"\d{1,3}(?:[.,\s']\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?"
+_SIGN = r"(?:R\$|S/|MXN|€|£)?"
+_PAY = re.compile(
+    rf"{_SIGN}\s*(?P<low>{_AMOUNT})\s*{_SIGN}(?:\s*[-–]\s*{_SIGN}\s*(?P<high>{_AMOUNT})\s*{_SIGN})?\s+(?P<period>[^\d]+)")
 _PAY_CURRENCIES = (("R$", "BRL"), ("S/", "PEN"), ("MXN", "MXN"), ("€", "EUR"), ("£", "GBP"))
 _PAY_PERIODS: list[tuple[re.Pattern[str], SalaryPeriod]] = [
     (re.compile(r"\b(?:annual|anual|j[aä]hrlich|annuel|annuale)\b", re.I), "YEAR"),
@@ -177,54 +180,69 @@ def _parse_sitemap(xml_text: str) -> list[tuple[str, str, str | None]]:
     return entries
 
 
+def _has_icons(page: str) -> bool:
+    return any(f'd="{start}' in page or f"d='{start}" in page for start in _PILL_ICONS)
+
+
 def _pill_kind(pill: Node) -> str | None:
     icon = pill.find("path")
     drawn = icon.attrs.get("d", "") if icon else ""
     return next((kind for start, kind in _PILL_ICONS.items() if drawn.startswith(start)), None)
 
 
-def _amount(text: str) -> float | None:
-    """A figure whose thousands are set apart by a dot or a comma ("22.000", "1,800")."""
-    text = text.rstrip(".,")
-    if re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", text):
-        return float(re.sub(r"[.,]", "", text))
-    return float(text.replace(",", ".")) if re.fullmatch(r"\d+(?:[.,]\d{1,2})?", text) else None
+def _amount(text: str) -> float:
+    """A figure as an ``_AMOUNT`` writes it: "22.000", "1,800", "1.789,50"."""
+    whole, _, cents = re.sub(r"[.,](\d{1,2})$", r"|\1", text).partition("|")
+    return float(f"{re.sub(r'[^0-9]', '', whole)}.{cents or 0}")
 
 
 def _pay(pill: str) -> dict[str, Any]:
-    """The pay a pill states: its text, and its figures when the currency and the period are known."""
-    period = next((name for pattern, name in _PAY_PERIODS if pattern.search(pill)), None)
+    """The pay a pill states: its text, and its figures when all of it is understood."""
+    found = _PAY.fullmatch(pill)
+    period = next((name for pattern, name in _PAY_PERIODS if found and pattern.fullmatch(found["period"])), None)
     currency = next((code for sign, code in _PAY_CURRENCIES if sign in pill), None)
-    found = _PAY.search(pill)
-    low = _amount(found["low"]) if found else None
-    high = _amount(found["high"]) if found and found["high"] else low
-    if not low or not high or low > high:
-        return {}
-    if not period or not currency:
+    if not found or not period or not currency:
         return {"salary_summary": pill}
+    low = _amount(found["low"])
+    high = _amount(found["high"]) if found["high"] else low
+    if not low or low > high:
+        return {}  # "0 € - 1 €", left as the form gives it
     return {"salary_summary": pill, "salary_min": low, "salary_max": high,
             "salary_currency": currency, "salary_period": period}
 
 
+#: What a page whose pills have known icons settles, also by leaving it out.
+_STATED = frozenset({"location", "workplace_type", "is_remote", "employment_type", "department", "salary_summary"})
+
+
 def _stated(pills: list[tuple[str | None, str]]) -> dict[str, Any]:
-    """The job fields given by pills whose icon says what each one states."""
+    """The job fields given by pills whose icon says what each one states, then by the others' words."""
     texts: dict[str, str] = {}
     for kind, text in pills:
         if kind:
             texts.setdefault(kind, text)
-    fields: dict[str, Any] = {"department": texts.get("team")}
+    fields: dict[str, Any] = {}
     contract, hours, place = texts.get("contract", ""), texts.get("hours", ""), texts.get("place")
     fields["employment_type"] = next((name for pattern, name in _CONTRACTS if pattern.search(contract)), None) or (
         "PART_TIME" if _PART_TIME.search(hours) else "FULL_TIME" if _FULL_TIME.search(hours) else None)
     if place and (found := _MODE_AND_PLACE.fullmatch(place)):
-        if _HYBRID.fullmatch(found["mode"]):
-            fields["workplace_type"], place = "hybrid", found["place"]
-        elif _REMOTE.fullmatch(found["mode"]):
-            fields["workplace_type"], fields["is_remote"], place = "remote", True, found["place"]
+        mode = next(((kind, remote) for pattern, kind, remote in _WORKPLACE_PATTERNS if pattern.match(found["mode"])), None)
+        if mode is None and _HYBRID.fullmatch(found["mode"]):
+            mode = ("hybrid", None)
+        if mode is None and _REMOTE.fullmatch(found["mode"]):
+            mode = ("remote", True)
+        if mode:
+            fields["workplace_type"], fields["is_remote"] = mode
+            place = found["place"]
     fields["location"] = place.strip() if place else None
+    fields["department"] = texts.get("team")
     if pay := texts.get("pay"):
         fields.update(_pay(pay))
-    return fields
+    known = {name for name, value in fields.items() if value is not None}
+    if "place" in texts:
+        known.add("location")
+    guessed = _guessed([text for kind, text in pills if not kind])
+    return fields | {name: value for name, value in guessed.items() if name not in known}
 
 
 def _guessed(pills: list[str]) -> dict[str, Any]:
@@ -419,7 +437,7 @@ class FactorialScraper(BaseScraper):
             raise response_error("Factorial", url, response, reason="a page without a posting")
         if job.company:
             parsed.company = job.company
-        return with_known(parsed, job)
+        return with_known(parsed, job, stated=_STATED if _has_icons(response.text) else ())
 
     def _parse_posting_html(
         self,

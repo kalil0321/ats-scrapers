@@ -187,9 +187,34 @@ def test_a_sitemap_on_an_unknown_host_is_no_empty_board() -> None:
      {"employment_type": "FULL_TIME", "salary_min": 2000, "salary_max": 3500, "salary_currency": "BRL"}),
     ({"contract": "Permanent", "hours": "Full-time", "pay": "€30,000 - €45,000 Annual", "place": "Hybrid (Madrid, Madrid, Spain)"},
      {"salary_min": 30000, "salary_max": 45000, "country_iso": "ES", "workplace_type": "hybrid"}),
+    ({"contract": "Beca", "hours": "Fulltime", "pay": "1.789,50 € Mensual", "place": "Presencial"},
+     {"employment_type": "INTERN", "salary_min": 1789.5, "salary_period": "MONTH", "location": None,
+      "workplace_type": "onsite"}),
+    ({"contract": "Unbefristet", "hours": "Parttime", "pay": "2 500 € Mensuel", "place": "100% remoto"},
+     {"employment_type": "PART_TIME", "salary_min": 2500, "is_remote": True, "location": None}),
+    ({"pay": "€35K - €45K Annual", "place": "Porto, Portugal"},
+     {"salary_min": None, "salary_summary": "€35K - €45K Annual", "location": "Porto, Portugal"}),
+    ({"pay": "R$2.000,00 - R$3.500,00 Mensal"}, {"salary_min": 2000, "salary_max": 3500, "location": None}),
     ({"contract": "Indefinido", "hours": "Jornada completa", "pay": "0 € - 1 € Anual", "place": "Sevilla, SEVILLA, España"},
      {"salary_min": None, "salary_max": None, "salary_summary": None}),
 ])
 def test_a_pill_states_what_its_icon_says(pills: dict[str, str], expected: dict[str, object]) -> None:
     job = _read(_posting(**pills))
     assert {name: getattr(job, name) for name in expected} == expected
+
+
+def test_pills_without_a_known_icon_fill_what_the_others_leave_out() -> None:
+    page = JOB_HTML.replace("<span>Part-time</span>", f"<svg><path d='{ICONS['hours']}'/></svg><span>Part-time</span>")
+    job = _read(page)
+    assert (job.employment_type, job.workplace_type, job.location, job.department) == (
+        "PART_TIME", "remote", "Palma, Spain", "Sales")
+
+
+def test_a_page_read_again_settles_what_it_no_longer_states() -> None:
+    page = _posting(contract="Indefinido", hours="Jornada completa", place="Madrid, Madrid, España")
+    scraper = FactorialScraper("ontime")
+    scraper.transport = httpx.MockTransport(lambda request: httpx.Response(200, text=page, request=request))
+    before = _read(_posting(place="Híbrido (Madrid, Madrid, España)", pay="20.000 € - 22.000 € Anual", team="Taller"))
+    now = scraper.get_details(before)
+    assert (now.location, now.workplace_type, now.salary_min, now.salary_summary, now.department) == (
+        "Madrid, Madrid, España", None, None, None, None)
