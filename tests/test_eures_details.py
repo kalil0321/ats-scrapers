@@ -5,15 +5,16 @@ The 503, 307 and transport failures are synthesized."""
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
 import pytest
 
 from ats_scrapers import fetch as fetch_mod
-from ats_scrapers.exceptions import DetailFetchError
+from ats_scrapers.exceptions import DetailFetchError, PostingClosedError
 from ats_scrapers.models import ATSType, Job, JobLocation
+from ats_scrapers.scrapers import eures
 from ats_scrapers.scrapers.eures import EuresScraper, _epoch_ms_to_dt
 
 FIXTURES = Path(__file__).parent / "fixtures" / "eures_details"
@@ -72,6 +73,70 @@ def test_live_vacancy_is_returned_filled_from_its_id(httpx_mock) -> None:
     assert result.global_id == f"eures:{LIVE_ID}"
     assert job.model_dump() == before
     assert len(httpx_mock.get_requests()) == 1
+
+
+# A clock away from 31 December and 1 January, which name no deadline.
+NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def frozen_now(monkeypatch):
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
+
+    monkeypatch.setattr(eures, "datetime", Frozen)
+
+
+def _ms(when: datetime) -> int:
+    return int(when.timestamp() * 1000)
+
+
+def _with_last_application(when: datetime, **answer_fields: object) -> dict:
+    answer = json.loads(_fixture("live.json"))
+    for profile in answer["jvProfiles"].values():
+        profile["lastApplicationDate"] = _ms(when)
+    answer["creationDate"] = _ms(when - timedelta(days=30))
+    return {**answer, **answer_fields}
+
+
+def test_a_vacancy_past_its_last_application_date_is_closed(httpx_mock, frozen_now) -> None:
+    passed = NOW - timedelta(days=2)
+    httpx_mock.add_response(url=API.format(LIVE_ID), json=_with_last_application(passed))
+
+    with pytest.raises(PostingClosedError, match=f"took applications until {passed:%Y-%m-%d}"):
+        EuresScraper("eures").get_details(_job(LIVE_ID, ats_id=LIVE_ID))
+
+
+def test_a_vacancy_open_for_applications_gives_its_last_date(httpx_mock, frozen_now) -> None:
+    # A date of yesterday is still within the day's grace somewhere.
+    for when in (NOW - timedelta(hours=12), NOW + timedelta(days=20)):
+        httpx_mock.add_response(url=API.format(LIVE_ID), json=_with_last_application(when))
+
+        result = EuresScraper("eures").get_details(_job(LIVE_ID, ats_id=LIVE_ID))
+
+        assert result.application_deadline == datetime.fromtimestamp(_ms(when) / 1000, tz=UTC)
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["year end", "new year", "on its creation day", "modified since"],
+)
+def test_a_date_that_names_no_deadline_closes_nothing(httpx_mock, frozen_now, case) -> None:
+    # Placeholder dates seen on vacancies still open at their source.
+    passed = NOW - timedelta(days=40)
+    answer = {
+        "year end": lambda: _with_last_application(datetime(passed.year - 1, 12, 31, tzinfo=UTC)),
+        "new year": lambda: _with_last_application(datetime(passed.year - 1, 1, 1, tzinfo=UTC)),
+        "on its creation day": lambda: _with_last_application(passed, creationDate=_ms(passed)),
+        "modified since": lambda: _with_last_application(passed, lastModificationDate=_ms(passed + timedelta(days=5))),
+    }[case]()
+    httpx_mock.add_response(url=API.format(LIVE_ID), json=answer)
+
+    result = EuresScraper("eures").get_details(_job(LIVE_ID, ats_id=LIVE_ID))
+
+    assert result.application_deadline is None
 
 
 def test_live_vacancy_is_read_from_its_portal_url_alone(httpx_mock) -> None:
