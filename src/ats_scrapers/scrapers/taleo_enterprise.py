@@ -94,6 +94,7 @@ from urllib.parse import quote, unquote, urlparse
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._slug import require_http_url
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -642,7 +643,9 @@ def _parse_slug(value: str) -> tuple[str, str]:
         host, _, section = raw.partition("/")
         section = section.strip("/")
     host = host.lower().rstrip(".")
-    if not _HOST_RE.match(host) and not ("://" in raw and _OWN_HOST_RE.match(host)):
+    if "://" in raw and _OWN_HOST_RE.match(host):
+        require_http_url(raw, provider="TaleoEnterpriseScraper")
+    elif not _HOST_RE.match(host):
         raise ValueError(
             "Taleo Enterprise host must be '{zone}.taleo.net', or a customer's "
             f"own host in a full section URL, got {value!r}"

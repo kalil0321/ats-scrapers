@@ -151,6 +151,9 @@ def test_a_section_on_the_customers_own_host() -> None:
         "https://acme.taleo.net.evil.com/careersection/ex/jobsearch.ftl",
         "https://acme.tbe.taleo.net/careersection/ex/jobsearch.ftl",
         "https://localhost/careersection/ex/jobsearch.ftl",
+        "https://foo.localhost/careersection/ex/jobsearch.ftl",
+        "https://jobs.acme.internal/careersection/ex/jobsearch.ftl",
+        "https://jobs.acme.local/careersection/ex/jobsearch.ftl",
         "https://10.0.0.1/careersection/ex/jobsearch.ftl",
         "https://[::1]/careersection/ex/jobsearch.ftl",
         "http://careers.acme.example/careersection/ex/jobsearch.ftl",
@@ -1018,6 +1021,7 @@ def test_the_posting_date_can_be_the_last_value_named() -> None:
     [
         ("Nov 12, 2026", datetime(2026, 11, 12, tzinfo=UTC)),
         ("2027-01-12, 10:59:00 PM", datetime(2026, 12, 22, tzinfo=UTC)),
+        ("2099-01-03", datetime(2026, 12, 22, tzinfo=UTC)),
     ],
 )
 def test_detail_page_dates_a_posting_listed_without_a_date(httpx_mock, listed, expected) -> None:
