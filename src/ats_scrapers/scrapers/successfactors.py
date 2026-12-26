@@ -801,7 +801,7 @@ def _copy_places(jobs: list[Job], postings: list[Job], titles: Counter[str]) -> 
 
 
 def _match_key(job: Job) -> tuple[str, str]:
-    title, text = (re.sub(r"\W+", "", value or "").casefold() for value in (job.title, job.description))
+    title, text = (re.sub(r"[^\w+#]+", "", value or "").casefold() for value in (job.title, job.description))
     return title, text
 
 
