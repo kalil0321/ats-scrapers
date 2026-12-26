@@ -299,7 +299,7 @@ class SuccessFactorsScraper(BaseScraper):
         except (ScraperError, httpx.HTTPError) as exc:
             logger.warning("SuccessFactors: no site places for %s: %s", self.company_slug, exc)
             return
-        _copy_places(unplaced, postings)
+        _copy_places(unplaced, postings, Counter(_match_key(job)[0] for job in jobs))
 
     async def _get_feed(self, fetch: Fetcher, url: str, path: Path) -> None:
         """Write the feed to ``path``, following redirects that keep
@@ -777,9 +777,9 @@ class SuccessFactorsScraper(BaseScraper):
                 job.posted_at = datetime.fromtimestamp(int(posted[1]) / 1000, UTC)
 
 
-def _copy_places(jobs: list[Job], postings: list[Job]) -> None:
+def _copy_places(jobs: list[Job], postings: list[Job], titles: Counter[str]) -> None:
     """Give each job the place of the site's postings with its title and text, or of those with its
-    title when the feed has as many jobs of that title. Postings that differ on the place give the
+    title when the feed has as many jobs of that title (``titles``). Postings that differ on the place give the
     country they share, if any."""
     by_text: dict[tuple[str, str], list[Job]] = {}
     by_title: dict[str, list[Job]] = {}
@@ -787,7 +787,6 @@ def _copy_places(jobs: list[Job], postings: list[Job]) -> None:
         title, text = _match_key(posting)
         by_text.setdefault((title, text), []).append(posting)
         by_title.setdefault(title, []).append(posting)
-    titles = Counter(_match_key(job)[0] for job in jobs)
     for job in jobs:
         title, text = _match_key(job)
         same = by_text.get((title, text), []) if text else []

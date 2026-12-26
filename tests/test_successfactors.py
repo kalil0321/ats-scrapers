@@ -377,6 +377,8 @@ def test_a_legacy_feed_without_places_takes_them_from_the_site_of_its_job_pages(
         _legacy_item(title="Clerk", requisition_id="5", description=text("clerk")),
         _legacy_item(title="Clerk", requisition_id="6", description=text("another clerk")),
         _legacy_item(title="Driver", requisition_id="7", description=text("driver")),
+        _legacy_item(title="Cook", requisition_id="10", description=text("cook"), location="Lima, PE"),
+        _legacy_item(title="Cook", requisition_id="11", description=text("another cook")),
         _legacy_item(title="Tester", requisition_id="8", description=text(INTRODUCTION + "phones")),
         _legacy_item(title="Tester", requisition_id="9", description=text(INTRODUCTION + "cars")),
     ]))
@@ -390,6 +392,7 @@ def test_a_legacy_feed_without_places_takes_them_from_the_site_of_its_job_pages(
         ("Developer", "developer", "Pune, MH, IN"), ("Developer", "developer", "Dallas, TX, US"),
         ("Lawyer", "lawyer, as the site words it", "Seoul, KR"),
         ("Clerk", "a third clerk", "Tianjin, CN"),
+        ("Cook", "cook", "Lima, PE"),
         ("Tester", INTRODUCTION + "phones", "Oslo, NO"),
     ]
     httpx_mock.add_response(url="https://jobs.amkor.com/sitemal.xml", text=_rss([
@@ -405,6 +408,7 @@ def test_a_legacy_feed_without_places_takes_them_from_the_site_of_its_job_pages(
         ("Lawyer", "Seoul, KR", "KR"),
         ("Clerk", None, None), ("Clerk", None, None),
         ("Driver", None, None),
+        ("Cook", "Lima, PE", None), ("Cook", None, None),
         ("Tester", "Oslo, NO", "NO"), ("Tester", None, None),
     ]
     assert jobs[0].ats_id == "amkor:1"

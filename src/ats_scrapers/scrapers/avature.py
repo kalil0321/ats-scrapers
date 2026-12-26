@@ -1872,11 +1872,9 @@ def _place_in_facts(line: Any) -> str | None:
 
 
 def _place_by_class(element: Any) -> str | None:
-    """A country the result names outside its line of facts."""
-    for leaf in element.find_all("span", class_=_PLACE_CLASS_RE):
-        if _place_country(text := _flat(leaf)):
-            return text
-    return None
+    """The one country the result names in parts named for a place."""
+    named = {text for leaf in element.find_all("span", class_=_PLACE_CLASS_RE) if _place_country(text := _flat(leaf))}
+    return named.pop() if len(named) == 1 else None
 
 
 def _is_place(text: str) -> bool:
@@ -2545,15 +2543,15 @@ def _apply_detail_to_job(job: Job, detail: _Detail) -> None:
         # "High Point, North Carolina" is no worse for a page that says "Acme Health Network".
         and (_is_place(detail_loc) or not _is_place(job.location) or job.location in detail_loc)
     )):
-        if detail_loc != job.location:
+        if job.location and job.location not in detail_loc:
             job.country_iso = None
         job.location = detail_loc
     if not job.location:
         job.location = _posting_place(posting.get("jobLocation"))
-    if not job.country_iso:
+    if not job.country_iso or detail_loc == job.location:
         job.country_iso = _place_country(first(_PLACE_PART_LABELS[-1]) or "") or _place_country(
             job.location or ""
-        )
+        ) or job.country_iso
 
     # Employment type — coerce to our enum.
     emp_raw = first(_EMPLOYMENT_TYPE_LABELS)
