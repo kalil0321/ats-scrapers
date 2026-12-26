@@ -81,6 +81,7 @@ from ats_scrapers.fetch import (
     uses_proxy,
 )
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._job_places import US_STATE_CODES, country_from_name, label_country
 from ats_scrapers.scrapers._posting_detail import body_text, job_posting
 from ats_scrapers.scrapers._slug import require_host_label, require_http_url
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -177,12 +178,13 @@ _EMPLOYMENT_TYPE_LABELS = {
 _LOCATION_LABELS = {
     "location", "work location(s)", "work location", "office",
     "primary location", "job location", "site / location",
+    "location(s)", "locations", "office location", "office location(s)", "勤務地",
 }
 # Parts of a place given in fields of their own, joined in this order.
 _PLACE_PART_LABELS = (
-    {"city", "city / region", "suburb", "town"},
-    {"state", "state/province", "province", "county"},
-    {"country"},
+    {"city", "city / region", "city/town", "suburb", "town", "ciudad"},
+    {"state", "state/province", "province/city", "province", "county"},
+    {"country", "country/region"},
 )
 _REMOTE_LABELS = {"remote?", "remote", "work mode", "workplace type"}
 _REQ_ID_LABELS = {"ref #", "ref. #", "ref no.", "reference number",
@@ -1740,13 +1742,7 @@ def _parse_job_element(
     if not title or title.lower() in _PSEUDO_TITLES:
         return None
 
-    # Location: any element with a "location" class.
-    location: str | None = None
-    loc_el = element.find(  # type: ignore[union-attr]
-        class_=lambda v: bool(v) and "location" in str(v).lower()
-    )
-    if loc_el is not None:
-        location = re.sub(r"\s+", " ", loc_el.get_text(strip=True)).strip() or None
+    location, country_iso = _listed_place(element)
 
     # Department: class contains "department" or "category".
     department: str | None = None
@@ -1767,10 +1763,148 @@ def _parse_job_element(
         ats_type=ATSType.AVATURE,
         ats_id=ats_id,
         location=location,
+        country_iso=country_iso,
         department=department,
         posted_at=None,
         fetched_at=datetime.now(UTC),
     )
+
+
+# The parts of a result's line of facts: "Cambodia", "Woodstock, Virginia, United States", "Ref #147986".
+_FACT_LINE_CLASSES = ("__subtitle", "tpad05")
+# A part named for its place: "list-item-jobCountry", "list-item-town".
+_PLACE_CLASS_RE = re.compile(r"(?i)(?:^|[-_]|job)(country|state|town|city|location)$")
+_FACT_LABEL_RE = re.compile(r"(?i)^(country|state|city|(?:work |job |office )?locations?)\s*:\s*(.+)$")
+_LOCATION_PREFIX_RE = re.compile(r"(?i)^locations?\s*:\s*")
+_ZIP_RE = re.compile(r",\s*\d{5}(?:-\d{4})?$")
+_PLACE_SEPARATOR_RE = re.compile(r"\s*(?:,|\s·\s|\s-\s)\s*")
+_FACT_SEPARATOR_RE = re.compile(r"\s[|•]\s")
+_IN_COUNTRY_RE = re.compile(r"^([^()]+?)\s*\([^()]+\)$")
+# "Irvine, CA", "High Point, North Carolina", "Brisbane, QLD": a town and its state or province.
+_STATES = US_STATE_CODES | {
+    "AB", "BC", "MB", "NB", "NL", "NS", "ON", "PE", "QC", "SK", "ACT", "NSW", "NT", "QLD", "SA", "TAS", "VIC",
+}
+_STATE_NAMES = frozenset({
+    "alabama", "alaska", "arizona", "arkansas", "california", "colorado", "connecticut", "delaware",
+    "district of columbia", "florida", "georgia", "hawaii", "idaho", "illinois", "indiana", "iowa", "kansas",
+    "kentucky", "louisiana", "maine", "maryland", "massachusetts", "michigan", "minnesota", "mississippi",
+    "missouri", "montana", "nebraska", "nevada", "new hampshire", "new jersey", "new mexico", "new york",
+    "north carolina", "north dakota", "ohio", "oklahoma", "oregon", "pennsylvania", "rhode island",
+    "south carolina", "south dakota", "tennessee", "texas", "utah", "vermont", "virginia", "washington",
+    "west virginia", "wisconsin", "wyoming",
+    "alberta", "british columbia", "manitoba", "new brunswick", "newfoundland and labrador", "nova scotia",
+    "ontario", "prince edward island", "quebec", "québec", "saskatchewan",
+})
+
+
+def _listed_place(element: Any) -> tuple[str | None, str | None]:
+    """The place of a search result, and its country when the text names it: an element with a "location"
+    class, a labelled value ("Location: Zhuhai, Guangdong"), the column under a "Location(s)" heading, or the
+    part of the line of facts that is a place."""
+    named = element.find(class_=lambda v: bool(v) and "location" in str(v).lower())
+    text = " ".join(named.get_text(strip=True).split()) if named is not None else ""
+    text = _LOCATION_PREFIX_RE.sub("", text)
+    text = text or _labelled_place(element) or _column_place(element) or ""
+    country = _place_country(text)
+    if country is None:
+        lines = element.find_all(class_=lambda v: bool(v) and str(v).lower().endswith(_FACT_LINE_CLASSES))
+        fact = next(filter(None, map(_place_in_facts, lines)), None) or _place_by_class(element)
+        text, country = text or fact or "", _place_country(fact or "")
+    return text or None, country
+
+
+def _flat(element: Any) -> str:
+    return " ".join(element.get_text(" ", strip=True).split())
+
+
+def _labelled_place(element: Any) -> str | None:
+    for label in element.find_all(class_=lambda v: bool(v) and str(v).lower().endswith("__label")):
+        if _flat(label).lower().rstrip(": ") not in _LOCATION_LABELS:
+            continue
+        value = label.find_next_sibling()
+        if value is not None and (text := _flat(value)):
+            return text
+    icon = element.find("img", alt=lambda v: bool(v) and v.lower().rstrip(": ") in _LOCATION_LABELS)
+    value = icon.find_next_sibling() if icon is not None else None
+    return _flat(value) or None if value is not None else None
+
+
+def _column_place(element: Any) -> str | None:
+    table = element.find_parent("table") if element.name == "tr" else None
+    head = table.find("thead") if table is not None else None
+    if head is None:
+        return None
+    for heading, cell in zip(head.find_all("th"), element.find_all(["th", "td"], recursive=False), strict=False):
+        if _flat(heading).lower() in _LOCATION_LABELS:
+            return _flat(cell) or None
+    return None
+
+
+def _place_in_facts(line: Any) -> str | None:
+    """The place among a result's facts, whose order and meaning each site chooses: a part named for a place by its
+    class or label, else the one part that names a country or a town and its state. Two places give none."""
+    leaves = [part for part in line.find_all(["span", "li"]) if part.find(["span", "li"]) is None]
+    parts: dict[str, str] = {}
+    texts: list[str] = []
+    label = ""
+    for leaf in leaves:
+        if not (text := _flat(leaf).rstrip(".,;").strip()):
+            continue
+        before, label = label, text.lower().rstrip(": ")
+        if before in _LOCATION_LABELS:
+            parts.setdefault("location", text)
+        kinds = [match[1].lower() for name in leaf.get("class") or [] if (match := _PLACE_CLASS_RE.search(name))]
+        if labelled := _FACT_LABEL_RE.match(text):
+            kinds, text = [labelled[1].lower().rpartition(" ")[2].rstrip("s")], labelled[2]
+        if kinds and parts.setdefault(kinds[0], text) != text:
+            return None
+        texts.append(text)
+    if parts:
+        order = ("location", "town", "city", "state", "country")
+        named = ", ".join(dict.fromkeys(parts[kind] for kind in order if kind in parts))
+        countries = {text for text in texts if _place_country(text)}
+        # "Remote" as the place, beside "United States".
+        return f"{named}, {countries.pop()}" if len(countries) == 1 and not _place_country(named) else named
+    if not texts:
+        texts = [text for part in _FACT_SEPARATOR_RE.split(_flat(line)) if (text := part.strip(" .,;"))]
+    places = [text for text in texts if _is_place(text)]
+    return places[0] if len(set(places)) == 1 else None
+
+
+def _place_by_class(element: Any) -> str | None:
+    """The one country the result names in parts named for a place."""
+    named = {text for leaf in element.find_all("span", class_=_PLACE_CLASS_RE) if _place_country(text := _flat(leaf))}
+    return named.pop() if len(named) == 1 else None
+
+
+def _is_place(text: str) -> bool:
+    if _place_country(text):
+        return True
+    town, comma, state = text.rpartition(", ")
+    return bool(comma and town) and "," not in town and (state in _STATES or state.lower() in _STATE_NAMES)
+
+
+def _place_country(text: str) -> str | None:
+    """The country a place's text names in full, first or last: "Woodstock, Virginia, United States",
+    "India, Bangalore", "Mexico · Guanajuato · LEÓN GTO", "Romania (Bucharest)"."""
+    if not text or len(text) > 120 or re.search(r"[;|]", text):
+        return None
+    text = _ZIP_RE.sub("", text)
+    if match := _IN_COUNTRY_RE.match(text):
+        text = match[1]
+    if text.lower() != "georgia" and (code := country_from_name(text, alpha3=False)):
+        return code
+    if code := label_country(text):
+        return code
+    parts = _PLACE_SEPARATOR_RE.split(text)
+    first = parts[0].strip() if len(parts) > 1 else ""
+    # "Jamaica, New York" and "Lebanon, OH" are towns.
+    if first.lower() == "georgia" or any(
+        part in _STATES or part.lower() in _STATE_NAMES or country_from_name(part, alpha3=False)
+        for part in parts[1:]
+    ):
+        return None
+    return country_from_name(first, alpha3=False)
 
 
 def _search_url(base: str) -> str:
@@ -2404,10 +2538,20 @@ def _apply_detail_to_job(job: Job, detail: _Detail) -> None:
     detail_loc = first(_LOCATION_LABELS) or ", ".join(
         dict.fromkeys(part for part in map(first, _PLACE_PART_LABELS) if part)
     )
-    if detail_loc and (not job.location or len(detail_loc) > len(job.location)):
+    if detail_loc and (not job.location or (
+        len(detail_loc) > len(job.location)
+        # "High Point, North Carolina" is no worse for a page that says "Acme Health Network".
+        and (_is_place(detail_loc) or not _is_place(job.location) or job.location in detail_loc)
+    )):
+        if job.location and job.location not in detail_loc:
+            job.country_iso = None
         job.location = detail_loc
     if not job.location:
         job.location = _posting_place(posting.get("jobLocation"))
+    if not job.country_iso or detail_loc == job.location:
+        job.country_iso = _place_country(first(_PLACE_PART_LABELS[-1]) or "") or _place_country(
+            job.location or ""
+        ) or job.country_iso
 
     # Employment type — coerce to our enum.
     emp_raw = first(_EMPLOYMENT_TYPE_LABELS)
