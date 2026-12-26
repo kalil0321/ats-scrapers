@@ -319,6 +319,9 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Fixed
 
+- Taleo Enterprise: a career section served on the customer's own host is read
+  from its full URL, and a list column with dates still to come is taken as the
+  closing date, not the posting date.
 - Paycom portals served by `phx.us-west.paycomonline.net` are resolved and read;
   their slug is the portal URL.
 - Sitemap readers accept a sitemap signed in a comment after its last tag, as
