@@ -2,9 +2,10 @@
 
 Every Factorial career portal exposes an XML sitemap at ``/sitemap.xml``
 listing all live postings under ``/job_posting/{slug}-{id}``. Each posting page
-renders the job title in ``<h1>``, structured metadata pills (workplace type,
-employment type, location/office) in sidebar ``<li>`` items, and the formatted
-body inside ``<div class="styledText">``.
+renders the job title in ``<h1>``, structured metadata pills in sidebar ``<li>``
+items, and the formatted body inside ``<div class="styledText">``. A pill's icon
+says what it states, whatever the portal's language: the contract, the working
+hours, the pay, the place (or "Hybrid (place)", or "Remote") or the team.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from ats_scrapers.exceptions import (
     PostingClosedError,
     ScraperError,
 )
-from ats_scrapers.models import ATSType, EmploymentType, Job, WorkplaceType
+from ats_scrapers.models import ATSType, EmploymentType, Job, SalaryPeriod, WorkplaceType
 from ats_scrapers.scrapers._details import (
     detail_request,
     is_challenge,
@@ -40,11 +41,14 @@ from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
     from ats_scrapers.fetch import Fetcher
+    from ats_scrapers.scrapers._htmltree import Node
 
-_FACTORIAL_SUFFIXES = (
+FACTORIAL_SUFFIXES = (
     ".factorial.com",
     ".factorial.co",
+    ".factorial.es",
     ".factorialhr.com",
+    ".factorialhr.com.br",
     ".factorialhr.es",
     ".factorialhr.de",
     ".factorialhr.fr",
@@ -73,6 +77,32 @@ _EMPLOYMENT_PATTERNS: list[tuple[re.Pattern[str], EmploymentType]] = [
     (re.compile(r"\b(?:full[\s-]*time|tiempo\s+completo|jornada\s+completa|vollzeit|tempo\s+integral|temps\s+plein|permanent|indefinido|unbefristet|cdi)\b", re.I), "FULL_TIME"),
 ]
 
+# The start of a pill's icon, which says what the pill states.
+_PILL_ICONS = {
+    "M10.21 1.43": "contract", "M8 0a8 8": "hours", "M15.239 5.063": "pay",
+    "M16 4.678": "place", "M6.335 7.665": "team",
+}
+_CONTRACTS: list[tuple[re.Pattern[str], EmploymentType]] = [
+    (re.compile(r"\b(?:intern(?:ship)?|pr[aàá]ctic\w*|praktik\w*|est[aá]gi\w*|stage|bec(?:a|ari[ao]?))\b", re.I), "INTERN"),
+    (re.compile(r"\b(?:temp(?:orary)?|temporal|tempor[aá]rio|befristet|saisonal|cdd)\b", re.I), "TEMPORARY"),
+    (re.compile(r"\b(?:contract(?:or)?|freelance\w*|aut[oóòô]nom[oe]?|selbst[aä]ndig|pj)\b", re.I), "CONTRACT"),
+]
+_PART_TIME = re.compile(r"\bpart|parcial|parziale|teilzeit|\bmedi[ao]\b", re.I)
+_FULL_TIME = re.compile(r"\bfull|complet|integral|vollzeit|plein|pieno", re.I)
+_MODE_AND_PLACE = re.compile(r"(?P<mode>[^()]+?)\s*(?:\((?P<place>.+)\))?")
+_HYBRID = re.compile(r"h[iíy]bride?o?", re.I)
+_REMOTE = re.compile(r"remot[eo]|teletrabajo|t[eé]l[eé]travail|teletreball|(?:a|à) dist[aà]ncia|home[\s-]*office", re.I)
+_AMOUNT = r"\d{1,3}(?:[.,\s']\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?"
+_SIGN = r"(?:R\$|S/|MXN|€|£)?"
+_PAY = re.compile(
+    rf"{_SIGN}\s*(?P<low>{_AMOUNT})\s*{_SIGN}(?:\s*[-–]\s*{_SIGN}\s*(?P<high>{_AMOUNT})\s*{_SIGN})?\s+(?P<period>[^\d]+)")
+_PAY_CURRENCIES = (("R$", "BRL"), ("S/", "PEN"), ("MXN", "MXN"), ("€", "EUR"), ("£", "GBP"))
+_PAY_PERIODS: list[tuple[re.Pattern[str], SalaryPeriod]] = [
+    (re.compile(r"\b(?:annual|anual|j[aä]hrlich|annuel|annuale)\b", re.I), "YEAR"),
+    (re.compile(r"\b(?:monthly|mensual|mensal|monatlich|mensuel|mensile)\b", re.I), "MONTH"),
+    (re.compile(r"\b(?:hourly|por hora|per hora|st[uü]ndlich|horaire)\b", re.I), "HOUR"),
+]
+
 _GENERIC_PILLS = frozenset({
     "permanent", "indefinido", "unbefristet", "cdi", "fixed-term", "fixed term",
     "full-time", "full time", "part-time", "part time", "remote", "remoto",
@@ -90,7 +120,7 @@ def parse_factorial_slug(value: str) -> str:
         if parsed.scheme not in ("http", "https"):
             raise ScraperError(f"Invalid Factorial URL: {value!r}")
         matched = False
-        for suffix in _FACTORIAL_SUFFIXES:
+        for suffix in FACTORIAL_SUFFIXES:
             if host.endswith(suffix):
                 prefix = host[: -len(suffix)]
                 # Regional hosts like ``aebgroup.eu4.factorialhr.com`` carry the slug first.
@@ -107,7 +137,7 @@ def parse_factorial_slug(value: str) -> str:
 
 def _is_factorial_host(host: str) -> bool:
     h = host.lower().rstrip(".")
-    return any(h.endswith(suffix) for suffix in _FACTORIAL_SUFFIXES)
+    return any(h.endswith(suffix) for suffix in FACTORIAL_SUFFIXES)
 
 
 def _parse_sitemap(xml_text: str) -> list[tuple[str, str, str | None]]:
@@ -137,17 +167,100 @@ def _parse_sitemap(xml_text: str) -> list[tuple[str, str, str | None]]:
         if not loc:
             continue
         parts = urlsplit(loc)
-        if parts.scheme not in ("http", "https") or not _is_factorial_host(parts.hostname or ""):
-            continue
         match = _POSTING_PATH_RE.match(parts.path)
         if not match:
             continue
+        if parts.scheme not in ("http", "https") or not _is_factorial_host(parts.hostname or ""):
+            raise ScraperError(f"Factorial sitemap lists a posting on an unknown host: {loc!r}")
         ats_id = match.group(1)
         if ats_id in seen:
             continue
         seen.add(ats_id)
         entries.append((ats_id, f"https://{parts.hostname}{parts.path}", lastmod))
     return entries
+
+
+def _has_icons(page: str) -> bool:
+    return any(f'd="{start}' in page or f"d='{start}" in page for start in _PILL_ICONS)
+
+
+def _pill_kind(pill: Node) -> str | None:
+    icon = pill.find("path")
+    drawn = icon.attrs.get("d", "") if icon else ""
+    return next((kind for start, kind in _PILL_ICONS.items() if drawn.startswith(start)), None)
+
+
+def _amount(text: str) -> float:
+    """A figure as an ``_AMOUNT`` writes it: "22.000", "1,800", "1.789,50"."""
+    whole, _, cents = re.sub(r"[.,](\d{1,2})$", r"|\1", text).partition("|")
+    return float(f"{re.sub(r'[^0-9]', '', whole)}.{cents or 0}")
+
+
+def _pay(pill: str) -> dict[str, Any]:
+    """The pay a pill states: its text, and its figures when all of it is understood."""
+    found = _PAY.fullmatch(pill)
+    period = next((name for pattern, name in _PAY_PERIODS if found and pattern.fullmatch(found["period"])), None)
+    currency = next((code for sign, code in _PAY_CURRENCIES if sign in pill), None)
+    if not found or not period or not currency:
+        return {"salary_summary": pill}
+    low = _amount(found["low"])
+    high = _amount(found["high"]) if found["high"] else low
+    if not low or low > high:
+        return {}  # "0 € - 1 €", left as the form gives it
+    return {"salary_summary": pill, "salary_min": low, "salary_max": high,
+            "salary_currency": currency, "salary_period": period}
+
+
+#: What a page whose pills have known icons settles, also by leaving it out.
+_STATED = frozenset({"location", "workplace_type", "is_remote", "employment_type", "department", "salary_summary"})
+
+
+def _stated(pills: list[tuple[str | None, str]]) -> dict[str, Any]:
+    """The job fields given by pills whose icon says what each one states, then by the others' words."""
+    texts: dict[str, str] = {}
+    for kind, text in pills:
+        if kind:
+            texts.setdefault(kind, text)
+    fields: dict[str, Any] = {}
+    contract, hours, place = texts.get("contract", ""), texts.get("hours", ""), texts.get("place")
+    fields["employment_type"] = next((name for pattern, name in _CONTRACTS if pattern.search(contract)), None) or (
+        "PART_TIME" if _PART_TIME.search(hours) else "FULL_TIME" if _FULL_TIME.search(hours) else None)
+    if place and (found := _MODE_AND_PLACE.fullmatch(place)):
+        mode = next(((kind, remote) for pattern, kind, remote in _WORKPLACE_PATTERNS if pattern.match(found["mode"])), None)
+        if mode is None and _HYBRID.fullmatch(found["mode"]):
+            mode = ("hybrid", None)
+        if mode is None and _REMOTE.fullmatch(found["mode"]):
+            mode = ("remote", True)
+        if mode:
+            fields["workplace_type"], fields["is_remote"] = mode
+            place = found["place"]
+    fields["location"] = place.strip() if place else None
+    fields["department"] = texts.get("team")
+    if pay := texts.get("pay"):
+        fields.update(_pay(pay))
+    known = {name for name, value in fields.items() if value is not None}
+    left = tuple(name for name, kind in (("location", "place"), ("department", "team")) if kind not in texts)
+    guessed = _guessed([text for kind, text in pills if not kind], left)
+    return fields | {name: value for name, value in guessed.items() if name not in known}
+
+
+def _guessed(pills: list[str], left: tuple[str, ...] = ("location", "department")) -> dict[str, Any]:
+    """The job fields given by pills without a known icon, told apart by their words; those that are
+    neither a contract nor a work mode are the ``left`` fields, in order."""
+    fields: dict[str, Any] = {}
+    others: list[str] = []
+    for pill in pills:
+        mode = next(((kind, remote) for pattern, kind, remote in _WORKPLACE_PATTERNS if pattern.match(pill)), None)
+        employment = next((name for pattern, name in _EMPLOYMENT_PATTERNS if pattern.search(pill)), None)
+        if mode:
+            fields.setdefault("workplace_type", mode[0])
+            if mode[1]:
+                fields["is_remote"] = True
+        elif employment:
+            fields.setdefault("employment_type", employment)
+        elif pill.lower() not in _GENERIC_PILLS:
+            others.append(pill)
+    return fields | dict(zip(left, others, strict=False))
 
 
 def _is_closed_redirect(location: str) -> bool:
@@ -324,7 +437,7 @@ class FactorialScraper(BaseScraper):
             raise response_error("Factorial", url, response, reason="a page without a posting")
         if job.company:
             parsed.company = job.company
-        return with_known(parsed, job)
+        return with_known(parsed, job, stated=_STATED if _has_icons(response.text) else ())
 
     def _parse_posting_html(
         self,
@@ -340,7 +453,7 @@ class FactorialScraper(BaseScraper):
         title = ""
         description_text: str | None = None
         has_posting_marker = False
-        pills: list[str] = []
+        kinds: list[tuple[str | None, str]] = []
 
         for node in tree.walk():
             if not title and node.tag == "h1":
@@ -354,40 +467,14 @@ class FactorialScraper(BaseScraper):
             elif node.tag == "li" and "border-b" in node.classes and "py-4" in node.classes:
                 has_posting_marker = True
                 val = collapse(node.text())
-                if val and val not in pills:
-                    pills.append(val)
+                if val and (entry := (_pill_kind(node), val)) not in kinds:
+                    kinds.append(entry)
 
         if not title or not has_posting_marker:
             return None
 
-        workplace_type: WorkplaceType | None = None
-        is_remote: bool | None = None
-        employment_type: EmploymentType | None = None
-        location_candidates: list[str] = []
-
-        for pill in pills:
-            matched_special = False
-            for pat, wp, rem in _WORKPLACE_PATTERNS:
-                if pat.match(pill):
-                    workplace_type = workplace_type or wp
-                    if rem is True:
-                        is_remote = True
-                    matched_special = True
-                    break
-            if matched_special:
-                continue
-            for pat, emp in _EMPLOYMENT_PATTERNS:
-                if pat.search(pill):
-                    employment_type = employment_type or emp
-                    matched_special = True
-                    break
-            if matched_special or pill.lower() in _GENERIC_PILLS:
-                continue
-            location_candidates.append(pill)
-
-        location = location_candidates[0] if location_candidates else None
-        country_iso = label_country(location)
-        department = location_candidates[1] if len(location_candidates) > 1 else None
+        pills = [text for _, text in kinds]
+        fields = _stated(kinds) if any(kind for kind, _ in kinds) else _guessed(pills)
 
         raw: dict[str, Any] = {}
         if pills:
@@ -401,13 +488,9 @@ class FactorialScraper(BaseScraper):
             company=self.company_name or self.slug,
             ats_type=ATSType.FACTORIAL,
             ats_id=ats_id,
-            location=location,
-            country_iso=country_iso,
-            is_remote=is_remote,
-            workplace_type=workplace_type,
-            employment_type=employment_type,
-            department=department,
+            country_iso=label_country(fields.get("location")),
             description=description_text if include_description else None,
             fetched_at=datetime.now(UTC),
             raw=raw or None,
+            **fields,
         )
