@@ -46,6 +46,7 @@ payload names are trusted: ``linkedColumn`` is the title and
 that does not name its title column is not read (no position is guessed).
 A remaining column that reads as a date is taken as the posting date. One
 with a time of day is not: some sections list their closing date that way.
+Nor is a column with a date still to come on any row.
 
 The description is on the detail page (``jobdetail.ftl?job={contestNo}``),
 inside the hidden ``initialHistory`` field: values separated by ``!|!``,
@@ -71,9 +72,12 @@ the locations as listed and the posting date. A page holds up to 100 rows,
 the largest size the page offers, newest first.
 
 ``company_slug`` is ``{zone}.taleo.net/{section}`` or any URL of the section.
-The same requisition is often listed in several sections of a zone, so
-``ats_id`` is ``{zone}:{contestNo}``: unique across zones, equal across the
-sections of one zone.
+A customer may serve its sections on a host of its own, with the same pages
+and endpoints: ``company_slug`` is then a URL of the section, as a bare host
+does not say what product it runs. The same requisition is often listed in
+several sections of a zone, so ``ats_id`` is ``{zone}:{contestNo}``: unique
+across zones, equal across the sections of one zone. The zone of a customer's
+own host is the whole host name.
 """
 
 from __future__ import annotations
@@ -84,12 +88,13 @@ import json
 import math
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import quote, unquote, urlparse
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._slug import require_http_url
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -105,6 +110,9 @@ DETAIL_CONCURRENCY = 6
 MAX_DESCRIPTION_CHARS = 25_000
 
 _HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.taleo\.net$")
+_OWN_HOST_RE = re.compile(
+    r"^(?!.*\.taleo\.net)(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$"
+)
 _SECTION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$")
 # The whole path: the section, then at most one page name ("jobsearch.ftl").
 _SECTION_PATH_RE = re.compile(
@@ -205,7 +213,7 @@ class TaleoEnterpriseScraper(BaseScraper):
             self.host, self.section = _parse_slug(company_slug)
         except ValueError as exc:
             raise ScraperError(str(exc)) from exc
-        self.zone = self.host.split(".", 1)[0]
+        self.zone = self.host.removesuffix(".taleo.net")
         self.section_url = f"https://{self.host}/careersection/{self.section}"
         self.search_url = f"{self.section_url}/jobsearch.ftl?lang=en"
         self.company_name = (
@@ -222,6 +230,7 @@ class TaleoEnterpriseScraper(BaseScraper):
                 jobs = await self._walk(fetch, portal.group(1))
             else:
                 jobs = await self._walk_legacy(fetch, self._legacy_list(page))
+            _drop_closing_dates(jobs)
             if self.include_descriptions and jobs:
                 sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
                 await asyncio.gather(
@@ -609,7 +618,7 @@ def _legacy_places(value: str | None) -> str | None:
 
 
 def _parse_slug(value: str) -> tuple[str, str]:
-    """``(host, section)`` from ``zone.taleo.net/section`` or a section URL."""
+    """``(host, section)`` from ``zone.taleo.net/section`` or a section URL, on Taleo's host or the customer's own."""
     raw = (value or "").strip()
     if not raw:
         raise ValueError(
@@ -634,9 +643,12 @@ def _parse_slug(value: str) -> tuple[str, str]:
         host, _, section = raw.partition("/")
         section = section.strip("/")
     host = host.lower().rstrip(".")
-    if not _HOST_RE.match(host):
+    if "://" in raw and _OWN_HOST_RE.match(host):
+        require_http_url(raw, provider="TaleoEnterpriseScraper")
+    elif not _HOST_RE.match(host):
         raise ValueError(
-            f"Taleo Enterprise host must be '{{zone}}.taleo.net', got {value!r}"
+            "Taleo Enterprise host must be '{zone}.taleo.net', or a customer's "
+            f"own host in a full section URL, got {value!r}"
         )
     if not _SECTION_RE.match(section) or section == "rest":
         raise ValueError(
@@ -712,6 +724,16 @@ def _parse_date(value: object, formats: tuple[str, ...] = _DATE_FORMATS) -> date
         except ValueError:
             continue
     return None
+
+
+def _drop_closing_dates(jobs: list[Job]) -> None:
+    """Leaves the jobs undated when a date of the list is still to come: its
+    column is then the section's closing date, on every row. A day of margin
+    covers a section whose own day is ahead of UTC."""
+    ahead = datetime.now(UTC) + timedelta(days=1)
+    if any(job.posted_at is not None and job.posted_at > ahead for job in jobs):
+        for job in jobs:
+            job.posted_at = None
 
 
 def _history(page: str) -> list[str]:
