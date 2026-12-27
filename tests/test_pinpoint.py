@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
@@ -10,6 +12,7 @@ from ats_scrapers.scrapers import PinpointScraper, ScraperRegistry
 from ats_scrapers.scrapers.pinpoint import MAX_DESCRIPTION_LEN
 
 URL = "https://acme.pinpointhq.com/postings.json"
+FEED = "https://acme.pinpointhq.com/en/jobs.xml"
 
 
 def _posting(
@@ -71,6 +74,91 @@ def test_parses_basic_posting(httpx_mock) -> None:
     assert job.salary_period == "YEAR"
     assert job.description and "Build great" in job.description
     assert job.posted_at is not None and job.posted_at.year == 2026
+
+
+def _undated(pid: str, job_id: str) -> dict:
+    posting = _posting(pid=pid)
+    del posting["first_published_at"]
+    posting["job"]["id"] = job_id
+    return posting
+
+
+def _feed(**published: str) -> str:
+    items = "".join(
+        f"<item><title>Role</title><link>https://acme.pinpointhq.com/jobs/{job_id[1:]}</link>"
+        f"<pubDate>{day}</pubDate>"
+        f'<guid isPermaLink="false">https://acme.pinpointhq.com/en/jobs/{job_id[1:]}</guid></item>'
+        for job_id, day in published.items()
+    )
+    return f'<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel>{items}</channel></rss>'
+
+
+def test_the_feed_dates_the_postings(httpx_mock) -> None:
+    postings = [_undated("p1", "11"), _undated("p2", "12"), _undated("p3", "12"),
+                _undated("p4", "13"), _undated("p5", "14"), _undated("p6", "15"),
+                _undated("p7", "16"), {**_undated("p8", "16"), "title": ""}]
+    httpx_mock.add_response(url=URL, json={"data": postings})
+    httpx_mock.add_response(
+        url=FEED,
+        text=_feed(
+            j11="Wed, 26 Aug 2026 19:23:04 +0100", j12="Tue, 03 Nov 2026 15:04:33 +0000", j13="soon",
+            j16="Tue, 03 Nov 2026 15:04:33 +0000",
+            j15="Tue, 03 Nov 99999999999999999999 15:04:33 +0000",
+        ),
+    )
+
+    dates = {job.ats_id: job.posted_at for job in PinpointScraper("acme").fetch()}
+
+    # p2 and p3 are postings of one job, as are p7 and one without a title,
+    # p4 and p6 have no readable day, p5 is not in the feed.
+    assert dates == {
+        "p1": datetime(2026, 8, 26, 18, 23, 4, tzinfo=UTC), "p2": None, "p3": None, "p4": None, "p5": None,
+        "p6": None,
+        "p7": None,
+    }
+    assert dates["p1"].utcoffset() == timedelta(0)
+
+
+@pytest.mark.parametrize("answer", [{"status_code": 404}, {"text": "<html><p>Not a feed"}])
+def test_a_feed_that_fails_keeps_the_postings(httpx_mock, answer) -> None:
+    httpx_mock.add_response(url=URL, json={"data": [_undated("p1", "11")]})
+    httpx_mock.add_response(url=FEED, **answer)
+
+    (job,) = PinpointScraper("acme").fetch()
+
+    assert job.posted_at is None
+
+
+def test_a_repeated_posting_keeps_no_other_job_s_day(httpx_mock) -> None:
+    repeated = {**_undated("p1", "12"), "title": ""}
+    httpx_mock.add_response(url=URL, json={"data": [_undated("p1", "11"), repeated]})
+    httpx_mock.add_response(
+        url=FEED,
+        text=_feed(j11="Fri, 31 Dec 9999 23:59:59 -0500", j12="Tue, 03 Nov 2026 15:04:33 +0000"),
+    )
+
+    (job,) = PinpointScraper("acme").fetch()
+
+    assert job.posted_at is None
+
+
+def test_a_job_the_feed_dates_twice_has_a_day_only_when_they_agree(httpx_mock) -> None:
+    httpx_mock.add_response(url=URL, json={"data": [_undated("p1", "11"), _undated("p2", "12")]})
+    first, second = "Tue, 03 Nov 2026 15:04:33 +0000", "Wed, 04 Nov 2026 15:04:33 +0000"
+    again = _feed(j11=second, j12="Tue, 03 Nov 2026 16:04:33 +0100")
+    items = again[again.index("<item>"):again.index("</channel>")]
+    httpx_mock.add_response(url=FEED, text=_feed(j11=first, j12=first).replace("</channel>", f"{items}</channel>"))
+
+    dates = {job.ats_id: job.posted_at for job in PinpointScraper("acme").fetch()}
+
+    assert dates == {"p1": None, "p2": datetime(2026, 11, 3, 15, 4, 33, tzinfo=UTC)}
+
+
+def test_the_feed_is_not_read_when_it_cannot_date_a_posting(httpx_mock) -> None:
+    postings = [_undated("p1", ""), _undated("p2", "12"), _undated("p3", "12")]
+    httpx_mock.add_response(url=URL, json={"data": postings})
+
+    assert len(PinpointScraper("acme").fetch()) == 3
 
 
 def test_returns_empty_for_empty_data(httpx_mock) -> None:
