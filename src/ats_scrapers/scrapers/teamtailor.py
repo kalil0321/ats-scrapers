@@ -319,7 +319,6 @@ def _shows_closed_notice(page: str, job_id: str) -> bool:
     application form nor the form itself."""
     try:
         main = visible_html(page)[0].find("main")
-        everything = parse_html(page)
     except ValueError:  # a malformed character reference
         return False
     if main is None or main.attrs.get("data-careersite--jobs--form-overlay-job-id-value") != job_id:
@@ -332,7 +331,7 @@ def _shows_closed_notice(page: str, job_id: str) -> bool:
     applying = re.compile(rf"^(?:[^?#]*/)?{job_id}(?:-[^/?#]*)?/applications\b")
     noindex = False
     # A link shown on wide screens only is hidden by its class: any link counts.
-    for node in everything.walk():
+    for node in parse_html(page).walk():
         if applying.search(node.attrs.get({"a": "href", "form": "action"}.get(node.tag, ""), "")):
             return False
         if node.tag == "meta" and node.attrs.get("name", "").lower() == "robots":
