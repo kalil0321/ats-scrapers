@@ -7,6 +7,7 @@ These tests pin URL resolution, XML parsing, field extraction, and retry.
 from __future__ import annotations
 
 import csv
+import re
 import tracemalloc
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -360,6 +361,92 @@ def test_parses_legacy_xml_feed(httpx_mock) -> None:
     )
 
 
+INTRODUCTION = "a company that has much to say of itself before it comes to the job, " * 10
+LEGACY_JOB_URL = "https://career8.successfactors.com/sfcareer/jobreqcareer?jobId={}&company=amkor"
+
+
+def test_a_legacy_feed_without_places_takes_them_from_the_site_of_its_job_pages(httpx_mock) -> None:
+    def text(name: str) -> str:
+        return f"<![CDATA[<p>Text of {name}.</p>]]>"
+
+    httpx_mock.add_response(url=LEGACY_FEED_URL, text=_legacy_feed([
+        _legacy_item(title="Buyer", requisition_id="1", description=text("buyer")),
+        _legacy_item(title="Analyst", requisition_id="2", description=text("analyst")),
+        _legacy_item(title="Developer", requisition_id="3", description=text("developer")),
+        _legacy_item(title="Lawyer", requisition_id="4", description=text("lawyer")),
+        _legacy_item(title="Clerk", requisition_id="5", description=text("clerk")),
+        _legacy_item(title="Clerk", requisition_id="6", description=text("another clerk")),
+        _legacy_item(title="Driver", requisition_id="7", description=text("driver")),
+        _legacy_item(title="Cook", requisition_id="10", description=text("cook"), location="Lima, PE"),
+        _legacy_item(title="Cook", requisition_id="11", description=text("another cook")),
+        _legacy_item(title="C++ Developer", requisition_id="12", description=text("C++")),
+        _legacy_item(title="Tester", requisition_id="8", description=text(INTRODUCTION + "phones")),
+        _legacy_item(title="Tester", requisition_id="9", description=text(INTRODUCTION + "cars")),
+    ]))
+    httpx_mock.add_response(
+        url=LEGACY_JOB_URL.format(1), status_code=302,
+        headers={"Location": "https://jobs.amkor.com/job-invite/1/?locale=en_US"},
+    )
+    postings = [
+        ("Buyer", "buyer", "Porto, PT"),
+        ("Analyst", "analyst", "Pune, MH, IN"), ("Analyst", "analyst", "Chennai, TN, IN"),
+        ("Developer", "developer", "Pune, MH, IN"), ("Developer", "developer", "Dallas, TX, US"),
+        ("Lawyer", "lawyer, as the site words it", "Seoul, KR"),
+        ("Clerk", "a third clerk", "Tianjin, CN"),
+        ("Cook", "cook", "Lima, PE"), ("C# Developer", "C#", "Rome, IT"),
+        ("Tester", INTRODUCTION + "phones", "Oslo, NO"),
+    ]
+    httpx_mock.add_response(url="https://jobs.amkor.com/sitemal.xml", text=_rss([
+        f"""<item><title>{title}</title><link>https://jobs.amkor.com/job/x/{n}/</link>
+        <description>{text(body)}</description><g:id>{n}</g:id><g:location>{place}</g:location></item>"""
+        for n, (title, body, place) in enumerate(postings)
+    ]))
+    jobs = SuccessFactorsScraper(LEGACY_CAREER_URL).fetch()
+    assert [(job.title, job.location, job.country_iso) for job in jobs] == [
+        ("Buyer", "Porto, PT", "PT"),
+        ("Analyst", None, "IN"),  # Two places in one country.
+        ("Developer", None, None),
+        ("Lawyer", "Seoul, KR", "KR"),
+        ("Clerk", None, None), ("Clerk", None, None),
+        ("Driver", None, None),
+        ("Cook", "Lima, PE", None), ("Cook", None, None), ("C++ Developer", None, None),
+        ("Tester", "Oslo, NO", "NO"), ("Tester", None, None),
+    ]
+    assert jobs[0].ats_id == "amkor:1"
+
+
+@pytest.fixture
+def no_site(httpx_mock) -> None:
+    """The employer has no recruiting-marketing site: job pages answer themselves."""
+    httpx_mock.add_response(url=re.compile(r".*/jobreqcareer\?"), text="<html></html>")
+
+
+@pytest.mark.parametrize("answer", [
+    {"status_code": 200, "text": "<html></html>"},
+    {"status_code": 302, "headers": {"Location": "https://jobs.amkor.com/errorpage/"}},
+    {"status_code": 404},
+])
+def test_a_legacy_feed_without_places_or_a_site_is_kept_as_it_is(httpx_mock, answer) -> None:
+    httpx_mock.add_response(url=LEGACY_FEED_URL, text=_legacy_feed([_legacy_item()]))
+    httpx_mock.add_response(url=LEGACY_JOB_URL.format(29023), **answer)
+    [job] = SuccessFactorsScraper(LEGACY_CAREER_URL).fetch()
+    assert (job.location, job.country_iso) == (None, None)
+
+
+def test_a_site_that_cannot_be_read_leaves_the_legacy_jobs(httpx_mock) -> None:
+    httpx_mock.add_response(url=LEGACY_FEED_URL, text=_legacy_feed([_legacy_item()]))
+    httpx_mock.add_response(
+        url=LEGACY_JOB_URL.format(29023), status_code=302,
+        headers={"Location": "https://jobs.amkor.com/job-invite/29023/"},
+    )
+    httpx_mock.add_response(
+        url="https://jobs.amkor.com/sitemal.xml", status_code=302,
+        headers={"Location": "https://www.amkor.com/careers"},
+    )
+    [job] = SuccessFactorsScraper(LEGACY_CAREER_URL).fetch()
+    assert job.location is None
+
+
 def test_parses_legacy_labeled_location_and_template_value(httpx_mock) -> None:
     httpx_mock.add_response(
         url=LEGACY_FEED_URL,
@@ -428,6 +515,7 @@ def test_legacy_title_location_is_a_fallback(httpx_mock) -> None:
         "Lead (Sales, Enterprise)",
     ],
 )
+@pytest.mark.usefixtures("no_site")
 def test_legacy_title_preserves_non_location_suffixes(
     httpx_mock,
     title: str,
@@ -523,6 +611,7 @@ def test_legacy_country_field_may_hold_a_code(httpx_mock) -> None:
     assert job.country_iso == "DE"
 
 
+@pytest.mark.usefixtures("no_site")
 def test_legacy_department_skips_placeholder_for_division(httpx_mock) -> None:
     httpx_mock.add_response(
         url=LEGACY_FEED_URL,
@@ -537,6 +626,7 @@ def test_legacy_department_skips_placeholder_for_division(httpx_mock) -> None:
     assert job.department == "Engineering"
 
 
+@pytest.mark.usefixtures("no_site")
 def test_legacy_feed_uses_company_id_as_fallback_name(httpx_mock) -> None:
     httpx_mock.add_response(
         url=LEGACY_FEED_URL,
@@ -546,6 +636,7 @@ def test_legacy_feed_uses_company_id_as_fallback_name(httpx_mock) -> None:
     assert jobs[0].company == "amkor"
 
 
+@pytest.mark.usefixtures("no_site")
 def test_legacy_feed_dedupes_and_skips_incomplete_jobs(httpx_mock) -> None:
     httpx_mock.add_response(
         url=LEGACY_FEED_URL,
@@ -560,6 +651,7 @@ def test_legacy_feed_dedupes_and_skips_incomplete_jobs(httpx_mock) -> None:
     assert [job.title for job in jobs] == ["Account Manager"]
 
 
+@pytest.mark.usefixtures("no_site")
 def test_legacy_feed_can_omit_descriptions(httpx_mock) -> None:
     httpx_mock.add_response(
         url=LEGACY_FEED_URL,
@@ -572,6 +664,7 @@ def test_legacy_feed_can_omit_descriptions(httpx_mock) -> None:
     assert jobs[0].description is None
 
 
+@pytest.mark.usefixtures("no_site")
 def test_legacy_feed_ignores_invalid_posted_date(httpx_mock) -> None:
     httpx_mock.add_response(
         url=LEGACY_FEED_URL,
@@ -581,6 +674,7 @@ def test_legacy_feed_ignores_invalid_posted_date(httpx_mock) -> None:
     assert jobs[0].posted_at is None
 
 
+@pytest.mark.usefixtures("no_site")
 def test_legacy_feed_infers_day_first_dates(httpx_mock) -> None:
     httpx_mock.add_response(
         url=LEGACY_FEED_URL,
@@ -602,6 +696,7 @@ def test_legacy_feed_infers_day_first_dates(httpx_mock) -> None:
     ]
 
 
+@pytest.mark.usefixtures("no_site")
 def test_legacy_feed_keeps_month_first_dates(httpx_mock) -> None:
     httpx_mock.add_response(
         url=LEGACY_FEED_URL,
@@ -623,6 +718,7 @@ def test_legacy_feed_keeps_month_first_dates(httpx_mock) -> None:
     ]
 
 
+@pytest.mark.usefixtures("no_site")
 def test_legacy_feed_removes_invalid_empty_name_elements(httpx_mock) -> None:
     httpx_mock.add_response(
         url=LEGACY_FEED_URL,
