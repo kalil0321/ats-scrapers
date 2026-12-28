@@ -280,3 +280,43 @@ def test_a_listing_without_a_place_text_takes_the_bullet_its_path_is_filed_under
         "R7": ("上海", ["上海"]),
         "R8": (None, []),
     }
+
+
+@pytest.mark.parametrize("listing", [None, "2 Locations"])
+@pytest.mark.parametrize("primary", [None, "   "])
+def test_requisition_place_fills_missing_primary_text(httpx_mock, listing, primary) -> None:
+    path = "/job/Engineer_R1"
+    httpx_mock.add_response(url=f"{ACME_API}{path}", json={"jobPostingInfo": {
+        "title": "Engineer",
+        "location": primary,
+        "jobRequisitionLocation": {"descriptor": " Leeds, UK ", "country": {"alpha2Code": "GB"}},
+        "additionalLocations": ["York, UK", "Leeds, UK"],
+    }})
+    result = WorkdayScraper(ACME).get_details(_job(ACME, path, location=listing))
+
+    assert result.location == "Leeds, UK | York, UK"
+    assert result.country_iso == "GB"
+    assert _places(result)[0] == ("Leeds, UK", "GB", True)
+    assert len(httpx_mock.get_requests()) == 1
+
+
+@pytest.mark.parametrize("descriptor", [None, "   ", 1, "Other (DO NOT USE)"])
+def test_invalid_requisition_label_does_not_fill_an_empty_location(httpx_mock, descriptor) -> None:
+    path = "/job/Engineer_R1"
+    httpx_mock.add_response(url=f"{ACME_API}{path}", json={"jobPostingInfo": {
+        "title": "Engineer",
+        "jobRequisitionLocation": {"descriptor": descriptor},
+    }})
+    result = WorkdayScraper(ACME).get_details(_job(ACME, path, location=None))
+    assert result.location is None
+
+
+@pytest.mark.parametrize("listing, expected", [(None, "Leeds"), ("Leeds City Centre", "Leeds City Centre")])
+def test_requisition_place_preserves_specific_listing_text(httpx_mock, listing, expected) -> None:
+    path = "/job/Engineer_R1"
+    httpx_mock.add_response(url=f"{ACME_API}{path}", json={"jobPostingInfo": {
+        "title": "Engineer",
+        "jobRequisitionLocation": {"descriptor": "Leeds"},
+    }})
+    result = WorkdayScraper(ACME).get_details(_job(ACME, path, location=listing))
+    assert result.location == expected
