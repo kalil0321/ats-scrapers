@@ -11,6 +11,9 @@ from __future__ import annotations
 
 import html
 import re
+from html.parser import HTMLParser
+
+from ats_scrapers.scrapers._htmltree import _HIDDEN_TAGS
 
 # Between two texts of one job. ``job_text`` never leaves two empty lines, so the texts can be told apart again.
 SECTIONS = "\n\n\n"
@@ -27,6 +30,7 @@ _LINES = frozenset({
 })
 _BOLD = frozenset({"b", "strong"})
 _LISTS = frozenset({"ul", "ol"})
+_CELLS = frozenset({"td", "th"})
 _DEEPEST = 3
 # A line that starts with one of these goes on the line before it.
 _CLOSING = frozenset(",.;:!?)")
@@ -108,32 +112,76 @@ class _Text:
         return "".join(out).strip()
 
 
-def job_text(markup: str, *, decode: bool = True, inline: str = " ") -> str:
+class _Tokens(HTMLParser):
+    """The tags and the text of a page as ``_htmltree`` reads them, in order; a tag starts with ``<``."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.found: list[tuple[bool, str]] = []
+        self.hidden = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.hidden += tag in _HIDDEN_TAGS
+        self.found.append((True, f"<{tag}>"))
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.found.append((True, f"<{tag}>"))
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in _HIDDEN_TAGS:
+            self.hidden = max(self.hidden - 1, 0)
+        self.found.append((True, f"</{tag}>"))
+
+    def handle_data(self, data: str) -> None:
+        if not self.hidden:
+            self.found.append((False, data))
+
+
+def _tokens(markup: str) -> list[tuple[bool, str]]:
+    """The tags of ``markup``, marked, and the text between them."""
+    markup = _UNSEEN.sub(" ", markup)
+    found, at = [], 0
+    for token in _TOKEN.finditer(markup):
+        found += [(False, markup[at:token.start()]), (True, token[0])]
+        at = token.end()
+    return [*found, (False, markup[at:])]
+
+
+def job_text(markup: str, *, decode: bool = True, parsed: bool = False) -> str:
     """The text of ``markup``: a blank line between paragraphs, ``* `` before
     an item, ``#`` before a heading and ``**`` around a line all in bold.
 
     ``decode`` is off for text whose character references are read already.
-    ``inline`` stands for a tag within a line."""
-    markup = _UNSEEN.sub(" ", markup)
-    text = _Text(decode=decode)
+    ``parsed`` reads the markup as ``_htmltree.parse_html`` does, for the
+    scrapers that read it so: a ``<`` that opens no tag is text, and a tag
+    within a line parts no words but those of two table cells. Otherwise
+    whatever stands between ``<`` and ``>`` is a tag, and a space."""
+    if parsed:
+        reader = _Tokens()
+        reader.feed(markup)
+        reader.close()
+        tokens = reader.found
+    else:
+        tokens = _tokens(markup)
+    text = _Text(decode=decode and not parsed)
     # Line breaks count only where no tag makes any, as in plain text.
-    names = {match[1].lower() for token in _TOKEN.findall(markup) if (match := _NAME.match(token))}
+    names = {match[1].lower() for is_tag, token in tokens if is_tag and (match := _NAME.match(token))}
     plain = not names & (_SPACED | _LINES | {"br"})
-    at = 0
-    for token in [*_TOKEN.finditer(markup), None]:
-        piece = markup[at:token.start() if token else len(markup)]
-        lines = re.split(r"\r\n?|\n", piece) if plain else [piece]
-        for number, line in enumerate(lines):
+    for is_tag, token in tokens:
+        if is_tag:
+            text.tag(token, "" if parsed and token.strip("</>") not in _CELLS else " ")
+            continue
+        for number, line in enumerate(re.split(r"\r\n?|\n", token) if plain else [token]):
             if number:
-                text.tag("<br>", inline)
+                text.tag("<br>", "")
             text.pieces.append((line, bool(text.bold)))
-        if token:
-            text.tag(token[0], inline)
-            at = token.end()
     text.close(0)
     return str(text)
 
 
 def one_line(text: str) -> str:
-    """``text`` of :func:`job_text` without what it adds to the words."""
+    """``text`` of :func:`job_text` without what it adds to the words.
+
+    A ``* `` or ``# `` the employer typed at the start of a line goes too: the
+    text then differs from the former one, and is read again."""
     return " ".join(_ADDED.sub("", _BOLD_LINE.sub(r"\1\2", text)).split())

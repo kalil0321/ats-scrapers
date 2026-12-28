@@ -240,7 +240,7 @@ class PaycorScraper(BaseScraper):
             if descriptions:
                 summary_raw = entry.findtext("a:summary", default="", namespaces=_ATOM_NS) or ""
                 if summary_raw.strip():
-                    description = job_text(summary_raw, inline="") or None
+                    description = job_text(summary_raw, parsed=True) or None
 
             raw: dict[str, Any] = {}
             if salary_text:

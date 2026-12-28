@@ -125,7 +125,7 @@ def _extract_description(values: list[dict[str, Any]]) -> str | None:
             raw_val = entry.get("value")
             if not isinstance(raw_val, str) or not raw_val.strip():
                 continue
-            text = job_text(raw_val, inline="")
+            text = job_text(raw_val, parsed=True)
             if not text:
                 continue
             heading = str(entry.get("name") or "").strip()

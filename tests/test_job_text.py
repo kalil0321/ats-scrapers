@@ -7,6 +7,7 @@ import re
 
 import pytest
 
+from ats_scrapers.scrapers._htmltree import parse_html
 from ats_scrapers.scrapers._job_text import job_text, one_line
 
 
@@ -39,8 +40,21 @@ def test_character_references_already_read_are_left() -> None:
     assert job_text("<p>Write &amp;lt; as text</p>", decode=False) == "Write &amp;lt; as text"
 
 
-def test_a_tag_in_a_word_can_leave_no_space() -> None:
-    assert job_text("<p>W<b>ord</b></p>", inline="") == "Word"
+@pytest.mark.parametrize(("markup", "text"), [
+    ("<p>W<b>ord</b></p>", "Word"),
+    ("<table><tr><td>Salary</td><td>$100,000</td></tr><tr><th>Place</th><td>Lyon</td></tr></table>",
+     "Salary $100,000\nPlace Lyon"),
+    ("<p>Experience < 5 years and salary > $100,000</p>", "Experience < 5 years and salary > $100,000"),
+    ('<p title="a > b">Cook &lt;daily&gt; &amp; clean</p>', "Cook <daily> & clean"),
+    ("<p>One<br/>Two<br>Three</p><!-- a > b --><template>No</template>", "One\nTwo\nThree"),
+    ("One.\nTwo.", "One.\nTwo."),
+])
+def test_markup_read_as_a_parser_does(markup: str, text: str) -> None:
+    assert job_text(markup, parsed=True) == text
+    assert one_line(text) == parse_html(markup).text()
+
+
+def test_any_tag_is_a_space_where_no_parser_reads_it() -> None:
     assert job_text("<p>W<b>ord</b></p>") == "W ord"
 
 

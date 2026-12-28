@@ -374,7 +374,7 @@ class SolidesScraper(BaseScraper):
         if include_description:
             raw_desc = item.get("description")
             if isinstance(raw_desc, str) and raw_desc.strip():
-                description = job_text(raw_desc, inline="")[:25_000] or None
+                description = job_text(raw_desc, parsed=True)[:25_000] or None
 
         raw: dict[str, Any] = {}
         if seniority:

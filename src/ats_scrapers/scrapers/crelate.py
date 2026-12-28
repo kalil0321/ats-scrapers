@@ -238,7 +238,7 @@ class CrelateScraper(BaseScraper):
             if descriptions:
                 raw_desc = fields.get("description") or ""
                 if raw_desc:
-                    description = job_text(raw_desc, inline="")[:25_000] or None
+                    description = job_text(raw_desc, parsed=True)[:25_000] or None
 
             raw: dict[str, Any] = {}
             if fields.get("category"):
