@@ -25,7 +25,7 @@
   <a href="https://pypi.org/project/ats-scrapers/"><img src="https://img.shields.io/pypi/v/ats-scrapers?color=3b82f6" alt="PyPI version"></a>
   <a href="https://pypi.org/project/ats-scrapers/"><img src="https://img.shields.io/pypi/pyversions/ats-scrapers" alt="Python versions"></a>
   <a href="https://github.com/kalil0321/ats-scrapers/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-3fb950" alt="License: MIT"></a>
-  <a href="https://creativecommons.org/publicdomain/zero/1.0/"><img src="https://img.shields.io/badge/data-CC0%201.0-3fb950" alt="Dataset: CC0 1.0"></a>
+  <a href="https://www.stapply.ai/terms#dataset"><img src="https://img.shields.io/badge/data-CC0%201.0%20except%20posting%20text-3fb950" alt="Dataset: CC0 1.0, except the text of the postings"></a>
 </p>
 
 <p align="center">
@@ -268,13 +268,16 @@ uv run ruff check .
 
 The code is [MIT](https://github.com/kalil0321/ats-scrapers/blob/main/LICENSE).
 
-The free daily snapshot at [data.stapply.ai](https://data.stapply.ai) is
-dedicated to the public domain under
-[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/): use it for
-anything, including commercial work. Attribution is appreciated, not required.
-CC0 covers the rights Stapply holds in the dataset; job postings are written by
-the employers that published them. The paid Stapply API is offered under its
-own terms. See [stapply.ai/terms](https://www.stapply.ai/terms).
+The rights Stapply holds in the free daily snapshot at
+[data.stapply.ai](https://data.stapply.ai) are dedicated to the public domain
+under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/): use them
+for anything, including commercial work. Attribution is appreciated, not
+required.
+
+The text of the job postings is not under CC0. It belongs to the employers that
+wrote it, and Stapply cannot license it: if you republish it, you are
+responsible for having the right to. The paid Stapply API is offered under its
+own terms. See [stapply.ai/terms](https://www.stapply.ai/terms#dataset).
 
 Two public services release their jobs under an open licence that asks for
 credit. Keep it when you reuse their rows:
