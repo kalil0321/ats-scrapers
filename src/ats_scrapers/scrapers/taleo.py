@@ -47,6 +47,7 @@ from urllib.parse import urlparse
 from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._htmltree import Node, parse_html
+from ats_scrapers.scrapers._job_text import job_text
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -442,9 +443,7 @@ def _location_from_jsonld(value: object) -> str | None:
 
 
 def _strip_jsonld_html(text: str) -> str:
-    out = _TAG_RE.sub(" ", text)
-    out = html.unescape(out)
-    return re.sub(r"\s+", " ", out).strip()
+    return job_text(text)
 
 
 def _company_from_url(url: str) -> str:

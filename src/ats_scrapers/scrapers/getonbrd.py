@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, ClassVar
 from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._engagement import engagement_from_label
+from ats_scrapers.scrapers._job_text import job_text
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -245,7 +246,7 @@ class GetOnBrdScraper(BaseScraper):
             (modality_attrs.get("locale_key") or "").lower()
         )
 
-        description = _strip_html(_concat_descriptions(attrs))
+        description = job_text(_concat_descriptions(attrs))[:25_000]
         salary_min = _to_float(attrs.get("min_salary"))
         salary_max = _to_float(attrs.get("max_salary"))
         salary_currency = "USD" if (salary_min or salary_max) else None

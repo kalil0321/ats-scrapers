@@ -33,8 +33,9 @@ from ats_scrapers.scrapers._details import (
     transport_error,
     with_known,
 )
-from ats_scrapers.scrapers._htmltree import collapse, parse_html
+from ats_scrapers.scrapers._htmltree import collapse
 from ats_scrapers.scrapers._job_places import label_country
+from ats_scrapers.scrapers._job_text import job_text
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 _ORG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -237,7 +238,7 @@ class CrelateScraper(BaseScraper):
             if descriptions:
                 raw_desc = fields.get("description") or ""
                 if raw_desc:
-                    description = parse_html(raw_desc).text().strip()[:25_000] or None
+                    description = job_text(raw_desc, parsed=True)[:25_000] or None
 
             raw: dict[str, Any] = {}
             if fields.get("category"):

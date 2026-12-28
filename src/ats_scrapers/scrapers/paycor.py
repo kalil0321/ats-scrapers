@@ -34,8 +34,9 @@ from ats_scrapers.scrapers._details import (
     transport_error,
     with_known,
 )
-from ats_scrapers.scrapers._htmltree import collapse, parse_html
+from ats_scrapers.scrapers._htmltree import collapse
 from ats_scrapers.scrapers._job_places import label_country
+from ats_scrapers.scrapers._job_text import job_text
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 _ATOM_NS = {"a": "http://www.w3.org/2005/Atom", "n": "http://www.newtonsoftware.com"}
@@ -239,7 +240,7 @@ class PaycorScraper(BaseScraper):
             if descriptions:
                 summary_raw = entry.findtext("a:summary", default="", namespaces=_ATOM_NS) or ""
                 if summary_raw.strip():
-                    description = parse_html(summary_raw).text().strip() or None
+                    description = job_text(summary_raw, parsed=True) or None
 
             raw: dict[str, Any] = {}
             if salary_text:

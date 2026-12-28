@@ -70,6 +70,7 @@ from ats_scrapers.scrapers._job_places import (
     job_location,
     label_country,
 )
+from ats_scrapers.scrapers._job_text import job_text, one_line
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -714,7 +715,7 @@ class SuccessFactorsScraper(BaseScraper):
         _, company_id, requisition_id = posting
         page = response.text
         heading = _LEGACY_HEADING_RE.search(page)
-        title = _clean_description(heading[1]) if heading else None
+        title = _clean_line(heading[1]) if heading else None
         if not title:
             if heading and _LEGACY_CLOSED_TEXT in page:
                 raise PostingClosedError(
@@ -757,6 +758,7 @@ def _apply_site_page(job: Job, url: str, response: httpx.Response) -> None:
                 "SuccessFactors", url, response, reason="an untyped job with a description"
             )
         message = _page_text(_element_html(page, _JOB_MESSAGE_RE, shell.end()))
+        message = one_line(message) if message else None
         if not message or len(message) > _CLOSED_MESSAGE_LIMIT:
             # A job body in place of a one-line notice: a template without
             # schema.org markup, not a closed posting.
@@ -764,7 +766,7 @@ def _apply_site_page(job: Job, url: str, response: httpx.Response) -> None:
                 "SuccessFactors", url, response, reason="an untyped job without a closed notice"
             )
         raise PostingClosedError(f"SuccessFactors posting is closed ({message}): {url}")
-    title_text = _clean_description(_element_html(page, _TITLE_START_RE))
+    title_text = _clean_line(_element_html(page, _TITLE_START_RE))
     if not title_text:
         # A posting is live only when its own page names it.
         raise response_error("SuccessFactors", url, response, reason="a job without a title")
@@ -1170,10 +1172,14 @@ def _render_template(
 def _clean_description(value: object) -> str | None:
     if not isinstance(value, str) or not value.strip():
         return None
-    text = html.unescape(value)
-    text = _TAG_RE.sub(" ", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    return text[:25_000] or None
+    return job_text(html.unescape(value), decode=False)[:25_000] or None
+
+
+def _clean_line(value: str | None) -> str | None:
+    """The text of a title or a notice, on one line."""
+    if not value:
+        return None
+    return " ".join(_TAG_RE.sub(" ", html.unescape(value)).split()) or None
 
 
 def _parse_pubdate(value: object) -> datetime | None:

@@ -337,10 +337,10 @@ _UPS_POSTING = {"jobDetail": {"status": 200, "hits": 1, "totalHits": 1, "data": 
 _UPS_TEXT = (
     "Explore your next opportunity at a Fortune Global 500 organization. We know what it "
     "takes to lead UPS into tomorrow—people with a unique combination of skill + "
-    "passion. Job Description: This position provides direct support to the Americas "
+    "passion.\n\n**Job Description:**\n\nThis position provides direct support to the Americas "
     "Region Marketing team by conducting research to address specific business needs, "
-    "performing data analyses, and creating recommendations based on findings. "
-    "Responsibilities: Develops actionable research objectives to address key business "
+    "performing data analyses, and creating recommendations based on findings.\n\n"
+    "**Responsibilities:**\n\n* Develops actionable research objectives to address key business "
     "issues"
 )
 _UPS_DETAIL_REQUEST = {

@@ -59,7 +59,7 @@ def test_stored_row_reads_the_live_offer_without_a_listing(httpx_mock) -> None:
     assert result.url == job.url
     assert result.ats_id == job.ats_id
     assert result.title == offer["title"]
-    assert result.description.startswith("Wir sind die Vorreiter")
+    assert result.description.startswith("**Wir sind die Vorreiter")
     assert len(httpx_mock.get_requests()) == 1
 
 
@@ -85,8 +85,8 @@ def test_live_offer_is_read_as_the_listing_reads_it(httpx_mock) -> None:
     assert result.country_iso == "DE"
     assert result.is_remote is False
     assert result.employment_type == "FULL_TIME"
-    assert result.description.startswith("Wir sind die Vorreiter")
-    assert "\n\nNachweisbare Erfolge:" in result.description
+    assert result.description.startswith("**Wir sind die Vorreiter")
+    assert "\n\n\n* Nachweisbare Erfolge:" in result.description
     assert result.source_updated_at == datetime(2026, 12, 4, 9, 3, 33, tzinfo=UTC)
     assert result.posted_at == datetime(2026, 12, 4, 8, 28, 17, tzinfo=UTC)
 
@@ -101,7 +101,7 @@ def test_listing_preserves_utc_suffix_and_inline_description(httpx_mock, include
     [job] = scraper.fetch()
 
     assert job.posted_at == datetime(2026, 12, 4, 8, 28, 17)
-    assert scraper.get_description(job).startswith("Wir sind die Vorreiter")
+    assert scraper.get_description(job).startswith("**Wir sind die Vorreiter")
     assert len(httpx_mock.get_requests()) == 2
 
 

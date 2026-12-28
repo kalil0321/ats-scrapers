@@ -26,6 +26,7 @@ from xml.etree import ElementTree as ET
 
 from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._job_text import job_text
 from ats_scrapers.scrapers._skill_tags import skill_tags
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -209,9 +210,7 @@ def _format_location(*, country: str, region: str, state: str) -> str | None:
 def _clean_description(value: object) -> str | None:
     if not isinstance(value, str) or not value.strip():
         return None
-    text = html.unescape(value)
-    text = _TAG_RE.sub(" ", text)
-    text = re.sub(r"\s+", " ", text).strip()
+    text = job_text(html.unescape(value), decode=False)
     return text[:25_000] or None
 
 

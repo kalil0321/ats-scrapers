@@ -34,6 +34,7 @@ from pydantic import HttpUrl
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType, EmploymentType, Job
 from ats_scrapers.scrapers._engagement import engagement_from_label
+from ats_scrapers.scrapers._job_text import job_text, one_line
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -514,7 +515,7 @@ def _parse_iso(value: Any) -> datetime | None:
 
 def _description(value: Any) -> str | None:
     text = _html_to_text(value)
-    if text is None or text.casefold() in _PLACEHOLDER_DESCRIPTIONS:
+    if text is None or one_line(text).casefold() in _PLACEHOLDER_DESCRIPTIONS:
         return None
     return text
 
@@ -522,6 +523,4 @@ def _description(value: Any) -> str | None:
 def _html_to_text(value: Any) -> str | None:
     if not isinstance(value, str) or not value:
         return None
-    unescaped = html.unescape(value)
-    text = _HTML_TAG_RE.sub(" ", unescaped)
-    return _WHITESPACE_RE.sub(" ", text).strip()[:25_000] or None
+    return job_text(html.unescape(value), decode=False)[:25_000] or None

@@ -70,7 +70,7 @@ def test_live_posting_is_returned_filled_from_its_url_and_id(httpx_mock) -> None
     assert result.application_deadline is None
     assert result.description is not None
     assert result.description.startswith(
-        "Job Responsibilities Responsible for managing and developing core module projects"
+        "**Job Responsibilities**\n\n* Responsible for managing and developing core module projects"
     )
     assert "J.P. Morgan is a global leader" not in result.description
     # RequisitionId is Oracle's internal key, not the posting's number.
@@ -364,6 +364,6 @@ def test_get_description_still_reads_the_shared_detail(httpx_mock) -> None:
 
     text = scraper.get_description(job)
 
-    assert text is not None and text.startswith("Job Responsibilities")
+    assert text is not None and text.startswith("**Job Responsibilities**")
     assert job.description is None
     assert scraper.get_description(_job(CLOSED_ID)) is None

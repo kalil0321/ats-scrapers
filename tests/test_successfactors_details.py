@@ -95,7 +95,7 @@ def test_live_posting_is_returned_filled(httpx_mock) -> None:
     assert result.posted_at is None
     assert result.application_deadline == datetime(2027, 3, 1, tzinfo=UTC)
     assert result.description is not None
-    assert "80-100% Zurich What you're going to do In an era where" in result.description
+    assert "**80-100%**\n\n**Zurich**\n\n## What you're going to do\n\nIn an era where" in result.description
     assert result.description.endswith("Very good command of German and English")
     assert "max-width" not in result.description
     assert (str(result.url), result.ats_id) == (LIVE_URL, "1164976855")
@@ -317,7 +317,7 @@ def test_live_requisition_is_returned_filled(httpx_mock) -> None:
     assert result.posted_at == datetime(2026, 10, 7, 19, 50, 22, tzinfo=UTC)
     assert result.description is not None
     assert result.description.startswith("Amkor Technology, Inc. (Nasdaq: AMKR)")
-    assert "Position Summary Amkor is recruiting for an Administrative Assistant" in (
+    assert "**Position Summary**\n\nAmkor is recruiting for an Administrative Assistant" in (
         result.description
     )
     assert result.fetched_at is not None

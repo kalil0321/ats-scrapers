@@ -243,6 +243,13 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Changed
 
+- Descriptions keep the page's paragraphs, lists and headings, which came back
+  as one line, for ADP, BambooHR, Cornerstone, Crelate, Darwinbox, Get on
+  Board, JazzHR, JOIN, Oracle, Paycor, Phenom, Recruitee, Sólides,
+  SuccessFactors, Taleo, Teamtailor, Traffit and We Work Remotely: a blank
+  line between paragraphs, `* ` before an item, `#` before a heading, `**`
+  around a line all in bold. The words are the same. Two empty lines stand
+  between the texts that Oracle, Recruitee and Traffit give apart.
 - Career sites leave out open applications ("Initiativbewerbung", "Open
   application", "Expression of Interest"), which offer no job. The title
   check is shared, built from the phrases the platform readers leave out.

@@ -14,7 +14,6 @@ passing the full careers URL as `company_slug`.
 
 from __future__ import annotations
 
-import html as html_mod
 import re
 from copy import deepcopy
 from datetime import UTC, datetime
@@ -36,6 +35,7 @@ from ats_scrapers.scrapers._details import (
     with_known,
 )
 from ats_scrapers.scrapers._engagement import engagement_from_label
+from ats_scrapers.scrapers._job_text import SECTIONS, job_text
 from ats_scrapers.scrapers._public_page import PAGE_CHECK_ATTEMPTS, redirect_target
 from ats_scrapers.scrapers._slug import require_host_label, require_http_url
 from ats_scrapers.scrapers._source_timestamp import source_timestamp
@@ -411,14 +411,12 @@ def _compose_description(offer: dict[str, Any]) -> str | None:
     for key in ("description", "requirements"):
         value = offer.get(key)
         if isinstance(value, str) and value.strip():
-            cleaned = _TAG_RE.sub(" ", value)
-            cleaned = html_mod.unescape(cleaned)
-            cleaned = re.sub(r"\s+", " ", cleaned).strip()
+            cleaned = job_text(value)
             if cleaned:
                 parts.append(cleaned)
     if not parts:
         return None
-    return "\n\n".join(parts)[:25_000]
+    return SECTIONS.join(parts)[:25_000]
 
 
 def _fallback_url(slug: str, offer: dict[str, Any]) -> str:
