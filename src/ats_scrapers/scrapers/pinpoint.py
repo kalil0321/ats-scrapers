@@ -41,12 +41,14 @@ from xml.etree import ElementTree as ET
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._company_website import jsonld_organization_url, with_company_website
 from ats_scrapers.scrapers._engagement import engagement_from_label
 from ats_scrapers.scrapers._job_places import workplace_type
 from ats_scrapers.scrapers._slug import require_host_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from typing import Any
 
     from ats_scrapers.fetch import Fetcher
@@ -62,6 +64,10 @@ _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 HTML_TAG_RE = re.compile(r"<[^>]+>")
 WHITESPACE_RE = re.compile(r"\s+")
 MAX_DESCRIPTION_LEN = 25_000
+_POSTING = re.compile(
+    r"/(?:[a-z]{2}(?:-[a-z]{2})?/)?postings/"
+    r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/?", re.IGNORECASE
+)
 
 # Pinpoint sometimes prefixes the employment-type code with the
 # contract status (``permanent_full_time``, ``permanent_part_time``,
@@ -108,7 +114,10 @@ _PERIOD_MAP = {
 @ScraperRegistry.register(ATSType.PINPOINT)
 class PinpointScraper(BaseScraper):
     """Pinpoint scraper. ``company_slug`` is the tenant subdomain
-    (e.g. ``"workwithus"`` → ``https://workwithus.pinpointhq.com/postings.json``)."""
+    (e.g. ``"workwithus"`` → ``https://workwithus.pinpointhq.com/postings.json``).
+    Set ``fetch_company_website=True`` to read the employer's website from
+    one posting on this tenant's own Pinpoint host.
+    """
 
     ats = ATSType.PINPOINT
 
@@ -124,6 +133,7 @@ class PinpointScraper(BaseScraper):
         timeout: float = 30.0,
         include_descriptions: bool = True,
         proxy: str | None = None,
+        fetch_company_website: bool = False,
     ) -> None:
         super().__init__(
             company_slug,
@@ -131,6 +141,7 @@ class PinpointScraper(BaseScraper):
             include_descriptions=include_descriptions,
             proxy=proxy,
         )
+        self.fetch_company_website = fetch_company_website
         self.company_slug = require_host_label(
             company_slug, provider="PinpointScraper"
         )
@@ -180,7 +191,29 @@ class PinpointScraper(BaseScraper):
                 published = await self._published(fetch)
                 for job_id, job in undated.items():
                     job.posted_at = published.get(job_id)
+            if self.fetch_company_website and jobs:
+                with_company_website(jobs.values(), await self._website(fetch, jobs.values()))
         return list(jobs.values())
+
+    async def _website(self, fetch: Fetcher, jobs: Iterable[Job]) -> str | None:
+        """One optional read. Never follow a posting off this tenant's host."""
+        host = f"{self.company_slug.lower()}.pinpointhq.com"
+        for job in jobs:
+            path = job.url.path or ""
+            if job.url.host != host or not _POSTING.fullmatch(path):
+                continue
+            try:
+                response = await fetch.request(
+                    "GET", f"https://{host}{path}", headers={"Accept": "text/html"},
+                    handled=frozenset(range(300, 600)),
+                )
+            except ScraperError as exc:
+                logger.warning("Pinpoint (%s) website not read: %s", self.company_slug, exc)
+                return None
+            if response.status_code != 200:
+                return None
+            return jsonld_organization_url(response.text, hiring_only=True)
+        return None
 
     async def _published(self, fetch: Fetcher) -> dict[str, datetime]:
         """The day each job of the feed was published, by job id. A job given

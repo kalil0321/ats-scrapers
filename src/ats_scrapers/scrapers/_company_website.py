@@ -37,6 +37,7 @@ NOT_WEBSITES = frozenset({
     "softgarden.io", "solides.com.br", "solides.jobs", "successfactors.com", "successfactors.eu", "taleo.net", "teamtailor.com", "traffit.com",
     "ukg.net", "ultipro.com", "workable.com", "workday.com", "zohorecruit.com", "zohorecruit.eu",
     # Job boards. A SmartRecruiters hotel board links its recruiter page on caterer.com.
+    "careerstructure.com", "cwjobs.co.uk", "jobsite.co.uk", "retailchoice.com",
     "caterer.com", "cv-library.co.uk", "glassdoor.com", "indeed.com", "jobs.ac.uk", "monster.com", "reed.co.uk",
     "stepstone.de", "totaljobs.com", "welcometothejungle.com", "ziprecruiter.com",
     # Social profiles and link shorteners.
@@ -102,10 +103,11 @@ def organization_link(organization: object, key: str = "url") -> str | None:
     return None
 
 
-def jsonld_organization_url(html: str, *, key: str = "url") -> str | None:
+def jsonld_organization_url(html: str, *, key: str = "url", hiring_only: bool = False) -> str | None:
     """The first ``key`` of an organization in the page's JSON-LD that can be
     the employer's site: an ``Organization`` itself, or a posting's
-    ``hiringOrganization``."""
+    ``hiringOrganization``. With ``hiring_only``, ignore standalone
+    organizations such as the site publisher."""
     for block in _LD_JSON_RE.findall(html):
         try:
             data = json.loads(block.strip())
@@ -114,7 +116,8 @@ def jsonld_organization_url(html: str, *, key: str = "url") -> str | None:
         for item in _walk(data):
             types = item.get("@type")
             is_organization = types == "Organization" or (isinstance(types, list) and "Organization" in types)
-            found = organization_link(item if is_organization else item.get("hiringOrganization"), key)
+            org = item if is_organization and not hiring_only else item.get("hiringOrganization")
+            found = organization_link(org, key)
             if found:
                 return found
     return None

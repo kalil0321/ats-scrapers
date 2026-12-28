@@ -25,6 +25,7 @@ from pydantic import HttpUrl
 
 from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._company_website import with_company_website
 from ats_scrapers.scrapers._htmltree import parse_html
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -53,7 +54,9 @@ class ManatalScraper(BaseScraper):
     """One Manatal career page.
 
     ``company_slug`` is the page slug (``acme``) or its URL
-    (``https://www.careers-page.com/acme``).
+    (``https://www.careers-page.com/acme``). Reading the organisation's
+    name also gives its website. If ``company_name`` is supplied, set
+    ``fetch_company_website=True`` to read the site once for a nonempty board.
     """
 
     ats = ATSType.MANATAL
@@ -66,6 +69,7 @@ class ManatalScraper(BaseScraper):
         include_descriptions: bool = True,
         proxy: str | None = None,
         company_name: str | None = None,
+        fetch_company_website: bool = False,
     ) -> None:
         super().__init__(
             _slug(company_slug),
@@ -74,12 +78,21 @@ class ManatalScraper(BaseScraper):
             proxy=proxy,
         )
         self.company_name = (company_name or "").strip() or None
+        self.fetch_company_website = fetch_company_website
         self.board_url = f"{SITE}/{quote(self.company_slug, safe='')}"
         self._api_url = f"{API}/{quote(self.company_slug, safe='')}"
 
     async def afetch(self) -> list[Job]:
         async with self.make_fetcher() as fetch:
-            company = self.company_name or await self._organisation_name(fetch)
+            company = self.company_name
+            website: object = None
+            if not company:
+                org = (await self._get(fetch, f"{self._api_url}/")).json()
+                if not isinstance(org, dict):
+                    org = {}
+                company = _text(org.get("name")) or self.company_slug
+                website = org.get("website")
+                await asyncio.sleep(PAGE_PAUSE_SECONDS)
             jobs: dict[str, Job] = {}
             unusable = 0
             announced = 0
@@ -109,20 +122,31 @@ class ManatalScraper(BaseScraper):
                 raise ScraperError(
                     f"Manatal ({self.company_slug}) has more than {MAX_PAGES} pages"
                 )
-        # Jobs open and close while the pages are read; more than a few
-        # missing means pages shifted and jobs were skipped.
-        missing = announced - len(jobs) - unusable
-        if missing > max(MISSING_ALLOWED, announced // 20):
-            raise ScraperError(
-                f"Manatal ({self.company_slug}) returned {len(jobs)} of "
-                f"{announced} jobs"
-            )
+            # Jobs open and close while the pages are read; more than a few
+            # missing means pages shifted and jobs were skipped.
+            missing = announced - len(jobs) - unusable
+            if missing > max(MISSING_ALLOWED, announced // 20):
+                raise ScraperError(
+                    f"Manatal ({self.company_slug}) returned {len(jobs)} of "
+                    f"{announced} jobs"
+                )
+            if self.company_name and self.fetch_company_website and jobs:
+                await asyncio.sleep(PAGE_PAUSE_SECONDS)
+                website = await self._website(fetch)
+        with_company_website(jobs.values(), website)
         return list(jobs.values())
 
-    async def _organisation_name(self, fetch: Fetcher) -> str:
-        body = (await self._get(fetch, f"{self._api_url}/")).json()
-        name = body.get("name") if isinstance(body, dict) else None
-        return name.strip() if isinstance(name, str) and name.strip() else self.company_slug
+    async def _website(self, fetch: Fetcher) -> object:
+        """Optional when the catalogue names the employer. Never retry a refusal for this."""
+        try:
+            response = await fetch.request(
+                "GET", f"{self._api_url}/", handled=frozenset(range(300, 600))
+            )
+            body = response.json() if response.status_code == 200 else None
+        except ScraperError as exc:
+            logger.warning("Manatal (%s) website not read: %s", self.company_slug, exc)
+            return None
+        return body.get("website") if isinstance(body, dict) else None
 
     async def _get(self, fetch: Fetcher, url: str) -> FetchResponse:
         """GET that waits out the API's temporary 403 refusals, moving to
