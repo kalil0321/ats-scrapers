@@ -33,6 +33,7 @@ from ats_scrapers.scrapers._details import (
 )
 from ats_scrapers.scrapers._htmltree import collapse, parse_html
 from ats_scrapers.scrapers._job_places import label_country
+from ats_scrapers.scrapers._job_text import SECTIONS, job_text, one_line
 from ats_scrapers.scrapers._slug import require_host_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -124,15 +125,15 @@ def _extract_description(values: list[dict[str, Any]]) -> str | None:
             raw_val = entry.get("value")
             if not isinstance(raw_val, str) or not raw_val.strip():
                 continue
-            text = parse_html(raw_val).text().strip()
+            text = job_text(raw_val, inline="")
             if not text:
                 continue
             heading = str(entry.get("name") or "").strip()
-            if heading and not text.startswith(heading):
+            if heading and not one_line(text).startswith(heading):
                 sections.append(f"{heading}\n{text}")
             else:
                 sections.append(text)
-    return "\n\n".join(sections) or None
+    return SECTIONS.join(sections) or None
 
 
 @ScraperRegistry.register(ATSType.TRAFFIT)

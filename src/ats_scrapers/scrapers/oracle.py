@@ -53,6 +53,7 @@ from ats_scrapers.models import ATSType, Job, JobLocation, WorkplaceType
 from ats_scrapers.scrapers._details import response_error, transport_error
 from ats_scrapers.scrapers._engagement import engagement_from_label
 from ats_scrapers.scrapers._job_places import job_location
+from ats_scrapers.scrapers._job_text import SECTIONS, job_text
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -814,7 +815,7 @@ def _apply_detail(job: Job, detail: dict[str, Any]) -> None:
         # "about us" and "about the team" sections on its page.
         parts = _sections(detail, "CorporateDescriptionStr", "OrganizationDescriptionStr")
     if parts:
-        job.description = "\n\n".join(dict.fromkeys(parts))[:25_000]
+        job.description = SECTIONS.join(dict.fromkeys(parts))[:25_000]
 
 
 def _sections(detail: dict[str, Any], *keys: str) -> list[str]:
@@ -950,10 +951,7 @@ def _facet_values(payload: dict[str, Any], facet: str) -> list[dict[str, Any]]:
 
 
 def _strip_html(text: str) -> str:
-    import html as html_mod
-    out = _TAG_RE.sub(" ", text)
-    out = html_mod.unescape(out)
-    return re.sub(r"\s+", " ", out).strip()
+    return job_text(text)
 
 
 def _parse_iso(value: str | None) -> datetime | None:

@@ -45,7 +45,6 @@ read.
 from __future__ import annotations
 
 import asyncio
-import html
 import json
 import logging
 import re
@@ -64,6 +63,7 @@ from ats_scrapers.exceptions import (
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
 from ats_scrapers.scrapers._engagement import engagement_from_label
+from ats_scrapers.scrapers._job_text import job_text
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -741,8 +741,7 @@ def _posting_of(detail: object, job_id: str) -> dict[str, Any] | None:
 def _clean_description(value: object) -> str | None:
     if not isinstance(value, str):
         return None
-    cleaned = html.unescape(re.sub(r"<[^>]+>", " ", value))
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    cleaned = job_text(value)
     if not cleaned:
         return None
     return cleaned[:25_000]

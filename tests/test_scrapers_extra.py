@@ -1240,7 +1240,7 @@ def test_oracle_enriches_single_page_job_with_raw_source_id(httpx_mock) -> None:
 
     [job] = OracleScraper(base).fetch()
 
-    assert job.description == "Maintain databases.\n\nShip backups."
+    assert job.description == "Maintain databases.\n\n\nShip backups."
     assert job.engagement_type == "fixed_term" and job.raw["ContractType"] == "Fixed term"
 
 
@@ -1298,7 +1298,7 @@ def test_oracle_detail_replaces_listing_short_description(httpx_mock) -> None:
     jobs = OracleScraper(base).fetch()
 
     assert [job.description for job in jobs] == [
-        "Maintain databases.\n\nShip backups.",
+        "Maintain databases.\n\n\nShip backups.",
         "Another summary.",
     ]
 
@@ -1393,7 +1393,7 @@ def test_oracle_posting_without_text_of_its_own_gives_the_employer_sections(
 
     [job] = OracleScraper("https://acme.fa.us2.oraclecloud.com").fetch()
 
-    assert job.description == "Acme runs 13 hospitals.\n\nThe clinical team."
+    assert job.description == "Acme runs 13 hospitals.\n\n\nThe clinical team."
 
 
 def test_oracle_employer_sections_do_not_replace_the_postings_own_text(httpx_mock) -> None:
@@ -1464,7 +1464,7 @@ def test_oracle_get_description_gives_the_employer_sections(httpx_mock) -> None:
 
     text = OracleScraper("https://acme.fa.us2.oraclecloud.com").get_description(_oracle_listed())
 
-    assert text == "Acme runs 13 hospitals.\n\nThe clinical team."
+    assert text == "Acme runs 13 hospitals.\n\n\nThe clinical team."
 
 
 @pytest.mark.parametrize(

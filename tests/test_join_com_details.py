@@ -61,7 +61,7 @@ def test_live_posting_is_read_from_its_page(httpx_mock) -> None:
     assert result is not job
     assert result.title == "Global GxP QMS – Training Management"
     assert result.description is not None
-    assert result.description.startswith("12-month assignment | Basel region | Global Quality")
+    assert result.description.startswith("## 12-month assignment | Basel region | Global Quality")
     assert "<" not in result.description
     assert result.employment_type == "FULL_TIME"
     assert result.fetched_at is not None
@@ -178,7 +178,7 @@ def test_get_description_reads_the_page_and_keeps_its_type(httpx_mock) -> None:
     description = JoinComScraper("gloorlang").get_description(job)
 
     assert description is not None
-    assert description.startswith("12-month assignment")
+    assert description.startswith("## 12-month assignment")
     assert job.employment_type == "FULL_TIME"
     assert job.description is None
 

@@ -63,6 +63,7 @@ from ats_scrapers.scrapers._details import (
     transport_error,
     with_known,
 )
+from ats_scrapers.scrapers._job_text import job_text
 from ats_scrapers.scrapers._slug import require_host_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -525,7 +526,7 @@ def _apply_opening_to_job(job: Job, opening: dict) -> None:
     if isinstance(desc_html, str) and desc_html.strip():
         # ``description`` is HTML on BambooHR's side. Strip tags for
         # plain-text storage; cap at 25k chars to match the Job schema doc.
-        job.description = _strip_tags(desc_html)[:25_000] or None
+        job.description = job_text(desc_html)[:25_000] or None
 
     emp_label = opening.get("employmentStatusLabel")
     if isinstance(emp_label, str) and emp_label.strip():

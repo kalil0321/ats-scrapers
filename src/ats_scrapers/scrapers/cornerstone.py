@@ -39,6 +39,7 @@ from urllib.parse import urlparse
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._job_text import job_text, one_line
 from ats_scrapers.scrapers._slug import require_host_label, require_http_url
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -468,11 +469,10 @@ _PLACEHOLDER_DESCRIPTIONS = {
 def _clean_description(value: object) -> str | None:
     if not isinstance(value, str) or not value.strip():
         return None
-    cleaned = _TAG_RE.sub(" ", value)
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    cleaned = job_text(value, decode=False)
     if not cleaned:
         return None
-    if cleaned.lower() in _PLACEHOLDER_DESCRIPTIONS:
+    if one_line(cleaned).lower() in _PLACEHOLDER_DESCRIPTIONS:
         return None
     return cleaned[:25_000]
 

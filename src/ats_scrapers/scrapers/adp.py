@@ -14,7 +14,6 @@ The per-job endpoint adds the full requisition description.
 from __future__ import annotations
 
 import asyncio
-import html as html_mod
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -26,6 +25,7 @@ from pydantic import HttpUrl
 from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType, EmploymentType, Job, SalaryPeriod
 from ats_scrapers.scrapers._job_places import _ALPHA2, COUNTRY_NAMES
+from ats_scrapers.scrapers._job_text import job_text
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -663,9 +663,7 @@ def _first_query_value(
 
 
 def _strip_html(value: str) -> str:
-    text = _TAG_RE.sub(" ", value)
-    text = _SPACE_RE.sub(" ", html_mod.unescape(text)).strip()
-    return re.sub(r"\s+([,.;:!?])", r"\1", text)
+    return re.sub(r"[^\S\n]+([,.;:!?])", r"\1", job_text(value))
 
 
 def _parse_iso(value: str | None) -> datetime | None:

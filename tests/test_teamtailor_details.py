@@ -59,7 +59,7 @@ def test_live_posting_is_read_from_its_jobposting(httpx_mock) -> None:
     assert result is not job
     assert result.title == "Ledare Djungelgympa - Sprid rörelseglädje för barn 2-6 år VT27"
     assert result.description is not None
-    assert result.description.startswith("⭐Världens roligaste extrajobb")
+    assert result.description.startswith("**⭐Världens roligaste extrajobb")
     assert "Vad är Djungelgympa?" in result.description
     assert "<" not in result.description
     assert result.posted_at == datetime(2026, 12, 11, tzinfo=timezone(timedelta(hours=1)))
@@ -215,7 +215,7 @@ def test_get_description_reads_the_page(httpx_mock) -> None:
     description = TeamtailorScraper("ssa").get_description(_job())
 
     assert description is not None
-    assert description.startswith("⭐Världens roligaste extrajobb")
+    assert description.startswith("**⭐Världens roligaste extrajobb")
 
 
 def test_get_description_of_a_closed_posting_is_none(httpx_mock) -> None:

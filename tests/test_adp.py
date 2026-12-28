@@ -139,7 +139,7 @@ def test_fetches_listing_and_detail_with_structured_fields(httpx_mock) -> None:
     assert job.employment_type == "PART_TIME"
     assert job.commitment == "Part-Time"
     assert job.department == "Operations"
-    assert job.description == "Support families. Apply now."
+    assert job.description == "Support families.\n\nApply now."
     assert job.posted_at is not None
     assert job.raw == {
         "item_id": "9202933508020_1",
@@ -183,7 +183,7 @@ def test_get_description_uses_external_job_id(httpx_mock) -> None:
 
     description = scraper.get_description(job)
 
-    assert description == "Support families. Apply now."
+    assert description == "Support families.\n\nApply now."
     assert job.description is None
 
 

@@ -65,6 +65,7 @@ from ats_scrapers.scrapers._details import (
     with_known,
 )
 from ats_scrapers.scrapers._job_places import workplace_type
+from ats_scrapers.scrapers._job_text import job_text
 from ats_scrapers.scrapers._source_timestamp import source_timestamp
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -633,10 +634,7 @@ def _find_job_posting(html_text: str) -> dict | None:
 def _strip_double_encoded(text: str) -> str:
     """join.com's ``description`` is HTML with the *entities* escaped:
     ``&lt;p&gt;...`` literally. Decode once, then strip the resulting tags."""
-    decoded = html_mod.unescape(text)
-    decoded = _TAG_RE.sub(" ", decoded)
-    decoded = html_mod.unescape(decoded)  # second pass for nested entities
-    return re.sub(r"\s+", " ", decoded).strip()
+    return job_text(html_mod.unescape(text))
 
 
 def _salary_from_jsonld(

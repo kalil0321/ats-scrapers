@@ -46,6 +46,7 @@ from ats_scrapers.scrapers._details import (
     with_known,
 )
 from ats_scrapers.scrapers._htmltree import Node, parse_html, visible_html
+from ats_scrapers.scrapers._job_text import job_text
 from ats_scrapers.scrapers._posting_detail import job_posting
 from ats_scrapers.scrapers._slug import require_host_label, require_http_url
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -259,9 +260,7 @@ class TeamtailorScraper(BaseScraper):
     def _strip_description(self, raw: str | None) -> str | None:
         if not raw:
             return None
-        text = html.unescape(raw)
-        text = _TAG_RE.sub(" ", text)
-        text = re.sub(r"\s+", " ", text).strip()
+        text = job_text(html.unescape(raw), decode=False)
         if not text:
             return None
         return text[:25_000]

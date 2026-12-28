@@ -79,8 +79,8 @@ def test_live_posting_is_returned_filled(httpx_mock) -> None:
         "jobSeqNo": "UPBUPSGLOBALR26030511EXTERNALENUS",
     }
     assert result.description is not None
-    assert result.description.startswith("Before you apply to a job, select your language")
-    assert "Job Description: This position provides direct support" in result.description
+    assert result.description.startswith("**Before you apply to a job, select your language")
+    assert "**Job Description:**\n\nThis position provides direct support" in result.description
     assert "<p" not in result.description
     assert result.fetched_at is not None
     assert (str(result.url), result.company, result.ats_id) == (LIVE_PAGE, "UPS", LIVE_ID)

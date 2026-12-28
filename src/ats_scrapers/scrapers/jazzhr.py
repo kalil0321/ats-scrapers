@@ -69,6 +69,7 @@ from ats_scrapers.scrapers._details import (
 )
 from ats_scrapers.scrapers._htmltree import visible_html
 from ats_scrapers.scrapers._job_places import country_from_name, distinct_places, job_location
+from ats_scrapers.scrapers._job_text import job_text
 from ats_scrapers.scrapers._posting_detail import closure_conflict, fill_pay_units
 from ats_scrapers.scrapers._slug import require_host_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -492,7 +493,7 @@ def _apply_posting(job: Job, posting: dict[str, Any], *, listing: Job | None = N
     if not job.description:
         desc_html = posting.get("description")
         if isinstance(desc_html, str) and desc_html.strip():
-            job.description = _strip_tags(desc_html)[:25_000] or None
+            job.description = job_text(desc_html)[:25_000] or None
 
     emp_raw = posting.get("employmentType")
     if isinstance(emp_raw, str):

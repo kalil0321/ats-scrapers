@@ -32,8 +32,9 @@ from ats_scrapers.scrapers._details import (
     transport_error,
     with_known,
 )
-from ats_scrapers.scrapers._htmltree import collapse, parse_html
+from ats_scrapers.scrapers._htmltree import collapse
 from ats_scrapers.scrapers._job_places import label_country
+from ats_scrapers.scrapers._job_text import job_text
 from ats_scrapers.scrapers._slug import require_host_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -373,7 +374,7 @@ class SolidesScraper(BaseScraper):
         if include_description:
             raw_desc = item.get("description")
             if isinstance(raw_desc, str) and raw_desc.strip():
-                description = parse_html(raw_desc).text().strip()[:25_000] or None
+                description = job_text(raw_desc, inline="")[:25_000] or None
 
         raw: dict[str, Any] = {}
         if seniority:
