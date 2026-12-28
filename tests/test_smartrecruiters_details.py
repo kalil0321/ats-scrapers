@@ -305,3 +305,40 @@ def test_an_inactive_answer_that_does_not_name_the_job_is_not_closed(httpx_mock,
     assert not isinstance(excinfo.value, PostingClosedError)
     assert excinfo.value.status_code == 200
     assert excinfo.value.body is not None
+
+
+@pytest.mark.parametrize("target, valid", [
+    (f"https://jobs.smartrecruiters.com/SmartRecruiters/{LIVE_ID}-engineer", True),
+    (f"https://jobs.smartrecruiters.com/smartrecruiters/{LIVE_ID}/", True),
+    (f"https://jobs.smartrecruiters.com/smartrecruiters/{CLOSED_ID}-former-title", False),
+    (f"https://jobs.smartrecruiters.com/other/{LIVE_ID}", False),
+    (f"https://jobs.smartrecruiters.com/smartrecruiters/{LIVE_ID}/apply", False),
+    (f"https://example.org/smartrecruiters/{LIVE_ID}", False),
+    ("https://jobs.smartrecruiters.com/smartrecruiters/abc", False),
+    (None, False),
+    ([], False),
+])
+def test_closed_posting_keeps_only_a_distinct_same_board_target(httpx_mock, target, valid) -> None:
+    payload = {**json.loads(_fixture("closed_posting.json")), "postingUrl": target}
+    httpx_mock.add_response(url=f"{API}/{CLOSED_ID}", json=payload)
+    with pytest.raises(PostingClosedError, match="active: false") as caught:
+        SmartRecruitersScraper("smartrecruiters").get_details(_job(CLOSED_ID))
+    expected = f"https://jobs.smartrecruiters.com/smartrecruiters/{LIVE_ID}" if valid else None
+    assert caught.value.replacement_url == expected
+    assert len(httpx_mock.get_requests()) == 1
+
+
+@pytest.mark.parametrize("new_id", [CLOSED_ID, LIVE_ID])
+def test_readable_posting_can_point_to_another_id_without_changing_status(httpx_mock, new_id) -> None:
+    base = "https://jobs.smartrecruiters.com/smartrecruiters/"
+    payload = {"id": LIVE_ID, "name": "Engineer", "active": True, "postingUrl": base + new_id}
+    httpx_mock.add_response(url=f"{API}/{LIVE_ID}", json=payload)
+    job = _job(raw={"replacement_url": base + "123", "other": True})
+    before = job.model_dump()
+    read = SmartRecruitersScraper("smartrecruiters").get_details(job)
+    assert read.ats_id == LIVE_ID
+    assert read.url == job.url
+    assert read.raw is not None and read.raw["other"] is True
+    assert read.raw.get("replacement_url") == (base + new_id if new_id != LIVE_ID else None)
+    assert job.model_dump() == before
+    assert len(httpx_mock.get_requests()) == 1

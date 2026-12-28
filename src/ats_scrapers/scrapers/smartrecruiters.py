@@ -149,7 +149,7 @@ class SmartRecruitersScraper(BaseScraper):
 
         async def run() -> dict[str, Any]:
             async with self.make_fetcher(retries=1) as fetch:
-                return await _detail_payload(fetch, url, posting_id)
+                return await _detail_payload(fetch, url, posting_id, self.company_slug)
 
         detail = self._run_sync(run())
         try:
@@ -162,7 +162,14 @@ class SmartRecruitersScraper(BaseScraper):
                 url=url,
                 body=json.dumps(detail)[:2048],
             ) from exc
-        return with_known(read, job)
+        # An old ID can still serve its description while pointing to a
+        # different posting. Keep that evidence separate from its status.
+        result = with_known(read, job)
+        if target := _replacement_url(detail.get("postingUrl"), self.company_slug, posting_id):
+            result.raw = {**(result.raw or {}), "replacement_url": target}
+        elif result.raw and "replacement_url" in result.raw:
+            result.raw = {k: v for k, v in result.raw.items() if k != "replacement_url"} or None
+        return result
 
     async def afetch(self) -> list[Job]:
         url = API_TEMPLATE.format(slug=self.company_slug)
@@ -210,7 +217,7 @@ class SmartRecruitersScraper(BaseScraper):
         url = DETAIL_TEMPLATE.format(slug=self.company_slug, id=job.ats_id)
         async with sem:
             try:
-                data = await _detail_payload(fetch, url, job.ats_id)
+                data = await _detail_payload(fetch, url, job.ats_id, self.company_slug)
             except (DetailFetchError, PostingClosedError):
                 return
         _apply_detail_to_job(job, data)
@@ -290,7 +297,19 @@ class SmartRecruitersScraper(BaseScraper):
         )
 
 
-async def _detail_payload(fetch: Fetcher, url: str, posting_id: str) -> dict[str, Any]:
+def _replacement_url(value: object, board: str, posting_id: str) -> str | None:
+    """Only trust another posting on the requested board, never follow the link."""
+    if not isinstance(value, str):
+        return None
+    match = re.fullmatch(
+        r"https://jobs\.smartrecruiters\.com/([\w.-]+)/([0-9]+)(?:-[^/?#\s]+)?/?", value, re.ASCII
+    )
+    if not match or match[1] in {".", ".."} or match[1].lower() != board.lower() or match[2] == posting_id:
+        return None
+    return f"https://jobs.smartrecruiters.com/{match[1].lower()}/{match[2]}"
+
+
+async def _detail_payload(fetch: Fetcher, url: str, posting_id: str, board: str) -> dict[str, Any]:
     """The payload of posting ``posting_id``; :class:`PostingClosedError` when
     it says ``"active": false``, :class:`DetailFetchError` for any other answer.
 
@@ -319,7 +338,9 @@ async def _detail_payload(fetch: Fetcher, url: str, posting_id: str) -> dict[str
             "SmartRecruiters", url, response, reason="a posting that does not name it"
         )
     if data.get("active") is False:
-        raise PostingClosedError(f"SmartRecruiters posting {url} is closed (active: false)")
+        closed = PostingClosedError(f"SmartRecruiters posting {url} is closed (active: false)")
+        closed.replacement_url = _replacement_url(data.get("postingUrl"), board, posting_id)
+        raise closed
     return data
 
 
