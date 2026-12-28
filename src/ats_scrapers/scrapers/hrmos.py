@@ -27,6 +27,7 @@ import httpx
 
 from ats_scrapers.exceptions import DetailFetchError, ScraperError
 from ats_scrapers.models import ATSType, EmploymentType, Job
+from ats_scrapers.scrapers._bs4 import text_lines
 from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
 from ats_scrapers.scrapers._posting_detail import job_posting
 from ats_scrapers.scrapers._slug import require_host_label
@@ -148,7 +149,7 @@ class HrmosScraper(BaseScraper):
             if not isinstance(title, str) or not title.strip():
                 raise response_error("HRMOS", url, response, reason="a page without the job")
             text = posting.get("description")
-            description = _parse_html(text).get_text("\n", strip=True) if isinstance(text, str) else ""
+            description = text_lines(_parse_html(text)) if isinstance(text, str) else ""
         except DetailFetchError:
             raise
         except Exception as exc:
@@ -251,7 +252,7 @@ class HrmosScraper(BaseScraper):
         )
         description_node = card.select_one(".pg-list-cassette-body")
         description = (
-            description_node.get_text("\n", strip=True)[:25_000]
+            text_lines(description_node)[:25_000]
             if self.include_descriptions and description_node is not None
             else None
         )

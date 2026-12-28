@@ -20,6 +20,7 @@ from pydantic import HttpUrl
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType, EmploymentType, Job
+from ats_scrapers.scrapers._bs4 import text_lines
 from ats_scrapers.scrapers._slug import require_host_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -490,7 +491,7 @@ def _parse_detail(
         return
     body = soup.select_one("div.xiangqingtext, div.zwlbbm")
     if body is not None:
-        text = body.get_text("\n", strip=True)
+        text = text_lines(body)
         text = re.sub(r"\n{3,}", "\n\n", text).strip()
         row.description = text or None
 

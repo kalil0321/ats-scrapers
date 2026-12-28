@@ -13,6 +13,7 @@ from ats_scrapers.exceptions import ScraperError
 
 if TYPE_CHECKING:
     from bs4 import BeautifulSoup
+    from bs4.element import PageElement, Tag
 
 
 def bs4_soup(html: str, *, scraper: str) -> BeautifulSoup:
@@ -26,3 +27,43 @@ def bs4_soup(html: str, *, scraper: str) -> BeautifulSoup:
             "install `ats-scrapers[scrapers]`"
         ) from exc
     return BeautifulSoup(html, "html.parser")
+
+
+# Tags a browser renders within a line: a word split across them shows as one word.
+_INLINE = frozenset({
+    "a", "abbr", "b", "bdi", "bdo", "big", "cite", "code", "data", "del", "dfn", "em", "font", "i", "ins", "kbd",
+    "mark", "nobr", "q", "s", "samp", "small", "span", "strike", "strong", "sub", "sup", "time", "tt", "u", "var",
+})
+
+
+def text_lines(node: Tag) -> str:
+    """``node.get_text("\\n", strip=True)``, with a word that inline tags split
+    kept whole: ``<strong>B</strong>etter`` is ``Better``, not ``B`` and
+    ``etter`` on two lines."""
+    lines: list[str] = []
+    previous: PageElement | None = None
+    for string in node.strings:
+        if previous is not None and lines and lines[-1][-1:].isalpha() and string[:1].islower() and _inline_between(previous, string):
+            lines[-1] += string
+        else:
+            lines.append(string)
+        previous = string
+    return "\n".join(part for line in lines if (part := line.strip()))
+
+
+def _inline_between(first: PageElement, second: PageElement) -> bool:
+    """Whether only inline tags open or close between two strings, in document order."""
+    from bs4 import Tag
+
+    around_second = {id(parent) for parent in second.parents}
+    for parent in first.parents:
+        if id(parent) in around_second:
+            break
+        if parent.name not in _INLINE:
+            return False
+    for element in first.next_elements:
+        if element is second:
+            return True
+        if isinstance(element, Tag) and element.name not in _INLINE:
+            return False
+    return False

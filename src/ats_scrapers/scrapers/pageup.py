@@ -17,6 +17,7 @@ from pydantic import HttpUrl, ValidationError
 
 from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType, EmploymentType, Job
+from ats_scrapers.scrapers._bs4 import text_lines
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -431,7 +432,7 @@ class PageUpScraper(BaseScraper):
             summary = _clean_text(_feed_text(item, "description"))
             body_html = _feed_text(item, f"{_FEED_NS}description")
             body = (
-                _clean_text(_parse_html(body_html).get_text("\n", strip=True))
+                _clean_text(text_lines(_parse_html(body_html)))
                 if body_html
                 else ""
             )
@@ -620,7 +621,7 @@ def _apply_detail(job: Job, html_text: str) -> None:
     ):
         node.decompose()
     job.description = _clean_text(
-        description.get_text("\n", strip=True)
+        text_lines(description)
     )[:25_000] or None
 
 

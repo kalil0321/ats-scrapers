@@ -32,7 +32,7 @@ from urllib.parse import quote, urlparse
 
 from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
 from ats_scrapers.models import ATSType, EmploymentType, Job
-from ats_scrapers.scrapers._bs4 import bs4_soup
+from ats_scrapers.scrapers._bs4 import bs4_soup, text_lines
 from ats_scrapers.scrapers._details import (
     detail_request,
     response_error,
@@ -997,7 +997,7 @@ def _clean_fragment(value: str | None) -> str | None:
     # The parser decodes entities itself. Decoding them first would turn
     # escaped text such as ``&lt;hr@example.org&gt;`` into a tag, which the
     # parser then drops.
-    text = bs4_soup(value, scraper="AppliTrack").get_text("\n", strip=True)
+    text = text_lines(bs4_soup(value, scraper="AppliTrack"))
     text = "\n".join(
         _SPACE_RE.sub(" ", line).strip()
         for line in text.splitlines()

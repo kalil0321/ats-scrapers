@@ -27,6 +27,7 @@ from urllib.parse import urljoin, urlparse
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType, EmploymentType, Job, SalaryPeriod
+from ats_scrapers.scrapers._bs4 import text_lines
 from ats_scrapers.scrapers._skill_tags import skill_tags
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -561,5 +562,5 @@ def _html_to_text(value: object) -> str | None:
             "Keka scraper requires beautifulsoup4; "
             "install `ats-scrapers[scrapers]`"
         ) from exc
-    cleaned = BeautifulSoup(text, "html.parser").get_text("\n", strip=True)
+    cleaned = text_lines(BeautifulSoup(text, "html.parser"))
     return cleaned or None

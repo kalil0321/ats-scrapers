@@ -16,6 +16,7 @@ from pydantic import HttpUrl, ValidationError
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType, EmploymentType, Job, SalaryPeriod
+from ats_scrapers.scrapers._bs4 import text_lines
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -492,7 +493,7 @@ def _apply_detail(job: Job, html_text: str) -> None:
             if heading is not None:
                 heading.decompose()
             job.description = _clean_text(
-                container.get_text("\n", strip=True)
+                text_lines(container)
             )[:25_000] or None
 
 
@@ -648,7 +649,7 @@ def _parse_date(value: str) -> datetime | None:
 
 
 def _html_to_text(value: str) -> str:
-    return _clean_text(_parse_html(value).get_text("\n", strip=True))
+    return _clean_text(text_lines(_parse_html(value)))
 
 
 def _clean_text(value: str) -> str:

@@ -35,6 +35,7 @@ import httpx
 
 from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._bs4 import text_lines
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -322,7 +323,7 @@ def _collect_section_body(heading_node) -> str:
             # would mean we picked up multiple sections in one ancestor).
             other_h3 = [h for h in node.find_all("h3", recursive=True) if h is not heading_node]
             if not other_h3:
-                text = node.get_text(separator="\n", strip=True)
+                text = text_lines(node)
                 # Strip the heading itself from the start
                 heading_text = heading_node.get_text(strip=True)
                 if text.startswith(heading_text):
@@ -335,7 +336,7 @@ def _collect_section_body(heading_node) -> str:
         if getattr(sib, "name", None) == "h3":
             break
         if hasattr(sib, "get_text"):
-            t = sib.get_text(separator="\n", strip=True)
+            t = text_lines(sib)
             if t:
                 parts.append(t)
     return "\n".join(parts).strip()

@@ -36,6 +36,7 @@ from ats_scrapers.exceptions import (
     ScraperError,
 )
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._bs4 import text_lines
 from ats_scrapers.scrapers._details import (
     detail_request,
     is_challenge,
@@ -449,7 +450,7 @@ def _extract_description(html: str) -> str | None:
     block = soup.find(class_=_DESC_CLASS_RE)
     if block is None:
         return None
-    text = block.get_text(separator="\n", strip=True)
+    text = text_lines(block)
     text = html_mod.unescape(text)
     return re.sub(r"\n{3,}", "\n\n", text).strip() or None
 
@@ -490,7 +491,7 @@ def _html_text(fragment: str) -> str:
         from bs4 import BeautifulSoup
     except ImportError:  # pragma: no cover
         return _TAG_RE.sub(" ", fragment).strip()
-    text = BeautifulSoup(fragment, "html.parser").get_text(separator="\n", strip=True)
+    text = text_lines(BeautifulSoup(fragment, "html.parser"))
     return re.sub(r"\n{3,}", "\n\n", html_mod.unescape(text)).strip()
 
 

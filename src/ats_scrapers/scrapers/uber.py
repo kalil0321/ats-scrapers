@@ -17,6 +17,7 @@ from pydantic import HttpUrl
 
 from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType, EmploymentType, Job, SalaryPeriod
+from ats_scrapers.scrapers._bs4 import text_lines
 from ats_scrapers.scrapers._engagement import engagement_from_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -293,7 +294,7 @@ def _html_to_text(value: Any) -> str | None:
         raise ScraperError(
             "Uber scraping requires beautifulsoup4; install ats-scrapers[scrapers]"
         ) from exc
-    return BeautifulSoup(raw, "html.parser").get_text("\n", strip=True)[:25_000] or None
+    return text_lines(BeautifulSoup(raw, "html.parser"))[:25_000] or None
 
 
 def _parse_iso(value: Any) -> datetime | None:

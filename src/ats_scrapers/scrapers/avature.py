@@ -81,6 +81,7 @@ from ats_scrapers.fetch import (
     uses_proxy,
 )
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._bs4 import text_lines
 from ats_scrapers.scrapers._posting_detail import body_text, job_posting
 from ats_scrapers.scrapers._slug import require_host_label, require_http_url
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -2276,7 +2277,7 @@ def _portal_body(soup: Any, fields: dict[str, str]) -> list[str]:
         if not rows:
             if block.find(class_=_BLOCK) is None:
                 content = block.find("div", class_="article__content") or block
-                text = content.get_text(separator="\n", strip=True)
+                text = text_lines(content)
                 if len(text) > 100:
                     parts.append(text)
             continue
@@ -2302,7 +2303,7 @@ def _read_field(row: Any) -> _Field:
     if value_el is None:
         # An unlabelled row may hold its text without a value element.
         value_el = None if label else row
-    text = value_el.get_text(separator="\n", strip=True) if value_el is not None else ""
+    text = text_lines(value_el) if value_el is not None else ""
     flat = re.sub(r"\s+", " ", value_el.get_text(" ", strip=True)) if value_el is not None else ""
     return _Field(
         label=label,
@@ -2321,7 +2322,7 @@ def _classic_body(soup: Any) -> list[str]:
     under its heading when it has one."""
     parts: list[str] = []
     for section in _outermost(soup.find_all(_is_classic_body)):
-        text = section.get_text(separator="\n", strip=True)
+        text = text_lines(section)
         if not text:
             continue
         heading = section.find_previous_sibling(["h2", "h3", "h4"])
@@ -2345,7 +2346,7 @@ def _section_body(soup: Any) -> list[str]:
     parts: list[str] = []
     for section in soup.find_all("div", class_="infoSection"):
         content = section.find("div", class_="infoDes")
-        text = content.get_text(separator="\n", strip=True) if content is not None else ""
+        text = text_lines(content) if content is not None else ""
         if not text:
             continue
         heading = section.find("div", class_="infoTitle")
