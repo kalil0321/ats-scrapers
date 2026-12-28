@@ -9,7 +9,7 @@ posting that was deleted. The closed posting that answers 200 was recorded on
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -222,3 +222,29 @@ def test_get_description_of_a_closed_posting_is_none(httpx_mock) -> None:
     httpx_mock.add_response(url=CLOSED, status_code=410, text=_page("closed_410.html"))
 
     assert TeamtailorScraper("ssa").get_description(_job(CLOSED)) is None
+
+
+def test_description_read_keeps_page_date_over_feed_and_records_both(httpx_mock) -> None:
+    httpx_mock.add_response(url=LIVE, text=_page("live.html"))
+    job = _job()
+    job.posted_at = datetime(2026, 12, 4, tzinfo=UTC)
+    job.raw = {"existing": "kept"}
+
+    assert TeamtailorScraper("ssa").get_description(job)
+    assert job.posted_at == datetime(2026, 12, 11, tzinfo=timezone(timedelta(hours=1)))
+    assert job.raw == {
+        "existing": "kept",
+        "pubDate": "2026-12-04T00:00:00+00:00",
+        "datePosted": "2026-12-11T00:00:00+01:00",
+    }
+    assert len(httpx_mock.get_requests()) == 1
+
+
+def test_missing_page_date_leaves_feed_without_marking_it_confirmed(httpx_mock) -> None:
+    httpx_mock.add_response(url=LIVE, text=_page("live.html").replace("datePosted", "unknown"))
+    job = _job()
+    job.posted_at = datetime(2026, 12, 4, tzinfo=UTC)
+
+    assert TeamtailorScraper("ssa").get_description(job)
+    assert job.posted_at == datetime(2026, 12, 4, tzinfo=UTC)
+    assert "datePosted" not in (job.raw or {})

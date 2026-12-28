@@ -175,10 +175,20 @@ class TeamtailorScraper(BaseScraper):
         """The feed carries descriptions; a job without one is read again."""
         if job.description:
             return job.description
+        # Ask for the page's own date. get_details normally fills gaps
+        # from the caller, which would make a feed date look confirmed.
         try:
-            return self.get_details(job).description
+            read = self.get_details(job.model_copy(update={"posted_at": None}))
         except (DetailFetchError, PostingClosedError):
             return None
+        if read.posted_at is not None:
+            job.raw = {
+                **(job.raw or {}),
+                "pubDate": job.posted_at.isoformat() if job.posted_at else None,
+                "datePosted": read.posted_at.isoformat(),
+            }
+            job.posted_at = read.posted_at
+        return read.description
 
     def _apply_posting(self, job: Job, posting: dict[str, Any]) -> None:
         title = posting.get("title")
