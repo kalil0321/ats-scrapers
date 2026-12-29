@@ -4,6 +4,8 @@ import pytest
 from bs4 import BeautifulSoup
 
 from ats_scrapers.scrapers._bs4 import text_lines
+from ats_scrapers.scrapers.avature import _parse_detail
+from ats_scrapers.scrapers.google import _extract_full_description
 
 
 @pytest.mark.parametrize(
@@ -14,6 +16,7 @@ from ats_scrapers.scrapers._bs4 import text_lines
         ("<p>Skills:</p><p><span>A</span>bility to multitask</p>", "Skills:\nAbility to multitask"),
         ("<p>Experi<em>ence</em> required</p>", "Experience\nrequired"),
         ("<p>H<!-- note -->ello</p>", "Hello"),
+        ('<span style="display:inline">B</span>etter', "Better"),
     ],
 )
 def test_a_word_inline_tags_split_is_kept_whole(html: str, text: str) -> None:
@@ -25,6 +28,8 @@ def test_a_word_inline_tags_split_is_kept_whole(html: str, text: str) -> None:
     [
         "<p>A</p><p>bc</p>",
         "<div>A<p>bc</p></div>",
+        '<span style="display:block">Salary</span><span>negotiable</span>',
+        '<span>Salary</span><span style="color: red; DISPLAY: block !important">negotiable</span>',
         "<p>Klasse<br>B<br>erforderlich</p>",
         "<p>A<img src='x.png'>bc</p>",
         "<p><b>B</b> etter</p>",
@@ -42,3 +47,15 @@ def test_the_tree_is_left_as_it_is() -> None:
     soup = BeautifulSoup("<p><b>B</b>etter</p>", "html.parser")
     text_lines(soup)
     assert str(soup) == "<p><b>B</b>etter</p>"
+
+
+def test_avature_keeps_a_description_at_the_length_cutoff() -> None:
+    text = "Better together. Join our team to welcome visitors, answer phone calls and staff the reception desk."
+    assert len(text) == 100
+    page = f'<article class="article--details"><b>B</b>{text[1:]}</article>'
+    assert _parse_detail(page).description == text
+
+
+def test_google_joins_a_word_across_section_siblings() -> None:
+    page = "<h3>About the job</h3><b>B</b>etter<h3>Benefits</h3>"
+    assert _extract_full_description(page) == "Better"

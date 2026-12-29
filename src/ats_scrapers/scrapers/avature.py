@@ -2277,9 +2277,8 @@ def _portal_body(soup: Any, fields: dict[str, str]) -> list[str]:
         if not rows:
             if block.find(class_=_BLOCK) is None:
                 content = block.find("div", class_="article__content") or block
-                text = text_lines(content)
-                if len(text) > 100:
-                    parts.append(text)
+                if len(content.get_text("\n", strip=True)) > 100:
+                    parts.append(text_lines(content))
             continue
         fields.update({row.label: row.flat for row in rows if row.label and row.flat})
         shown = [row for row in rows if row.text and not row.hidden]

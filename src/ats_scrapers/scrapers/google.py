@@ -35,7 +35,7 @@ import httpx
 
 from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType, Job
-from ats_scrapers.scrapers._bs4 import text_lines
+from ats_scrapers.scrapers._bs4 import join_text_lines, text_lines
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -331,15 +331,12 @@ def _collect_section_body(heading_node) -> str:
                 return text
 
     # Strategy 2: walk following-siblings of the heading
-    parts: list[str] = []
+    strings = []
     for sib in heading_node.next_siblings:
         if getattr(sib, "name", None) == "h3":
             break
-        if hasattr(sib, "get_text"):
-            t = text_lines(sib)
-            if t:
-                parts.append(t)
-    return "\n".join(parts).strip()
+        strings.extend(sib.strings)
+    return join_text_lines(strings)
 
 
 def _meta_description(html: str) -> str | None:
