@@ -55,6 +55,7 @@ from ats_scrapers.exceptions import (
 )
 from ats_scrapers.fetch import client_options, cloak_options, cloak_request
 from ats_scrapers.models import ATSType, Job, primary_country
+from ats_scrapers.scrapers._bs4 import text_lines
 from ats_scrapers.scrapers._company_website import (
     jsonld_organization_url,
     with_company_website,
@@ -566,7 +567,7 @@ def _description_from_html(html_text: str) -> str | None:
     div = soup.find("div", class_="job_description")
     if div is None:
         return None
-    text = div.get_text(separator="\n", strip=True)
+    text = text_lines(div)
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     return text or None
 

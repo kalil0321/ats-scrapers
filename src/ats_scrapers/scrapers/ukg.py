@@ -17,6 +17,7 @@ from pydantic import HttpUrl
 
 from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
 from ats_scrapers.models import ATSType, Job, WorkplaceType
+from ats_scrapers.scrapers._bs4 import text_lines
 from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
 from ats_scrapers.scrapers._source_timestamp import source_timestamp
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -658,7 +659,7 @@ def _html_to_text(value: str) -> str:
             "UKG scraper requires beautifulsoup4; "
             "install `ats-scrapers[scrapers]`"
         ) from exc
-    text = BeautifulSoup(value, "html.parser").get_text("\n", strip=True)
+    text = text_lines(BeautifulSoup(value, "html.parser"))
     return re.sub(r"[ \t\r\f\v]+", " ", html.unescape(text)).strip()
 
 

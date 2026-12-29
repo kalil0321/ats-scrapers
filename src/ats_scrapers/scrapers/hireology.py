@@ -16,7 +16,7 @@ from urllib.parse import quote, unquote, urlparse
 
 from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType, EmploymentType, Job, SalaryPeriod
-from ats_scrapers.scrapers._bs4 import bs4_soup
+from ats_scrapers.scrapers._bs4 import bs4_soup, text_lines
 from ats_scrapers.scrapers._source_timestamp import source_timestamp
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -448,7 +448,7 @@ def _html_text(value: object) -> str | None:
     cleaned = _clean_text(value)
     if not cleaned:
         return None
-    return bs4_soup(cleaned, scraper="Hireology").get_text("\n", strip=True)
+    return text_lines(bs4_soup(cleaned, scraper="Hireology"))
 
 
 def _location(

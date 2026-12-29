@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._bs4 import text_lines
 from ats_scrapers.scrapers._slug import require_host_label
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -182,7 +183,7 @@ class HerpScraper(BaseScraper):
 
             summary_node = card.select_one(".requisition-list-card__text")
             summary = (
-                summary_node.get_text("\n", strip=True)[:25_000]
+                text_lines(summary_node)[:25_000]
                 if summary_node is not None
                 else None
             )
