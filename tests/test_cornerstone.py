@@ -12,8 +12,13 @@ import json
 
 import pytest
 
-from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
-from ats_scrapers.models import ATSType
+from ats_scrapers.exceptions import (
+    CompanyNotFoundError,
+    DetailFetchError,
+    PostingClosedError,
+    ScraperError,
+)
+from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers import CornerstoneScraper, ScraperRegistry
 
 CAREER_URL = "https://acme.csod.com/ux/ats/careersite/1/home?c=acme"
@@ -554,3 +559,106 @@ def test_malformed_json_raises_clean_error(httpx_mock) -> None:
     httpx_mock.add_response(url=API_URL, text="<html>not json</html>")
     with pytest.raises(ScraperError, match="malformed JSON"):
         CornerstoneScraper("acme").fetch()
+
+
+# --- A posting's own read ----------------------------------------------------
+
+JOB_URL = "https://acme.csod.com/ux/ats/careersite/1/home/requisition/100?c=acme"
+_DETAILS = "https://acme.csod.com/services/x/job-requisition/v2/requisitions/100/jobDetails?cultureId="
+
+
+def _posting(text: str | None = "<p>Pay &amp; perks:</p><ul><li>Bonus</li><li>Car</li></ul>", **fields) -> dict:
+    return {"status": 0, "data": {
+        "displayTitle": "Engineer", "externalDescription": text, "requisitionStatusId": 2, **fields,
+    }}
+
+
+def _listed(description: str | None = "Pay perks: Bonus Car", url: str = JOB_URL) -> Job:
+    return Job(
+        url=url, title="Engineer", company="Acme", ats_type=ATSType.CORNERSTONE, ats_id="100",
+        description=description,
+    )
+
+
+def test_details_keep_the_layout_of_the_text(httpx_mock) -> None:
+    httpx_mock.add_response(url=CAREER_URL, text=_site_html_with_culture(2, "en-GB"))
+    httpx_mock.add_response(url=f"{_DETAILS}2", json=_posting())
+    job = _listed()
+
+    read = CornerstoneScraper("acme").get_details(job)
+
+    assert read.description == "Pay & perks:\n\n* Bonus\n* Car"
+    assert job.description == "Pay perks: Bonus Car"
+    assert read.model_copy(update={"description": job.description}) == job
+
+
+def test_description_uses_the_token_of_the_listing(httpx_mock) -> None:
+    httpx_mock.add_response(url=CAREER_URL, text=_site_html())
+    httpx_mock.add_response(url=API_URL, json=_search_response([_req()], total=1))
+    httpx_mock.add_response(url=f"{_DETAILS}1", json=_posting())
+    scraper = CornerstoneScraper("acme")
+    (job,) = scraper.fetch()
+
+    assert scraper.get_description(job) == "Build it."
+    job.description = None
+    assert scraper.get_description(job) == "Pay & perks:\n\n* Bonus\n* Car"
+    assert httpx_mock.get_requests()[-1].headers["Authorization"] == "Bearer tok-abc-123"
+
+
+def test_an_expired_token_is_renewed_once(httpx_mock) -> None:
+    httpx_mock.add_response(url=CAREER_URL, text=_site_html("old"))
+    httpx_mock.add_response(url=f"{_DETAILS}1", status_code=401)
+    httpx_mock.add_response(url=CAREER_URL, text=_site_html("new"))
+    httpx_mock.add_response(url=f"{_DETAILS}1", json=_posting("<p>One</p><p>Two</p>"))
+
+    assert CornerstoneScraper("acme").get_description(_listed(None)) == "One\n\nTwo"
+    assert httpx_mock.get_requests()[-1].headers["Authorization"] == "Bearer new"
+
+
+def test_a_title_unfilled_in_the_sites_culture_is_read_in_us_english(httpx_mock) -> None:
+    httpx_mock.add_response(url=CAREER_URL, text=_site_html_with_culture(2, "en-GB"))
+    httpx_mock.add_response(url=f"{_DETAILS}2", json=_posting("x", displayTitle="<<ENTER DISPLAY JOB TITLE>>"))
+    httpx_mock.add_response(url=f"{_DETAILS}1", json=_posting("<p>English</p>"))
+
+    assert CornerstoneScraper("acme").get_description(_listed(None)) == "English"
+
+
+@pytest.mark.parametrize("answer", [
+    {"status_code": 404, "json": {"status": 2, "error": {"code": 40}}},
+    {"status_code": 401},
+    {"text": "<html>"},
+    {"json": {"status": 0, "data": None}},
+    {"json": _posting(requisitionStatusId=4)},
+])
+def test_an_answer_that_is_not_the_posting_raises(httpx_mock, answer: dict) -> None:
+    httpx_mock.add_response(url=CAREER_URL, text=_site_html(), is_reusable=True)
+    httpx_mock.add_response(url=f"{_DETAILS}1", **answer, is_reusable=True)
+    scraper = CornerstoneScraper("acme")
+
+    with pytest.raises(DetailFetchError):
+        scraper.get_details(_listed())
+    assert scraper.get_description(_listed(None)) is None
+
+
+def test_a_closed_posting_says_so(httpx_mock) -> None:
+    httpx_mock.add_response(url=CAREER_URL, text=_site_html())
+    httpx_mock.add_response(url=f"{_DETAILS}1", json=_posting(requisitionStatusId=3), is_reusable=True)
+    scraper = CornerstoneScraper("acme")
+
+    with pytest.raises(PostingClosedError):
+        scraper.get_details(_listed())
+    assert scraper.get_description(_listed(None)) is None
+
+
+def test_a_job_of_another_site_is_not_asked_here() -> None:
+    other = _listed(url=JOB_URL.replace("acme.csod", "other.csod"))
+    with pytest.raises(DetailFetchError, match="not a posting of"):
+        CornerstoneScraper("acme").get_details(other)
+
+
+def test_a_posting_without_text_leaves_the_job_as_it_was(httpx_mock) -> None:
+    httpx_mock.add_response(url=CAREER_URL, text=_site_html())
+    httpx_mock.add_response(url=f"{_DETAILS}1", json=_posting(None))
+    job = _listed()
+
+    assert CornerstoneScraper("acme").get_details(job) == job
