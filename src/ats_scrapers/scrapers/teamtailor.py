@@ -181,13 +181,16 @@ class TeamtailorScraper(BaseScraper):
             read = self.get_details(job.model_copy(update={"posted_at": None}))
         except (DetailFetchError, PostingClosedError):
             return None
+        raw = dict(job.raw or {})
         if read.posted_at is not None:
-            job.raw = {
-                **(job.raw or {}),
-                "pubDate": job.posted_at.isoformat() if job.posted_at else None,
-                "datePosted": read.posted_at.isoformat(),
-            }
+            raw.setdefault("pubDate", job.posted_at.isoformat() if job.posted_at else None)
+            raw["datePosted"] = read.posted_at.isoformat()
+            job.raw = raw
             job.posted_at = read.posted_at
+        elif "datePosted" in raw:
+            del raw["datePosted"]
+            job.raw = raw
+            job.posted_at = _parse_iso(raw.get("pubDate"))
         return read.description
 
     def _apply_posting(self, job: Job, posting: dict[str, Any]) -> None:

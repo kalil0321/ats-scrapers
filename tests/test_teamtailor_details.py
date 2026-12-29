@@ -248,3 +248,36 @@ def test_missing_page_date_leaves_feed_without_marking_it_confirmed(httpx_mock) 
     assert TeamtailorScraper("ssa").get_description(job)
     assert job.posted_at == datetime(2026, 12, 4, tzinfo=UTC)
     assert "datePosted" not in (job.raw or {})
+
+
+def test_repeated_description_read_preserves_feed_date(httpx_mock) -> None:
+    scraper = TeamtailorScraper("ssa")
+    job = _job()
+    job.posted_at = datetime(2026, 12, 4, tzinfo=UTC)
+
+    for _ in range(2):
+        httpx_mock.add_response(url=LIVE, text=_page("live.html"))
+        assert scraper.get_description(job)
+        assert job.raw == {
+            "pubDate": "2026-12-04T00:00:00+00:00",
+            "datePosted": "2026-12-11T00:00:00+01:00",
+        }
+
+
+@pytest.mark.parametrize("feed_date", [datetime(2026, 12, 4, tzinfo=UTC), None])
+def test_undated_reread_clears_page_date(httpx_mock, feed_date: datetime | None) -> None:
+    scraper = TeamtailorScraper("ssa")
+    job = _job()
+    job.posted_at = feed_date
+    job.raw = {"existing": "kept"}
+    httpx_mock.add_response(url=LIVE, text=_page("live.html"))
+    assert scraper.get_description(job)
+    assert job.raw and "datePosted" in job.raw
+
+    assert job.ats_id
+    undated = _page("live_without_jobposting.html").replace("8644052", job.ats_id)
+    httpx_mock.add_response(url=LIVE, text=undated)
+    assert scraper.get_description(job) is None
+    assert job.posted_at == feed_date
+    assert "datePosted" not in job.raw
+    assert job.raw["existing"] == "kept"
