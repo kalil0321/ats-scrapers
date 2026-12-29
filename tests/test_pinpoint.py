@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
@@ -341,3 +342,69 @@ def test_engagement_from_combined_code(code, expected):
     job = PinpointScraper("acme")._parse_posting(_posting(employment=code))
     assert job.engagement_type == expected
     assert job.raw["employment_type"] == code
+
+
+POSTING = "https://acme.pinpointhq.com/en/postings/12345678-1234-1234-1234-012345678901"
+
+
+def test_website_lookup_is_opt_in_even_for_a_posting_on_this_board(httpx_mock):
+    httpx_mock.add_response(url=URL, json={"data": [{**_posting(), "url": POSTING}]})
+    [job] = PinpointScraper("acme").fetch()
+    assert job.company_website is None
+    assert [str(r.url) for r in httpx_mock.get_requests()] == [URL]
+
+
+def test_only_the_requested_posting_supplies_the_boards_website(httpx_mock):
+    rows = [{**_posting(pid="1"), "url": POSTING + "?source=test"},
+            {**_posting(pid="2"), "url": POSTING[:-1] + "2"}]
+    httpx_mock.add_response(url=URL, json={"data": rows})
+    html = """<script type="application/ld+json">{"@graph":[
+        {"@type":"Organization","url":"https://publisher.com"},
+        {"@type":"JobPosting","identifier":{"@type":"PropertyValue","value":"12345678-1234-1234-1234-012345678902"},
+         "hiringOrganization":{"url":"https://other.org"}},
+        {"@type":"JobPosting","identifier":{"@type":"PropertyValue","value":"12345678-1234-1234-1234-012345678901"},
+         "hiringOrganization":{"url":"https://acme.co.uk"}}
+    ]}</script>"""
+    httpx_mock.add_response(url=POSTING, text=html, match_headers={"Accept": "text/html"})
+
+    jobs = PinpointScraper("acme", fetch_company_website=True).fetch()
+
+    assert [str(r.url) for r in httpx_mock.get_requests()] == [URL, POSTING]
+    assert [str(job.company_website) for job in jobs] == ["https://acme.co.uk/"] * 2
+
+
+@pytest.mark.parametrize("answer", [
+    {"status_code": 404}, {"status_code": 429}, {"status_code": 503},
+    {"status_code": 302, "headers": {"Location": "https://elsewhere.com/"}},
+    {"text": '<script type="application/ld+json">{"@type":"Organization","url":"other.org"}</script>'},
+    {"text": '<script type="application/ld+json">{"@type":"JobPosting","hiringOrganization":{"url":"other.org"}}</script>'},
+    {"text": """<script type="application/ld+json">{"@type":"JobPosting",
+        "identifier":{"@type":"PropertyValue","value":"12345678-1234-1234-1234-012345678902"},
+        "hiringOrganization":{"url":"other.org"}}</script>"""},
+    {"text": '<script type="application/ld+json">{broken</script>'},
+])
+def test_a_failed_posting_keeps_the_listing_and_never_tries_another(httpx_mock, answer):
+    rows = [{**_posting(pid=str(i)), "url": POSTING[:-1] + str(i)} for i in (1, 2)]
+    httpx_mock.add_response(url=URL, json={"data": rows})
+    httpx_mock.add_response(url=POSTING, **answer)
+    jobs = PinpointScraper("acme", fetch_company_website=True).fetch()
+    assert [job.company_website for job in jobs] == [None, None]
+    assert [str(r.url) for r in httpx_mock.get_requests()] == [URL, POSTING]
+
+
+def test_no_website_request_off_the_current_tenant_or_outside_a_posting(httpx_mock):
+    rows = [{**_posting(pid="1"), "url": POSTING.replace("acme.", "other.")},
+            {**_posting(pid="2"), "url": POSTING.replace("/postings/", "/jobs/")}]
+    httpx_mock.add_response(url=URL, json={"data": rows})
+    assert len(PinpointScraper("acme", fetch_company_website=True).fetch()) == 2
+    assert [str(r.url) for r in httpx_mock.get_requests()] == [URL]
+
+
+def test_optional_website_timeout_is_not_retried(httpx_mock):
+    httpx_mock.add_response(url=URL, json={"data": [{**_posting(), "url": POSTING}]})
+    httpx_mock.add_exception(httpx.ReadTimeout("timed out"), url=POSTING, is_reusable=True)
+
+    [job] = PinpointScraper("acme", fetch_company_website=True).fetch()
+
+    assert job.company_website is None
+    assert [str(r.url) for r in httpx_mock.get_requests()] == [URL, POSTING]

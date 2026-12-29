@@ -53,6 +53,10 @@ def test_a_website_is_kept(value: str, expected: str) -> None:
         "javascript:void(0)",
         "https://https://acme.com",
         # An ATS, its hosted career sites, job boards, profiles and shorteners.
+        "https://recruiter.careerstructure.com/profile/demo",
+        "https://recruiter.cwjobs.co.uk/profile/demo",
+        "https://recruiter.jobsite.co.uk/profile/demo",
+        "https://recruiter.retailchoice.com/profile/demo",
         "https://cadent.icims.com",
         "https://jobs.ashbyhq.com/acme",
         "https://boards.greenhouse.io/acme",

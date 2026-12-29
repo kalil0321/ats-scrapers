@@ -161,6 +161,7 @@ def test_a_refusal_is_waited_out_then_goes_out_through_the_next_address(
 ) -> None:
     waits = _waits(monkeypatch)
     monkeypatch.setattr(manatal_module, "REFUSAL_WAIT_SECONDS", REFUSAL_WAIT_SECONDS)
+    monkeypatch.setattr(manatal_module, "PAGE_PAUSE_SECONDS", 0.5)
     scraper = ManatalScraper("acme", proxy="http://a.test:1")
     scraper.retry_routes = ["http://b.test:1", ""]
     fetchers = _routed(scraper, monkeypatch)
@@ -179,7 +180,7 @@ def test_a_refusal_is_waited_out_then_goes_out_through_the_next_address(
     assert len(scraper.fetch()) == 1
     # The request after stays on the address that answered.
     assert sent == ["http://a.test:1", "http://b.test:1", "http://b.test:1"]
-    assert waits == [REFUSAL_WAIT_SECONDS]
+    assert waits == [REFUSAL_WAIT_SECONDS, 0.5]
 
 
 def test_refusals_take_the_addresses_in_turn_until_they_run_out(
@@ -288,3 +289,74 @@ def test_slug_forms(slug: str, expected: str) -> None:
 def test_an_unusable_slug_is_refused(slug: str) -> None:
     with pytest.raises(ScraperError, match=r"needs a careers-page\.com page"):
         ManatalScraper(slug)
+
+
+@pytest.mark.parametrize("fetch_site", [True, False])
+def test_an_organisation_already_read_supplies_the_website(httpx_mock, monkeypatch, fetch_site):
+    waits = _waits(monkeypatch)
+    monkeypatch.setattr(manatal_module, "PAGE_PAUSE_SECONDS", 0.5)
+    httpx_mock.add_response(url=ORG, json={"name": "Acme", "website": "acme.co.uk"})
+    httpx_mock.add_response(url=JOBS, json=_page([_job("A"), _job("B")]))
+
+    jobs = ManatalScraper("acme", fetch_company_website=fetch_site).fetch()
+
+    assert [str(r.url) for r in httpx_mock.get_requests()] == [ORG, JOBS]
+    assert waits == [0.5]
+    assert [str(j.company_website) for j in jobs] == ["https://acme.co.uk/"] * 2
+
+
+def test_website_lookup_once_after_the_last_page_keeps_the_catalogue_name(httpx_mock, monkeypatch):
+    waits = _waits(monkeypatch)
+    monkeypatch.setattr(manatal_module, "PAGE_PAUSE_SECONDS", 0.5)
+    second = f"{API}/jobs/?page=2&page_size=20"
+    httpx_mock.add_response(url=JOBS, json=_page([_job("A")], second))
+    httpx_mock.add_response(url=second, json=_page([_job("B")]))
+    httpx_mock.add_response(url=ORG, json={"name": "Old Name", "website": "https://acme.com"})
+
+    jobs = ManatalScraper("acme", company_name="Acme", fetch_company_website=True).fetch()
+
+    assert [str(r.url) for r in httpx_mock.get_requests()] == [JOBS, second, ORG]
+    assert waits == [0.5, 0.5]
+    assert [(j.company, str(j.company_website)) for j in jobs] == [("Acme", "https://acme.com/")] * 2
+
+
+@pytest.mark.parametrize("answer", [
+    {"json": {"website": "https://www.careers-page.com/acme"}}, {"json": {"website": ""}},
+    {"json": []}, {"text": "not JSON"}, {"status_code": 403}, {"status_code": 429}, {"status_code": 500},
+])
+def test_an_unavailable_website_keeps_the_jobs_without_retrying(httpx_mock, answer):
+    httpx_mock.add_response(url=JOBS, json=_page([_job()]))
+    httpx_mock.add_response(url=ORG, **answer)
+    [job] = ManatalScraper("acme", company_name="Acme", fetch_company_website=True).fetch()
+    assert job.company_website is None
+    assert [str(r.url) for r in httpx_mock.get_requests()] == [JOBS, ORG]
+
+
+def test_an_empty_catalogue_board_needs_no_website(httpx_mock):
+    httpx_mock.add_response(url=JOBS, json=_page([]))
+    assert not ManatalScraper("acme", company_name="Acme", fetch_company_website=True).fetch()
+
+
+@pytest.mark.parametrize("company_name", ["Acme", None])
+def test_another_organisation_cannot_supply_the_website(httpx_mock, company_name):
+    other = ORG.replace("/acme/", "/other/")
+    httpx_mock.add_response(url=ORG, status_code=302, headers={"Location": other})
+    httpx_mock.add_response(url=other, json={"name": "Other", "website": "other.org"}, is_optional=True)
+    httpx_mock.add_response(url=JOBS, json=_page([_job()]))
+
+    [job] = ManatalScraper("acme", company_name=company_name, fetch_company_website=True).fetch()
+
+    assert job.company_website is None
+    assert job.company == (company_name or "acme")
+    if company_name:
+        assert [str(r.url) for r in httpx_mock.get_requests()] == [JOBS, ORG]
+
+
+def test_optional_website_timeout_is_not_retried(httpx_mock):
+    httpx_mock.add_response(url=JOBS, json=_page([_job()]))
+    httpx_mock.add_exception(httpx.ReadTimeout("timed out"), url=ORG, is_reusable=True)
+
+    [job] = ManatalScraper("acme", company_name="Acme", fetch_company_website=True).fetch()
+
+    assert job.company_website is None
+    assert [str(r.url) for r in httpx_mock.get_requests()] == [JOBS, ORG]
