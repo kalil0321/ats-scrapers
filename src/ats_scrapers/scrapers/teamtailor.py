@@ -38,7 +38,7 @@ from xml.etree import ElementTree as ET
 import httpx
 
 from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
-from ats_scrapers.models import ATSType, Job
+from ats_scrapers.models import ATSType, Job, WorkplaceType
 from ats_scrapers.scrapers._details import (
     detail_request,
     response_error,
@@ -251,6 +251,7 @@ class TeamtailorScraper(BaseScraper):
             ats_id=ats_id,
             location=_format_location(item),
             is_remote=_extract_remote(item),
+            workplace_type=_WORKPLACES.get((item.findtext("remoteStatus") or "").strip().lower()),
             department=dept or None,
             posted_at=_parse_pubdate(item.findtext("pubDate")),
             description=description,
@@ -285,6 +286,10 @@ def _format_location(item: ET.Element) -> str | None:
         if name:
             rendered.append(name)
     return "; ".join(dict.fromkeys(rendered)) or None
+
+
+# ``none`` says no remote work, not where the work is; ``temporary`` is remote for a while only.
+_WORKPLACES: dict[str, WorkplaceType] = {"fully": "remote", "hybrid": "hybrid", "onsite": "onsite"}
 
 
 def _extract_remote(item: ET.Element) -> bool | None:

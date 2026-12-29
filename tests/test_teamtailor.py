@@ -341,19 +341,21 @@ def test_location_none_when_missing(httpx_mock) -> None:
 
 
 @pytest.mark.parametrize(
-    ("status", "expected"),
+    ("status", "expected", "workplace"),
     [
-        ("fully", True),
-        ("none", False),
-        ("hybrid", None),  # ambiguous on purpose
-        ("temporary", None),
-        ("", None),
+        ("fully", True, "remote"),
+        ("none", False, None),
+        ("hybrid", None, "hybrid"),
+        ("onsite", None, "onsite"),
+        ("Onsite", None, "onsite"),
+        ("temporary", None, None),
+        ("", None, None),
     ],
 )
-def test_remote_status_mapping(httpx_mock, status: str, expected: bool | None) -> None:
+def test_remote_status_mapping(httpx_mock, status: str, expected: bool | None, workplace: str | None) -> None:
     httpx_mock.add_response(url=RSS_URL, text=_rss([_item(remote_status=status)]))
     jobs = TeamtailorScraper("acme").fetch()
-    assert jobs[0].is_remote is expected
+    assert (jobs[0].is_remote, jobs[0].workplace_type) == (expected, workplace)
 
 
 # --- pubDate parsing -------------------------------------------------------
