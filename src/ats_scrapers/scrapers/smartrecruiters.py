@@ -25,6 +25,7 @@ import contextlib
 import html as html_mod
 import json
 import re
+from copy import deepcopy
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -147,11 +148,11 @@ class SmartRecruitersScraper(BaseScraper):
 
         posting_id = job.ats_id
 
-        async def run() -> dict[str, Any]:
+        async def run() -> tuple[dict[str, Any], str | None]:
             async with self.make_fetcher(retries=1) as fetch:
                 return await _detail_payload(fetch, url, posting_id, self.company_slug)
 
-        detail = self._run_sync(run())
+        detail, target = self._run_sync(run())
         try:
             read = self._parse_job(detail)
             _apply_detail_to_job(read, detail)
@@ -162,13 +163,11 @@ class SmartRecruitersScraper(BaseScraper):
                 url=url,
                 body=json.dumps(detail)[:2048],
             ) from exc
-        # An old ID can still serve its description while pointing to a
-        # different posting. Keep that evidence separate from its status.
+        read.url = job.url
+        if job.raw and read.raw:
+            read.raw = {**deepcopy(job.raw), **read.raw}
         result = with_known(read, job)
-        if target := _replacement_url(detail.get("postingUrl"), self.company_slug, posting_id):
-            result.raw = {**(result.raw or {}), "replacement_url": target}
-        elif result.raw and "replacement_url" in result.raw:
-            result.raw = {k: v for k, v in result.raw.items() if k != "replacement_url"} or None
+        _set_replacement(result, target)
         return result
 
     async def afetch(self) -> list[Job]:
@@ -217,10 +216,14 @@ class SmartRecruitersScraper(BaseScraper):
         url = DETAIL_TEMPLATE.format(slug=self.company_slug, id=job.ats_id)
         async with sem:
             try:
-                data = await _detail_payload(fetch, url, job.ats_id, self.company_slug)
-            except (DetailFetchError, PostingClosedError):
+                data, target = await _detail_payload(fetch, url, job.ats_id, self.company_slug)
+            except PostingClosedError as closed:
+                _set_replacement(job, closed.replacement_url)
+                return
+            except DetailFetchError:
                 return
         _apply_detail_to_job(job, data)
+        _set_replacement(job, target)
 
     def _parse_job(self, item: dict[str, Any]) -> Job:
         location = item.get("location") or {}
@@ -309,8 +312,17 @@ def _replacement_url(value: object, board: str, posting_id: str) -> str | None:
     return f"https://jobs.smartrecruiters.com/{match[1].lower()}/{match[2]}"
 
 
-async def _detail_payload(fetch: Fetcher, url: str, posting_id: str, board: str) -> dict[str, Any]:
-    """The payload of posting ``posting_id``; :class:`PostingClosedError` when
+def _set_replacement(job: Job, target: str | None) -> None:
+    if target:
+        job.raw = {**(job.raw or {}), "replacement_url": target}
+    elif job.raw and "replacement_url" in job.raw:
+        job.raw = {k: v for k, v in job.raw.items() if k != "replacement_url"} or None
+
+
+async def _detail_payload(
+    fetch: Fetcher, url: str, posting_id: str, board: str,
+) -> tuple[dict[str, Any], str | None]:
+    """The posting and its replacement candidate. Raise :class:`PostingClosedError` when
     it says ``"active": false``, :class:`DetailFetchError` for any other answer.
 
     Error bodies are JSON with a ``code``: a posting of another company
@@ -337,11 +349,13 @@ async def _detail_payload(fetch: Fetcher, url: str, posting_id: str, board: str)
         raise response_error(
             "SmartRecruiters", url, response, reason="a posting that does not name it"
         )
+    # An old id can still serve its description while pointing to another posting.
+    target = _replacement_url(data.get("postingUrl"), board, posting_id)
     if data.get("active") is False:
         closed = PostingClosedError(f"SmartRecruiters posting {url} is closed (active: false)")
-        closed.replacement_url = _replacement_url(data.get("postingUrl"), board, posting_id)
+        closed.replacement_url = target
         raise closed
-    return data
+    return data, target
 
 
 def _apply_detail_to_job(job: Job, detail: dict[str, Any]) -> None:
