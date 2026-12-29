@@ -30,7 +30,13 @@ class NotModifiedError(ScraperError):
 
 class PostingClosedError(ScraperError):
     """Raised when a posting's own page or detail answer says it is closed,
-    whether or not its board still lists it."""
+    whether or not its board still lists it.
+
+    A provider may point to another posting on the same board. The caller
+    must verify that candidate before linking the two postings.
+    """
+
+    replacement_url: str | None = None
 
 
 #: Characters of a failed detail response's body kept on ``DetailFetchError``.

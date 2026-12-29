@@ -14,6 +14,7 @@ from typing import Any
 
 import httpx
 import pytest
+from pydantic import HttpUrl
 
 from ats_scrapers.exceptions import DetailFetchError, PostingClosedError
 from ats_scrapers.models import ATSType, Job
@@ -22,6 +23,7 @@ from ats_scrapers.scrapers._details import with_known
 
 FIXTURES = Path(__file__).parent / "fixtures" / "smartrecruiters_details"
 API = "https://api.smartrecruiters.com/v1/companies/smartrecruiters/postings"
+POSTINGS = "https://jobs.smartrecruiters.com/smartrecruiters"
 # The company the recorded 400 was asked under; the posting is SmartRecruiters' own.
 OTHER_COMPANY = "no-such-company-zz9"
 OTHER_API = f"https://api.smartrecruiters.com/v1/companies/{OTHER_COMPANY}/postings"
@@ -35,7 +37,7 @@ def _fixture(name: str) -> str:
 
 def _job(ats_id: str = LIVE_ID, **extra: object) -> Job:
     return Job(
-        url=f"https://jobs.smartrecruiters.com/smartrecruiters/{ats_id}",
+        url=f"{POSTINGS}/{ats_id}",
         title="Engineering Operations Specialist",
         company="smartrecruiters",
         ats_type=ATSType.SMARTRECRUITERS,
@@ -172,8 +174,10 @@ def test_get_description_reads_the_same_payload(httpx_mock) -> None:
 
 def test_get_description_of_a_closed_posting_is_none(httpx_mock) -> None:
     httpx_mock.add_response(url=f"{API}/{CLOSED_ID}", text=_fixture("closed_posting.json"))
+    job = _job(CLOSED_ID, raw={"replacement_url": f"{POSTINGS}/123"})
 
-    assert SmartRecruitersScraper("smartrecruiters").get_description(_job(CLOSED_ID)) is None
+    assert SmartRecruitersScraper("smartrecruiters").get_description(job) is None
+    assert job.raw is None
 
 
 def test_get_description_returns_none_on_failure(httpx_mock) -> None:
@@ -305,3 +309,88 @@ def test_an_inactive_answer_that_does_not_name_the_job_is_not_closed(httpx_mock,
     assert not isinstance(excinfo.value, PostingClosedError)
     assert excinfo.value.status_code == 200
     assert excinfo.value.body is not None
+
+
+@pytest.mark.parametrize("target, valid", [
+    (f"https://jobs.smartrecruiters.com/SmartRecruiters/{LIVE_ID}-engineer", True),
+    (f"https://jobs.smartrecruiters.com/smartrecruiters/{LIVE_ID}/", True),
+    (f"https://jobs.smartrecruiters.com/smartrecruiters/{CLOSED_ID}-former-title", False),
+    (f"https://jobs.smartrecruiters.com/other/{LIVE_ID}", False),
+    (f"https://jobs.smartrecruiters.com/smartrecruiters/{LIVE_ID}/apply", False),
+    (f"https://example.org/smartrecruiters/{LIVE_ID}", False),
+    ("https://jobs.smartrecruiters.com/smartrecruiters/abc", False),
+    (None, False),
+    ([], False),
+])
+def test_closed_posting_keeps_only_a_distinct_same_board_target(httpx_mock, target, valid) -> None:
+    payload = {**json.loads(_fixture("closed_posting.json")), "postingUrl": target}
+    httpx_mock.add_response(url=f"{API}/{CLOSED_ID}", json=payload)
+    with pytest.raises(PostingClosedError, match="active: false") as caught:
+        SmartRecruitersScraper("smartrecruiters").get_details(_job(CLOSED_ID))
+    expected = f"https://jobs.smartrecruiters.com/smartrecruiters/{LIVE_ID}" if valid else None
+    assert caught.value.replacement_url == expected
+    assert len(httpx_mock.get_requests()) == 1
+
+
+def _live_posting_pointing_to(posting_id: str) -> dict[str, Any]:
+    payload = json.loads(_fixture("live_posting.json"))
+    payload["postingUrl"] = payload["postingUrl"].replace(LIVE_ID, posting_id)
+    return payload
+
+
+def test_fetch_keeps_the_replacement_on_the_listed_posting(httpx_mock) -> None:
+    payload = _live_posting_pointing_to(CLOSED_ID)
+    listing = {key: payload[key] for key in ("id", "name", "company")}
+    httpx_mock.add_response(url=f"{API}?limit=100&offset=0", json={"content": [listing]})
+    httpx_mock.add_response(url=f"{API}/{LIVE_ID}", json=payload)
+
+    (job,) = SmartRecruitersScraper("smartrecruiters").fetch()
+
+    assert job.ats_id == LIVE_ID
+    assert str(job.url) == f"{POSTINGS}/{LIVE_ID}"
+    assert job.description
+    assert job.raw == {"company": listing["company"], "replacement_url": f"{POSTINGS}/{CLOSED_ID}"}
+    assert len(httpx_mock.get_requests()) == 2
+
+
+@pytest.mark.parametrize("new_id", [CLOSED_ID, LIVE_ID])
+def test_get_description_refreshes_the_replacement(httpx_mock, new_id) -> None:
+    httpx_mock.add_response(url=f"{API}/{LIVE_ID}", json=_live_posting_pointing_to(new_id))
+    job = _job(raw={"replacement_url": f"{POSTINGS}/123", "other": True})
+
+    assert SmartRecruitersScraper("smartrecruiters").get_description(job)
+
+    assert job.ats_id == LIVE_ID
+    assert str(job.url) == f"{POSTINGS}/{LIVE_ID}"
+    assert job.raw is not None and job.raw["other"] is True
+    assert job.raw.get("replacement_url") == (f"{POSTINGS}/{new_id}" if new_id != LIVE_ID else None)
+    assert len(httpx_mock.get_requests()) == 1
+
+
+def test_get_details_preserves_the_slugged_posting_url(httpx_mock) -> None:
+    httpx_mock.add_response(url=f"{API}/{LIVE_ID}", json=_live_posting_pointing_to(CLOSED_ID))
+    original = HttpUrl(f"{POSTINGS}/{LIVE_ID}-engineer")
+    job = _job()
+    job.url = original
+
+    read = SmartRecruitersScraper("smartrecruiters").get_details(job)
+
+    assert read.ats_id == LIVE_ID
+    assert read.url == job.url == original
+    assert read.raw is not None and read.raw["replacement_url"] == f"{POSTINGS}/{CLOSED_ID}"
+
+
+@pytest.mark.parametrize("new_id", [CLOSED_ID, LIVE_ID])
+def test_readable_posting_can_point_to_another_id_without_changing_status(httpx_mock, new_id) -> None:
+    payload = _live_posting_pointing_to(new_id)
+    httpx_mock.add_response(url=f"{API}/{LIVE_ID}", json=payload)
+    job = _job(raw={"replacement_url": f"{POSTINGS}/123", "other": True, "company": {"name": "Old"}})
+    before = job.model_dump()
+    read = SmartRecruitersScraper("smartrecruiters").get_details(job)
+    assert read.ats_id == LIVE_ID
+    assert read.url == job.url
+    assert read.raw is not None and read.raw["other"] is True
+    assert read.raw["company"] == payload["company"]
+    assert read.raw.get("replacement_url") == (f"{POSTINGS}/{new_id}" if new_id != LIVE_ID else None)
+    assert job.model_dump() == before
+    assert len(httpx_mock.get_requests()) == 1
