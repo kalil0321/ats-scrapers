@@ -29,3 +29,13 @@ jobs:
         continue-on-error: true
       - name: Tests
         run: pytest -q
+      # Exercise the merged client once against our own production dataset.
+      # Third-party job boards have a separate opt-in workflow.
+      - name: Read the published manifest and a small job slice
+        if: github.event_name == 'push' && matrix.python == '3.12' && matrix.os == 'ubuntu-latest'
+        timeout-minutes: 5
+        env:
+          ATS_SCRAPERS_LIVE_E2E: "1"
+        run: |
+          pytest -q -m live tests/e2e/test_live_dataset.py::test_live_manifest_lists_sources \
+            tests/e2e/test_live_dataset.py::test_live_small_published_slice
