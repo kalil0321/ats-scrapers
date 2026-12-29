@@ -24,6 +24,11 @@ the token (``"cultureID":2,"cultureName":"en-GB"``), so the search asks for
 that one, and for US English when the page names none. A requisition whose
 title is still unfilled in the site's culture is read once more in US English.
 
+The search gives each text on one line, without its markup and its ``&``. The
+posting's own answer (``/services/x/job-requisition/v2/requisitions/{id}/jobDetails``
+on the tenant's host, same token) has the HTML: ``get_details`` reads it, and
+``get_description`` for a job without a text. ``fetch`` keeps the search's text.
+
 JWT tokens expire after ~1 hour, but typical scrapes finish well within that.
 Rate limit: ~60 req/min — we use MAX_CONCURRENCY=4 with the global retry policy.
 """
@@ -33,12 +38,21 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import threading
 from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import urlparse
 
-from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
+import httpx
+
+from ats_scrapers.exceptions import (
+    CompanyNotFoundError,
+    DetailFetchError,
+    PostingClosedError,
+    ScraperError,
+)
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._details import detail_request, response_error, transport_error
 from ats_scrapers.scrapers._job_text import job_text, one_line
 from ats_scrapers.scrapers._slug import require_host_label, require_http_url
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
@@ -77,7 +91,9 @@ _NUMERIC_DATE_RE = re.compile(r"^\D*(\d{1,4})\D+(\d{1,2})\D+(\d{1,4})\D*$")
 # holds no date that settles the order by itself.
 _MONTH_FIRST_CULTURES = frozenset({"en-us", "ca-es"})
 _EARLIEST_POSTING_YEAR = 1990
-_TAG_RE = re.compile(r"<[^>]+>")
+_REQUISITION_RE = re.compile(r"/requisition/(\d+)/?$")
+# ``requisitionStatusId`` of a posting. Others, such as drafts, are not public.
+_OPEN, _CLOSED = 2, 3
 
 
 @ScraperRegistry.register(ATSType.CORNERSTONE)
@@ -117,6 +133,9 @@ class CornerstoneScraper(BaseScraper):
             if company_name and company_name.strip()
             else self.slug
         )
+        # The career site's token and culture, kept for the postings' own reads.
+        self._session: tuple[str, tuple[int, str]] | None = None
+        self._session_lock = threading.Lock()
 
     default_headers: ClassVar[dict[str, str]] = {"User-Agent": "Mozilla/5.0"}
 
@@ -125,6 +144,7 @@ class CornerstoneScraper(BaseScraper):
         # shared regional API host.
         async with self.make_fetcher(missing_host_not_found=True) as page_fetch:
             token, api_host, culture = await self._init_session(page_fetch)
+        self._session = token, culture
         async with self.make_fetcher() as fetch:
             sem = asyncio.Semaphore(MAX_CONCURRENCY)
             items = await self._list(
@@ -146,6 +166,94 @@ class CornerstoneScraper(BaseScraper):
             seen.add(job.ats_id)
             all_jobs.append(job)
         return all_jobs
+
+    def get_description(self, job: Job) -> str | None:
+        if job.description:
+            return job.description
+        try:
+            return self._read_text(job)
+        except (DetailFetchError, PostingClosedError):
+            return None
+
+    def get_details(self, job: Job) -> Job:
+        """``job`` with the text of its own page: paragraphs, lists and
+        headings, which the listing leaves out."""
+        text = self._read_text(job)
+        return job.model_copy(deep=True, update={"description": text}) if text else job
+
+    def _read_text(self, job: Job) -> str | None:
+        """The posting's text, in the site's culture or, where its title was
+        never written in that one, in US English."""
+        host = urlparse(self.career_url).hostname
+        address = urlparse(str(job.url))
+        match = _REQUISITION_RE.search(address.path)
+        if match is None or address.hostname != host:
+            raise DetailFetchError(
+                f"Cornerstone: {job.url} is not a posting of {host}", status_code=None, url=str(job.url)
+            )
+        url = f"https://{host}/services/x/job-requisition/v2/requisitions/{match[1]}/jobDetails"
+        culture, posting = self._read_posting(url)
+        if culture != _DEFAULT_CULTURE and _title_unfilled(posting, "displayTitle"):
+            _, english = self._read_posting(url, _DEFAULT_CULTURE)
+            if not _title_unfilled(english, "displayTitle"):
+                posting = english
+        return _clean_description(posting.get("externalDescription"), decode=True)
+
+    def _read_posting(
+        self, url: str, culture: tuple[int, str] | None = None
+    ) -> tuple[tuple[int, str], dict[str, Any]]:
+        """The posting's record and the culture it was asked in: the site's,
+        unless one is given. An expired token is renewed once."""
+        session = self._open_session()
+        for renewed in (False, True):
+            token, site_culture = session
+            asked = culture or site_culture
+            address = f"{url}?cultureId={asked[0]}"
+            response = self._ask(
+                address, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"}
+            )
+            if response.status_code != 401 or renewed:
+                break
+            session = self._open_session(expired=token)
+        if response.status_code != 200:
+            raise response_error("Cornerstone", address, response)
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        posting = body.get("data") if isinstance(body, dict) else None
+        if not isinstance(posting, dict):
+            raise response_error("Cornerstone", address, response, reason="an answer without a posting")
+        status = posting.get("requisitionStatusId")
+        if status == _CLOSED:
+            raise PostingClosedError(f"Cornerstone posting {address} is closed")
+        if status not in (None, _OPEN):
+            raise response_error(
+                "Cornerstone", address, response, reason=f"a posting with status {status!r}"
+            )
+        return asked, posting
+
+    def _open_session(self, *, expired: str | None = None) -> tuple[str, tuple[int, str]]:
+        """The token and the culture of the career site, read from its page
+        when there is none yet or when the one held is ``expired``."""
+        with self._session_lock:
+            if self._session is None or self._session[0] == expired:
+                response = self._ask(self.career_url)
+                if response.status_code != 200:
+                    raise response_error("Cornerstone", self.career_url, response)
+                token = _site_token(response.text)
+                if token is None:
+                    raise response_error(
+                        "Cornerstone", self.career_url, response, reason="a career site without a token"
+                    )
+                self._session = token, _site_culture(response.text)
+            return self._session
+
+    def _ask(self, url: str, *, headers: dict[str, str] | None = None) -> httpx.Response:
+        try:
+            return detail_request(self, url, headers=headers)
+        except httpx.HTTPError as exc:
+            raise transport_error("Cornerstone", url, exc) from exc
 
     async def _list(
         self,
@@ -228,19 +336,18 @@ class CornerstoneScraper(BaseScraper):
         self, fetch: Fetcher
     ) -> tuple[str, str, tuple[int, str]]:
         text = await fetch.get_text(self.career_url)
-        match = _TOKEN_RE.search(text) or _TOKEN_FALLBACK_RE.search(text)
-        if not match and _UNAVAILABLE_PAGE_RE.search(text):
+        token = _site_token(text)
+        if token is None and _UNAVAILABLE_PAGE_RE.search(text):
             raise CompanyNotFoundError(
                 f"Cornerstone: {self.career_url} shows \"Your Cornerstone system "
                 "is currently not accessible\": the portal is closed or down "
                 "for maintenance"
             )
-        if not match:
+        if token is None:
             raise ScraperError(
                 f"Cornerstone: couldn't extract JWT token from {self.career_url}. "
                 f"The career-site page format may have changed."
             )
-        token = match.group(1)
         host_match = _API_HOST_RE.search(text)
         api_host = host_match.group(1) if host_match else _DEFAULT_API_HOST
         return token, api_host, _site_culture(text)
@@ -373,18 +480,23 @@ def _iso_date(match: re.Match[str], *, day_first: bool) -> str | None:
         return None
 
 
-def _title_unfilled(item: dict[str, Any]) -> bool:
+def _title_unfilled(item: dict[str, Any], field: str = "displayJobTitle") -> bool:
     """True when the advert's title was never written in the culture asked for.
 
     The search then answers nothing, the text ``null``, or the form's default,
     which Cornerstone wraps in angle brackets (``<<ENTER DISPLAY JOB TITLE>>``,
     sent as ``&lt;&lt;...``). No job title starts with an angle bracket.
     """
-    title = item.get("displayJobTitle")
+    title = item.get(field)
     if not isinstance(title, str):
         return True
     title = title.strip()
     return not title or title.casefold() == "null" or title.startswith(("<", "&lt;"))
+
+
+def _site_token(page: str) -> str | None:
+    match = _TOKEN_RE.search(page) or _TOKEN_FALLBACK_RE.search(page)
+    return match[1] if match else None
 
 
 def _site_culture(page: str) -> tuple[int, str]:
@@ -466,10 +578,10 @@ _PLACEHOLDER_DESCRIPTIONS = {
 }
 
 
-def _clean_description(value: object) -> str | None:
+def _clean_description(value: object, *, decode: bool = False) -> str | None:
     if not isinstance(value, str) or not value.strip():
         return None
-    cleaned = job_text(value, decode=False)
+    cleaned = job_text(value, decode=decode)
     if not cleaned:
         return None
     if one_line(cleaned).lower() in _PLACEHOLDER_DESCRIPTIONS:

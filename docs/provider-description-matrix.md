@@ -32,7 +32,7 @@ page/rendered page rather than a structured job payload.
 | `comeet` | Yes | No | HTML with embedded JSON | HTML with embedded JSON |
 | `compleo` | Yes | No | XML sitemap + HTML (JSON-LD) | HTML (JSON-LD) |
 | `concludis` | Yes | No | HTML list + JSON-LD | HTML list |
-| `cornerstone` | Yes | No | API/feed + HTML bootstrap | API/feed |
+| `cornerstone` | Yes | For the layout only | API/feed + HTML bootstrap | API/feed, plain; `get_details`: API with the HTML |
 | `coveto` | Yes | Yes | HTML | HTML (JSON-LD) |
 | `crelate` | Yes | No | API/feed (RSS 2.0 XML) | API/feed (RSS 2.0 XML) |
 | `dvinci` | Yes | No | API | API |
