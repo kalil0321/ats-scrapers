@@ -103,11 +103,11 @@ def organization_link(organization: object, key: str = "url") -> str | None:
     return None
 
 
-def jsonld_organization_url(html: str, *, key: str = "url", hiring_only: bool = False) -> str | None:
+def jsonld_organization_url(html: str, *, key: str = "url", posting_id: str | None = None) -> str | None:
     """The first ``key`` of an organization in the page's JSON-LD that can be
     the employer's site: an ``Organization`` itself, or a posting's
-    ``hiringOrganization``. With ``hiring_only``, ignore standalone
-    organizations such as the site publisher."""
+    ``hiringOrganization``. With ``posting_id``, only consider the hiring
+    organization of the posting with that identifier."""
     for block in _LD_JSON_RE.findall(html):
         try:
             data = json.loads(block.strip())
@@ -115,8 +115,19 @@ def jsonld_organization_url(html: str, *, key: str = "url", hiring_only: bool = 
             continue
         for item in _walk(data):
             types = item.get("@type")
-            is_organization = types == "Organization" or (isinstance(types, list) and "Organization" in types)
-            org = item if is_organization and not hiring_only else item.get("hiringOrganization")
+            if not isinstance(types, list):
+                types = [types]
+            org = item.get("hiringOrganization")
+            if posting_id is not None:
+                identifier = item.get("identifier")
+                if (
+                    "JobPosting" not in types
+                    or not isinstance(identifier, dict)
+                    or identifier.get("value") != posting_id
+                ):
+                    continue
+            elif "Organization" in types:
+                org = item
             found = organization_link(org, key)
             if found:
                 return found

@@ -191,11 +191,11 @@ class PinpointScraper(BaseScraper):
                 published = await self._published(fetch)
                 for job_id, job in undated.items():
                     job.posted_at = published.get(job_id)
-            if self.fetch_company_website and jobs:
-                with_company_website(jobs.values(), await self._website(fetch, jobs.values()))
+        if self.fetch_company_website and jobs:
+            with_company_website(jobs.values(), await self._website(jobs.values()))
         return list(jobs.values())
 
-    async def _website(self, fetch: Fetcher, jobs: Iterable[Job]) -> str | None:
+    async def _website(self, jobs: Iterable[Job]) -> str | None:
         """One optional read. Never follow a posting off this tenant's host."""
         host = f"{self.company_slug.lower()}.pinpointhq.com"
         for job in jobs:
@@ -203,16 +203,18 @@ class PinpointScraper(BaseScraper):
             if job.url.host != host or not _POSTING.fullmatch(path):
                 continue
             try:
-                response = await fetch.request(
-                    "GET", f"https://{host}{path}", headers={"Accept": "text/html"},
-                    handled=frozenset(range(300, 600)),
-                )
+                async with self.make_fetcher(retries=1, follow_redirects=False) as fetch:
+                    response = await fetch.request(
+                        "GET", f"https://{host}{path}", headers={"Accept": "text/html"},
+                        handled=frozenset(range(300, 600)),
+                    )
             except ScraperError as exc:
                 logger.warning("Pinpoint (%s) website not read: %s", self.company_slug, exc)
                 return None
             if response.status_code != 200:
                 return None
-            return jsonld_organization_url(response.text, hiring_only=True)
+            posting_id = path.rstrip("/").rsplit("/", 1)[-1]
+            return jsonld_organization_url(response.text, posting_id=posting_id)
         return None
 
     async def _published(self, fetch: Fetcher) -> dict[str, datetime]:

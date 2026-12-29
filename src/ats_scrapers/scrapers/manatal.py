@@ -87,7 +87,9 @@ class ManatalScraper(BaseScraper):
             company = self.company_name
             website: object = None
             if not company:
-                org = (await self._get(fetch, f"{self._api_url}/")).json()
+                org_url = f"{self._api_url}/"
+                response = await self._get(fetch, org_url)
+                org = response.json() if response.url == org_url else {}
                 if not isinstance(org, dict):
                     org = {}
                 company = _text(org.get("name")) or self.company_slug
@@ -130,18 +132,19 @@ class ManatalScraper(BaseScraper):
                     f"Manatal ({self.company_slug}) returned {len(jobs)} of "
                     f"{announced} jobs"
                 )
-            if self.company_name and self.fetch_company_website and jobs:
-                await asyncio.sleep(PAGE_PAUSE_SECONDS)
-                website = await self._website(fetch)
+        if self.company_name and self.fetch_company_website and jobs:
+            await asyncio.sleep(PAGE_PAUSE_SECONDS)
+            website = await self._website()
         with_company_website(jobs.values(), website)
         return list(jobs.values())
 
-    async def _website(self, fetch: Fetcher) -> object:
-        """Optional when the catalogue names the employer. Never retry a refusal for this."""
+    async def _website(self) -> object:
+        """Read the named employer's website in one request."""
         try:
-            response = await fetch.request(
-                "GET", f"{self._api_url}/", handled=frozenset(range(300, 600))
-            )
+            async with self.make_fetcher(retries=1, follow_redirects=False) as fetch:
+                response = await fetch.request(
+                    "GET", f"{self._api_url}/", handled=frozenset(range(300, 600))
+                )
             body = response.json() if response.status_code == 200 else None
         except ScraperError as exc:
             logger.warning("Manatal (%s) website not read: %s", self.company_slug, exc)
