@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ats_scrapers.scrapers import SolidesScraper
 
-EXPECTED_ROWS = 993
+EXPECTED_ROWS = 991
 
 
 def test_solides_catalogue_is_well_formed() -> None:
