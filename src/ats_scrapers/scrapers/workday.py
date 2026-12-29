@@ -462,9 +462,10 @@ class WorkdayScraper(BaseScraper):
                 job.company = name.strip()
         if not job.description and (text := _extract_description(info)):
             job.description = text[:25_000]
-        additional = info.get("additionalLocations")
-        written = _source_text(_primary_place_label(info), additional)
-        if written and (not job.location or _LOCATION_ROLLUP_RE.match(job.location) or additional):
+        primary = _primary_place_label(info)
+        written = _source_text(primary, info.get("additionalLocations"))
+        listed = (job.location or "").strip()
+        if written and (not listed or _LOCATION_ROLLUP_RE.match(listed) or written != primary):
             job.location = written
         if places := _detail_places(info):
             job.locations = places

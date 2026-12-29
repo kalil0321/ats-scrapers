@@ -311,12 +311,22 @@ def test_invalid_requisition_label_does_not_fill_an_empty_location(httpx_mock, d
     assert result.location is None
 
 
-@pytest.mark.parametrize("listing, expected", [(None, "Leeds"), ("Leeds City Centre", "Leeds City Centre")])
-def test_requisition_place_preserves_specific_listing_text(httpx_mock, listing, expected) -> None:
+@pytest.mark.parametrize(
+    "listing, extra, expected",
+    [
+        (None, {}, "Leeds"),
+        pytest.param("   ", {}, "Leeds", id="blank-listing"),
+        ("Leeds City Centre", {}, "Leeds City Centre"),
+        pytest.param("Leeds City Centre", {"additionalLocations": [None]}, "Leeds City Centre", id="null-additional"),
+    ],
+)
+def test_requisition_place_preserves_specific_listing_text(httpx_mock, listing, extra, expected) -> None:
     path = "/job/Engineer_R1"
     httpx_mock.add_response(url=f"{ACME_API}{path}", json={"jobPostingInfo": {
         "title": "Engineer",
         "jobRequisitionLocation": {"descriptor": "Leeds"},
+        **extra,
     }})
     result = WorkdayScraper(ACME).get_details(_job(ACME, path, location=listing))
+    assert _places(result) == [("Leeds", None, True)]
     assert result.location == expected
