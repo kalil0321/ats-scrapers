@@ -253,6 +253,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 - Cornerstone: `get_details` reads the posting's own answer, whose text has
   its paragraphs, lists and headings; the listing's has none. One request per
   job; `get_description` does it for a job without a text. `fetch` is unchanged.
+  Tenants that refuse that read without their career site's cookies (Henkel,
+  World Bank) are read with them.
 - Career sites leave out open applications ("Initiativbewerbung", "Open
   application", "Expression of Interest"), which offer no job. The title
   check is shared, built from the phrases the platform readers leave out.
