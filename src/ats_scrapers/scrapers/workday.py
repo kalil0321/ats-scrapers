@@ -462,9 +462,10 @@ class WorkdayScraper(BaseScraper):
                 job.company = name.strip()
         if not job.description and (text := _extract_description(info)):
             job.description = text[:25_000]
-        additional = info.get("additionalLocations")
-        written = _source_text(info.get("location"), additional)
-        if written and (not job.location or _LOCATION_ROLLUP_RE.match(job.location) or additional):
+        primary = _primary_place_label(info)
+        written = _source_text(primary, info.get("additionalLocations"))
+        listed = (job.location or "").strip()
+        if written and (not listed or _LOCATION_ROLLUP_RE.match(listed) or written != primary):
             job.location = written
         if places := _detail_places(info):
             job.locations = places
@@ -1730,10 +1731,21 @@ def _listing_places(label: object) -> list[JobLocation] | None:
     return distinct_places([job_location(label, country_code=label_country(label))])
 
 
+def _primary_place_label(info: dict[str, Any]) -> str | None:
+    """Some postings only name the primary place on the requisition."""
+    entry = info.get("jobRequisitionLocation")
+    for value in (info.get("location"), entry if isinstance(entry, dict) else None):
+        if isinstance(value, dict):
+            value = value.get("descriptor")
+        if isinstance(value, str) and value.strip() and "do not use" not in value.casefold():
+            return value.strip()
+    return None
+
+
 def _detail_places(info: dict[str, Any]) -> list[JobLocation] | None:
     entry = info.get("jobRequisitionLocation")
     entry = entry if isinstance(entry, dict) else {}
-    label = info.get("location") or entry.get("descriptor")
+    label = _primary_place_label(info)
     named = label_country(label)
     code = _stated_country(entry.get("country")) or _stated_country(info.get("country"))
     # Only the primary place comes with a country. A tenant writes every label
