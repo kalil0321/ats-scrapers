@@ -615,6 +615,26 @@ def test_an_expired_token_is_renewed_once(httpx_mock) -> None:
     assert httpx_mock.get_requests()[-1].headers["Authorization"] == "Bearer new"
 
 
+def test_a_tenant_that_wants_its_cookies_gets_them_after_a_refusal(httpx_mock) -> None:
+    httpx_mock.add_response(url=CAREER_URL, text=_site_html())
+    httpx_mock.add_response(url=API_URL, json=_search_response([_req()], total=1))
+    httpx_mock.add_response(url=f"{_DETAILS}1", status_code=401)
+    httpx_mock.add_response(url=CAREER_URL, text=_site_html(), headers=[
+        ("Set-Cookie", "ASP.NET_SessionId=abc; path=/; HttpOnly"), ("Set-Cookie", "cscx=d|e; path=/"),
+    ])
+    httpx_mock.add_response(url=f"{_DETAILS}1", json=_posting("<p>One</p><p>Two</p>"), is_reusable=True)
+    scraper = CornerstoneScraper("acme")
+    (job,) = scraper.fetch()
+
+    assert scraper.get_details(job).description == "One\n\nTwo"
+    assert scraper.get_details(job).description == "One\n\nTwo"
+
+    reads = [r for r in httpx_mock.get_requests() if "jobDetails" in str(r.url)]
+    assert [r.headers.get("Cookie") for r in reads] == [
+        None, "ASP.NET_SessionId=abc; cscx=d|e", "ASP.NET_SessionId=abc; cscx=d|e",
+    ]
+
+
 def test_a_title_unfilled_in_the_sites_culture_is_read_in_us_english(httpx_mock) -> None:
     httpx_mock.add_response(url=CAREER_URL, text=_site_html_with_culture(2, "en-GB"))
     httpx_mock.add_response(url=f"{_DETAILS}2", json=_posting("x", displayTitle="<<ENTER DISPLAY JOB TITLE>>"))

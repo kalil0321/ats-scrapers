@@ -28,6 +28,8 @@ The search gives each text on one line, without its markup and its ``&``. The
 posting's own answer (``/services/x/job-requisition/v2/requisitions/{id}/jobDetails``
 on the tenant's host, same token) has the HTML: ``get_details`` reads it, and
 ``get_description`` for a job without a text. ``fetch`` keeps the search's text.
+A few tenants (Henkel, World Bank) answer it 401 unless the request also carries
+the cookies their career site set, so a 401 opens the site again and sends them.
 
 JWT tokens expire after ~1 hour, but typical scrapes finish well within that.
 Rate limit: ~60 req/min — we use MAX_CONCURRENCY=4 with the global retry policy.
@@ -133,8 +135,10 @@ class CornerstoneScraper(BaseScraper):
             if company_name and company_name.strip()
             else self.slug
         )
-        # The career site's token and culture, kept for the postings' own reads.
-        self._session: tuple[str, tuple[int, str]] | None = None
+        # The career site's token, culture and cookies, kept for the postings'
+        # own reads. The listing leaves no cookies: most tenants need none, and
+        # requests that share a visitor's cookies can be answered one at a time.
+        self._session: tuple[str, tuple[int, str], str] | None = None
         self._session_lock = threading.Lock()
 
     default_headers: ClassVar[dict[str, str]] = {"User-Agent": "Mozilla/5.0"}
@@ -144,7 +148,7 @@ class CornerstoneScraper(BaseScraper):
         # shared regional API host.
         async with self.make_fetcher(missing_host_not_found=True) as page_fetch:
             token, api_host, culture = await self._init_session(page_fetch)
-        self._session = token, culture
+        self._session = token, culture, ""
         async with self.make_fetcher() as fetch:
             sem = asyncio.Semaphore(MAX_CONCURRENCY)
             items = await self._list(
@@ -203,15 +207,16 @@ class CornerstoneScraper(BaseScraper):
         self, url: str, culture: tuple[int, str] | None = None
     ) -> tuple[tuple[int, str], dict[str, Any]]:
         """The posting's record and the culture it was asked in: the site's,
-        unless one is given. An expired token is renewed once."""
+        unless one is given. A refused session is renewed once."""
         session = self._open_session()
         for renewed in (False, True):
-            token, site_culture = session
+            token, site_culture, cookies = session
             asked = culture or site_culture
             address = f"{url}?cultureId={asked[0]}"
-            response = self._ask(
-                address, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"}
-            )
+            headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+            if cookies:
+                headers["Cookie"] = cookies
+            response = self._ask(address, headers=headers)
             if response.status_code != 401 or renewed:
                 break
             session = self._open_session(expired=token)
@@ -233,8 +238,8 @@ class CornerstoneScraper(BaseScraper):
             )
         return asked, posting
 
-    def _open_session(self, *, expired: str | None = None) -> tuple[str, tuple[int, str]]:
-        """The token and the culture of the career site, read from its page
+    def _open_session(self, *, expired: str | None = None) -> tuple[str, tuple[int, str], str]:
+        """The token, culture and cookies of the career site, read from its page
         when there is none yet or when the one held is ``expired``."""
         with self._session_lock:
             if self._session is None or self._session[0] == expired:
@@ -246,7 +251,8 @@ class CornerstoneScraper(BaseScraper):
                     raise response_error(
                         "Cornerstone", self.career_url, response, reason="a career site without a token"
                     )
-                self._session = token, _site_culture(response.text)
+                cookies = "; ".join(f"{c.name}={c.value}" for c in response.cookies.jar)
+                self._session = token, _site_culture(response.text), cookies
             return self._session
 
     def _ask(self, url: str, *, headers: dict[str, str] | None = None) -> httpx.Response:
