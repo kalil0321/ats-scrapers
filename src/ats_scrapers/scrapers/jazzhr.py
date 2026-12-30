@@ -55,7 +55,6 @@ from ats_scrapers.exceptions import (
 )
 from ats_scrapers.fetch import client_options, cloak_options, cloak_request
 from ats_scrapers.models import ATSType, Job, primary_country
-from ats_scrapers.scrapers._bs4 import text_lines
 from ats_scrapers.scrapers._company_website import (
     jsonld_organization_url,
     with_company_website,
@@ -557,7 +556,8 @@ def _description_from_html(html_text: str) -> str | None:
 
     Used when JSON-LD is absent. JazzHR's older theme nests the
     description text inside ``job_description_padder`` → ``job_description``;
-    the inner div is what we want.
+    the inner div is what we want. Its paragraphs, lists and headings are
+    kept as those of the JSON-LD text are.
     """
     try:
         from bs4 import BeautifulSoup
@@ -567,9 +567,7 @@ def _description_from_html(html_text: str) -> str | None:
     div = soup.find("div", class_="job_description")
     if div is None:
         return None
-    text = text_lines(div)
-    text = re.sub(r"\n{3,}", "\n\n", text).strip()
-    return text or None
+    return job_text(div.decode_contents()) or None
 
 
 def _find_job_posting(html_text: str) -> dict[str, Any] | None:

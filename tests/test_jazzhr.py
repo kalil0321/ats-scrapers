@@ -440,6 +440,23 @@ def test_jobs_described_on_their_own_share_one_open_client(httpx_mock, monkeypat
     assert len(opened) == 1
 
 
+def test_a_page_without_its_data_block_keeps_paragraphs_and_lists(httpx_mock) -> None:
+    httpx_mock.add_response(url=URL, text=_listing([_row(job_id="D1")]))
+    httpx_mock.add_response(
+        url="https://acme.applytojob.com/apply/jobs/details/D1",
+        text='<div class="job_description_padder"><div class="job_description"><p><strong>About us</strong></p>'
+        "<p>At <strong>Acme</strong> we fix <a href='#'>pipes</a> and taps.</p>"
+        "<ul><li>Fix pipes</li><li>Drive a <em>van</em></li></ul></div></div>",
+    )
+    scraper = JazzHRScraper("acme")
+    scraper.include_descriptions = False
+    [job] = scraper.fetch()
+
+    assert scraper.get_description(job) == (
+        "**About us**\n\nAt Acme we fix pipes and taps.\n\n* Fix pipes\n* Drive a van"
+    )
+
+
 def test_a_job_page_that_cannot_be_read_gives_no_description(httpx_mock) -> None:
     httpx_mock.add_response(url=URL, text=_listing([_row(job_id="D1")]))
     httpx_mock.add_exception(
