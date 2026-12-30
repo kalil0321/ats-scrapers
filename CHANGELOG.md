@@ -254,6 +254,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   line between paragraphs, `* ` before an item, `#` before a heading, `**`
   around a line all in bold. The words are the same. Two empty lines stand
   between the texts that Oracle, Recruitee and Traffit give apart.
+- JazzHR: an ad whose page has no JobPosting block, as most older than 90 days,
+  keeps its paragraphs, lists and headings too; its text broke at every tag.
 - Cornerstone: `get_details` reads the posting's own answer, whose text has
   its paragraphs, lists and headings; the listing's has none. One request per
   job; `get_description` does it for a job without a text. `fetch` is unchanged.
