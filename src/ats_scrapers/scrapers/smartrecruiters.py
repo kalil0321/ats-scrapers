@@ -12,7 +12,8 @@ A closed posting still answers 200 there, with ``"active": false``.
 The listing returns title/location/department/typeOfEmployment but
 not the description body. The detail endpoint adds ``jobAd.sections``
 (companyDescription / jobDescription / qualifications /
-additionalInformation), ``applyUrl``, and ``postingUrl``.
+additionalInformation), ``applyUrl``, ``postingUrl`` and, when the employer
+gives the pay, ``compensation`` (min, max, currency, period).
 
 Detail enrichment is enabled by default so published rows carry descriptions
 when the public detail endpoint exposes them.
@@ -32,10 +33,11 @@ from typing import TYPE_CHECKING
 from pydantic import HttpUrl, ValidationError
 
 from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
-from ats_scrapers.models import ATSType, Job
+from ats_scrapers.models import ATSType, Job, normalize_compensation_period
 from ats_scrapers.scrapers._details import (
     json_text,
     response_error,
+    stated_pay,
     transport_error,
     with_known,
 )
@@ -166,7 +168,8 @@ class SmartRecruitersScraper(BaseScraper):
         read.url = job.url
         if job.raw and read.raw:
             read.raw = {**deepcopy(job.raw), **read.raw}
-        result = with_known(read, job)
+        # A pay the posting states replaces the known one whole.
+        result = with_known(read, job, stated=stated_pay(read))
         _set_replacement(result, target)
         return result
 
@@ -399,11 +402,38 @@ def _apply_detail_to_job(job: Job, detail: dict[str, Any]) -> None:
             if parts:
                 job.description = "\n\n".join(parts)[:25_000]
 
+    _apply_pay(job, detail.get("compensation"))
+
     if not job.apply_url:
         apply_url = detail.get("applyUrl")
         if isinstance(apply_url, str) and apply_url.strip():
             with contextlib.suppress(ValidationError):
                 job.apply_url = HttpUrl(apply_url.strip())
+
+
+def _apply_pay(job: Job, compensation: object) -> None:
+    """Set the posting's pay, whole: a bound it leaves out stays empty."""
+    if not isinstance(compensation, dict):
+        return
+    low, high = (_amount(compensation.get(key)) for key in ("min", "max"))
+    currency = compensation.get("currency")
+    if (
+        (low is None and high is None)
+        or (low is not None and high is not None and low > high)
+        or not (isinstance(currency, str) and len(currency) == 3)
+    ):
+        return
+    job.salary_min = low
+    job.salary_max = high
+    job.salary_currency = currency.upper()
+    job.salary_period = normalize_compensation_period(compensation.get("period"))
+    job.salary_summary = None
+
+
+def _amount(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        return None
+    return float(value)
 
 
 def _posting_place(loc: object) -> JobLocation | None:

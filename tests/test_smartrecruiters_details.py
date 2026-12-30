@@ -394,3 +394,39 @@ def test_readable_posting_can_point_to_another_id_without_changing_status(httpx_
     assert read.raw.get("replacement_url") == (f"{POSTINGS}/{new_id}" if new_id != LIVE_ID else None)
     assert job.model_dump() == before
     assert len(httpx_mock.get_requests()) == 1
+
+
+@pytest.mark.parametrize(("compensation", "salary"), [
+    ({"min": 125000, "max": 155000, "currency": "USD", "period": "YEARLY"}, (125000, 155000, "USD", "YEAR")),
+    ({"max": 36404, "currency": "GBP", "period": "YEARLY"}, (None, 36404, "GBP", "YEAR")),
+    ({"min": 14.5, "currency": "EUR", "period": "HOURLY"}, (14.5, None, "EUR", "HOUR")),
+    ({"min": 2000, "max": 2500, "currency": "EUR", "period": "FORTNIGHTLY"}, (2000, 2500, "EUR", None)),
+    ({"min": 0, "max": 0, "currency": "EUR", "period": "YEARLY"}, (None, None, None, None)),
+    ({"min": 50, "max": 20, "currency": "EUR", "period": "HOURLY"}, (None, None, None, None)),
+    ({"min": 20, "max": 50, "period": "HOURLY"}, (None, None, None, None)),
+    ("20-50", (None, None, None, None)),
+])
+def test_the_pay_a_posting_states(httpx_mock, compensation, salary) -> None:
+    payload = {**json.loads(_fixture("live_posting.json")), "compensation": compensation}
+    httpx_mock.add_response(url=f"{API}/{LIVE_ID}", json=payload, is_reusable=True)
+    scraper = SmartRecruitersScraper("smartrecruiters")
+    described = _job()
+
+    read = scraper.get_details(_job())
+    scraper.get_description(described)
+
+    for job in (read, described):
+        assert (job.salary_min, job.salary_max, job.salary_currency, job.salary_period) == salary
+
+
+def test_the_pay_a_posting_states_replaces_the_known_one_whole(httpx_mock) -> None:
+    payload = {**json.loads(_fixture("live_posting.json")),
+               "compensation": {"max": 36404, "currency": "GBP", "period": "FORTNIGHTLY"}}
+    httpx_mock.add_response(url=f"{API}/{LIVE_ID}", json=payload)
+    known = _job().model_copy(update={"salary_min": 125000.0, "salary_max": 155000.0, "salary_currency": "USD",
+                                      "salary_period": "YEAR", "salary_summary": "$125K to $155K"})
+
+    job = SmartRecruitersScraper("smartrecruiters").get_details(known)
+
+    assert (job.salary_min, job.salary_max, job.salary_currency, job.salary_period, job.salary_summary) == (
+        None, 36404, "GBP", None, None)
