@@ -243,6 +243,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Changed
 
+- Greenhouse, Manatal and SmartRecruiters: the pay the source states in its JSON
+  fills the salary fields. Greenhouse's pay ranges are also kept one by one in
+  `compensation_components`, on-target earnings and rates per visit apart from
+  the base salary. Manatal's only where the employer shows it.
 - Descriptions keep the page's paragraphs, lists and headings, which came back
   as one line, for ADP, BambooHR, Crelate, Darwinbox, Get on
   Board, JazzHR, JOIN, Oracle, Paycor, Phenom, Recruitee, Sólides,

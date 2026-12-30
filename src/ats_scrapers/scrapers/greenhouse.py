@@ -1,11 +1,12 @@
 """Greenhouse scraper.
 
 Greenhouse exposes a public JSON board at:
-    https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true
+    https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true&pay_transparency=true
 
 The most permissive ATS API — no auth, no rate limits in practice. The
 ``content=true`` flag inflates the response with full job descriptions
-(HTML-encoded entities — we decode + strip tags). The board exposes
+(HTML-encoded entities — we decode + strip tags). ``pay_transparency=true``
+adds ``pay_input_ranges``, the pay ranges the description also shows. The board exposes
 first publication and the last update as separate job post attributes.
 
 The list response also carries ``departments`` (array of named groups)
@@ -25,7 +26,7 @@ from urllib.parse import quote
 import httpx
 
 from ats_scrapers.exceptions import DetailFetchError
-from ats_scrapers.models import ATSType, Job
+from ats_scrapers.models import ATSType, CompensationComponent, Job
 from ats_scrapers.scrapers._conditional import conditional_get, response_validators
 from ats_scrapers.scrapers._details import (
     detail_request,
@@ -40,19 +41,33 @@ from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 if TYPE_CHECKING:
     from typing import Any
 
+    from ats_scrapers.models import SalaryPeriod
+
 # ``content=true`` opts the API into returning the full HTML description
 # in each job entry. The flag adds ~5x to the response size but saves
 # us per-job detail fetches across ~3,000 boards.
 API_TEMPLATE = (
-    "https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true"
+    "https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true&pay_transparency=true"
 )
 # Board metadata. ``name`` is the employer's display name ("Stripe"); each
 # listed job also carries ``company_name``, used when this request fails.
 BOARD_TEMPLATE = "https://boards-api.greenhouse.io/v1/boards/{slug}"
 # One posting, in the shape of a listing entry.
-DETAIL_TEMPLATE = "https://boards-api.greenhouse.io/v1/boards/{slug}/jobs/{job_id}"
+DETAIL_TEMPLATE = "https://boards-api.greenhouse.io/v1/boards/{slug}/jobs/{job_id}?pay_transparency=true"
 
 _TAG_RE = re.compile(r"<[^>]+>")
+
+# A pay range's title that names something other than the base pay: on-target
+# earnings, a bonus, a rate per visit ("Routine Assessment Rate").
+_NOT_BASE_PAY = re.compile(
+    r"\b(?:OTE|on[- ]target|target earnings|total|commissions?|bonus(?:es)?|incentives?|variable|equity|stipend"
+    r"|allowance|differential|(?:assessment|clinical|visit|session|shift) rate|(?:shift|visit) rate of pay)\b",
+    re.IGNORECASE,
+)
+_HOURLY = re.compile(r"\b(?:hourly|per hour)\b", re.IGNORECASE)
+_ANNUAL = re.compile(r"\b(?:annual|annually|yearly|per year|per annum)\b", re.IGNORECASE)
+# "Estimated Hourly Pay Range" also heads yearly amounts.
+_HOURLY_CEILING = 1_000
 
 
 def _posting_company(item: dict[str, Any]) -> str | None:
@@ -196,6 +211,8 @@ class GreenhouseScraper(BaseScraper):
             ):
                 requisition_id = req_str
 
+        components = _pay_components(item.get("pay_input_ranges"))
+
         return Job(
             url=item["absolute_url"],
             title=item["title"],
@@ -210,9 +227,61 @@ class GreenhouseScraper(BaseScraper):
             source_updated_at=source_timestamp(item.get("updated_at")),
             fetched_at=datetime.now(UTC),
             raw=raw or None,
+            compensation_components=components or None,
+            **_base_pay(components),
         )
 
 
+def _pay_components(ranges: object) -> list[CompensationComponent]:
+    """The posting's pay ranges, each under the title the employer gave it."""
+    components: list[CompensationComponent] = []
+    for entry in ranges if isinstance(ranges, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        low, high = (_amount(entry.get(key)) for key in ("min_cents", "max_cents"))
+        currency = entry.get("currency_type")
+        if low is None or high is None or low > high or not (isinstance(currency, str) and len(currency) == 3):
+            continue
+        title = " ".join(str(entry.get("title") or "").split())
+        period: SalaryPeriod | None = None
+        if _HOURLY.search(title) and high < _HOURLY_CEILING:
+            period = "HOUR"
+        elif _ANNUAL.search(title) and low >= _HOURLY_CEILING:
+            period = "YEAR"
+        component = CompensationComponent(
+            kind="other" if _NOT_BASE_PAY.search(title) else "base_salary",
+            source_label=title or None,
+            unit="money",
+            currency=currency.upper(),
+            period=period,
+            minimum=low,
+            maximum=high,
+        )
+        if component not in components:
+            components.append(component)
+    return components
+
+
+def _base_pay(components: list[CompensationComponent]) -> dict[str, Any]:
+    """The salary fields: from the lowest to the highest base pay when the
+    ranges, one per region or level, are in one currency and no two periods."""
+    base = [component for component in components if component.kind == "base_salary"]
+    currencies = {component.currency for component in base}
+    periods = {component.period for component in base if component.period}
+    if len(currencies) != 1 or len(periods) > 1:
+        return {}
+    return {
+        "salary_min": min(component.minimum for component in base if component.minimum is not None),
+        "salary_max": max(component.maximum for component in base if component.maximum is not None),
+        "salary_currency": currencies.pop(),
+        "salary_period": periods.pop() if periods else None,
+    }
+
+
+def _amount(cents: object) -> float | None:
+    if isinstance(cents, bool) or not isinstance(cents, (int, float)) or cents <= 0:
+        return None
+    return cents / 100
 
 
 def _clean_description(value: object) -> str | None:

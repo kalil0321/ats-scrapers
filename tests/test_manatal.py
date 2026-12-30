@@ -360,3 +360,30 @@ def test_optional_website_timeout_is_not_retried(httpx_mock):
 
     assert job.company_website is None
     assert [str(r.url) for r in httpx_mock.get_requests()] == [JOBS, ORG]
+
+
+@pytest.mark.parametrize(("fields", "salary"), [
+    ({"is_salary_visible": True, "salary_min": "65000.00", "salary_max": "75000.00", "currency_code": "USD"},
+     (65000, 75000, "USD")),
+    ({"is_salary_visible": True, "salary_min": None, "salary_max": "2100.00", "currency_code": "AED"},
+     (None, 2100, "AED")),
+    ({"is_salary_visible": True, "salary_min": "0.00", "salary_max": "0.00", "currency_code": "USD"},
+     (None, None, None)),
+    ({"is_salary_visible": True, "salary_min": "90", "salary_max": "20", "currency_code": "USD"}, (None, None, None)),
+    ({"is_salary_visible": True, "salary_min": "NaN", "salary_max": "soon", "currency_code": "USD"},
+     (None, None, None)),
+    ({"is_salary_visible": True, "salary_min": "20.00", "salary_max": "25.00", "currency_code": None},
+     (None, None, None)),
+    # Hidden by the employer.
+    ({"is_salary_visible": False, "salary_min": "20.00", "salary_max": "25.00", "currency_code": "USD"},
+     (None, None, None)),
+])
+def test_the_pay_an_employer_shows(httpx_mock, fields, salary) -> None:
+    httpx_mock.add_response(url=ORG, json={"name": "Acme Builders"})
+    httpx_mock.add_response(url=JOBS, json=_page([_job(**fields)]))
+
+    [job] = ManatalScraper("acme").fetch()
+
+    assert (job.salary_min, job.salary_max, job.salary_currency) == salary
+    # The API gives no period.
+    assert job.salary_period is None

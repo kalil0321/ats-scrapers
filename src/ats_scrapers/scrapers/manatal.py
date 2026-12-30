@@ -6,6 +6,9 @@ A Manatal customer publishes its jobs at
     GET /api/v1.0/c/{slug}/                  -> the organisation
     GET /api/v1.0/c/{slug}/jobs/?page_size=20&page={n}  -> the jobs, with their text
 
+A job whose employer shows its pay (``is_salary_visible``) gives ``salary_min``,
+``salary_max`` and ``currency_code``, with no period.
+
 The API refuses with 403 for a while when asked too fast, so pages are read
 one at a time with a pause. A refusal is waited out, and the request goes out
 again through the next of ``retry_routes`` when there is one: sent on at once,
@@ -16,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -194,8 +198,29 @@ class ManatalScraper(BaseScraper):
             location=place or None,
             description=description,
             requisition_id=str(item["id"]) if isinstance(item.get("id"), int) else None,
+            **_pay(item),
             fetched_at=datetime.now(tz=UTC),
         )
+
+
+def _pay(item: dict[str, Any]) -> dict[str, Any]:
+    """The salary fields of a job whose employer shows its pay."""
+    currency = _text(item.get("currency_code"))
+    if item.get("is_salary_visible") is not True or currency is None or len(currency) != 3:
+        return {}
+    low, high = (_amount(item.get(key)) for key in ("salary_min", "salary_max"))
+    if (low is None and high is None) or (low is not None and high is not None and low > high):
+        return {}
+    return {"salary_min": low, "salary_max": high, "salary_currency": currency.upper()}
+
+
+def _amount(value: object) -> float | None:
+    """``"65000.00"`` as a number; ``None`` for no amount or 0."""
+    try:
+        amount = float(value) if isinstance(value, (str, int, float)) else 0.0
+    except ValueError:
+        return None
+    return amount if math.isfinite(amount) and amount > 0 else None
 
 
 def _slug(company_slug: str) -> str:

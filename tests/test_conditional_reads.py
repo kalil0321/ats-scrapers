@@ -9,7 +9,7 @@ from ats_scrapers import CompanyNotFoundError, NotModifiedError
 from ats_scrapers.scrapers import AshbyScraper, GreenhouseScraper, LeverScraper
 from ats_scrapers.scrapers._conditional import conditional_headers
 
-GREENHOUSE = "https://boards-api.greenhouse.io/v1/boards/acme/jobs?content=true"
+GREENHOUSE = "https://boards-api.greenhouse.io/v1/boards/acme/jobs?content=true&pay_transparency=true"
 ASHBY = "https://api.ashbyhq.com/posting-api/job-board/acme?includeCompensation=true"
 ASHBY_BOARD = "https://jobs.ashbyhq.com/acme"
 LEVER = "https://api.lever.co/v0/postings/acme?mode=json"

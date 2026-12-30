@@ -22,8 +22,8 @@ from ats_scrapers.scrapers import GreenhouseScraper
 FIXTURES = Path(__file__).parent / "fixtures" / "greenhouse_details"
 LIVE_ID = "4017544008"
 CLOSED_ID = "4961070008"
-DETAIL = "https://boards-api.greenhouse.io/v1/boards/anthropic/jobs/{}"
-LISTING = "https://boards-api.greenhouse.io/v1/boards/anthropic/jobs?content=true"
+DETAIL = "https://boards-api.greenhouse.io/v1/boards/anthropic/jobs/{}?pay_transparency=true"
+LISTING = "https://boards-api.greenhouse.io/v1/boards/anthropic/jobs?content=true&pay_transparency=true"
 UUID = "0190b3a0-1c2d-7e3f-8a4b-5c6d7e8f9a0b"
 
 
