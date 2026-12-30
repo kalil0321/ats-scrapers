@@ -417,3 +417,16 @@ def test_the_pay_a_posting_states(httpx_mock, compensation, salary) -> None:
 
     for job in (read, described):
         assert (job.salary_min, job.salary_max, job.salary_currency, job.salary_period) == salary
+
+
+def test_the_pay_a_posting_states_replaces_the_known_one_whole(httpx_mock) -> None:
+    payload = {**json.loads(_fixture("live_posting.json")),
+               "compensation": {"max": 36404, "currency": "GBP", "period": "FORTNIGHTLY"}}
+    httpx_mock.add_response(url=f"{API}/{LIVE_ID}", json=payload)
+    known = _job().model_copy(update={"salary_min": 125000.0, "salary_max": 155000.0, "salary_currency": "USD",
+                                      "salary_period": "YEAR", "salary_summary": "$125K to $155K"})
+
+    job = SmartRecruitersScraper("smartrecruiters").get_details(known)
+
+    assert (job.salary_min, job.salary_max, job.salary_currency, job.salary_period, job.salary_summary) == (
+        None, 36404, "GBP", None, None)

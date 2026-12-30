@@ -32,6 +32,7 @@ from ats_scrapers.scrapers._details import (
     detail_request,
     json_text,
     response_error,
+    stated_pay,
     transport_error,
     with_known,
 )
@@ -64,10 +65,14 @@ _NOT_BASE_PAY = re.compile(
     r"|allowance|differential|(?:assessment|clinical|visit|session|shift) rate|(?:shift|visit) rate of pay)\b",
     re.IGNORECASE,
 )
+# "Annual base salary range (excluding bonus)" is base pay.
+_LEFT_OUT = re.compile(r"\b(?:excluding|excludes|not including|exclusive of)\b.*", re.IGNORECASE)
 _HOURLY = re.compile(r"\b(?:hourly|per hour)\b", re.IGNORECASE)
 _ANNUAL = re.compile(r"\b(?:annual|annually|yearly|per year|per annum)\b", re.IGNORECASE)
+_MONTHLY = re.compile(r"\b(?:monthly|per month)\b", re.IGNORECASE)
 # "Estimated Hourly Pay Range" also heads yearly amounts.
 _HOURLY_CEILING = 1_000
+_MONTHLY_CEILING = 50_000
 
 
 def _posting_company(item: dict[str, Any]) -> str | None:
@@ -114,7 +119,7 @@ class GreenhouseScraper(BaseScraper):
         ``job``."""
         item, read = self._read_posting(job)
         company = self.company_name or _posting_company(item) or job.company
-        return with_known(read.model_copy(update={"company": company}), job)
+        return with_known(read.model_copy(update={"company": company}), job, stated=stated_pay(read))
 
     def get_description(self, job: Job) -> str | None:
         """The listing carries descriptions; a job without one is read again."""
@@ -248,8 +253,10 @@ def _pay_components(ranges: object) -> list[CompensationComponent]:
             period = "HOUR"
         elif _ANNUAL.search(title) and low >= _HOURLY_CEILING:
             period = "YEAR"
+        elif _MONTHLY.search(title) and low >= _HOURLY_CEILING and high < _MONTHLY_CEILING:
+            period = "MONTH"
         component = CompensationComponent(
-            kind="other" if _NOT_BASE_PAY.search(title) else "base_salary",
+            kind="other" if _NOT_BASE_PAY.search(_LEFT_OUT.sub("", title)) else "base_salary",
             source_label=title or None,
             unit="money",
             currency=currency.upper(),
@@ -264,11 +271,15 @@ def _pay_components(ranges: object) -> list[CompensationComponent]:
 
 def _base_pay(components: list[CompensationComponent]) -> dict[str, Any]:
     """The salary fields: from the lowest to the highest base pay when the
-    ranges, one per region or level, are in one currency and no two periods."""
+    ranges, one per region or level, are in one currency and one period. A
+    range of unknown period counts as the others' when its amounts meet theirs."""
     base = [component for component in components if component.kind == "base_salary"]
     currencies = {component.currency for component in base}
     periods = {component.period for component in base if component.period}
     if len(currencies) != 1 or len(periods) > 1:
+        return {}
+    if periods and not all(component.period or any(_meet(component, known) for known in base if known.period)
+                           for component in base):
         return {}
     return {
         "salary_min": min(component.minimum for component in base if component.minimum is not None),
@@ -276,6 +287,10 @@ def _base_pay(components: list[CompensationComponent]) -> dict[str, Any]:
         "salary_currency": currencies.pop(),
         "salary_period": periods.pop() if periods else None,
     }
+
+
+def _meet(one: CompensationComponent, other: CompensationComponent) -> bool:
+    return (one.minimum or 0) <= (other.maximum or 0) and (other.minimum or 0) <= (one.maximum or 0)
 
 
 def _amount(cents: object) -> float | None:

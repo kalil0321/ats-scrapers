@@ -37,6 +37,7 @@ from ats_scrapers.models import ATSType, Job, normalize_compensation_period
 from ats_scrapers.scrapers._details import (
     json_text,
     response_error,
+    stated_pay,
     transport_error,
     with_known,
 )
@@ -167,7 +168,8 @@ class SmartRecruitersScraper(BaseScraper):
         read.url = job.url
         if job.raw and read.raw:
             read.raw = {**deepcopy(job.raw), **read.raw}
-        result = with_known(read, job)
+        # A pay the posting states replaces the known one whole.
+        result = with_known(read, job, stated=stated_pay(read))
         _set_replacement(result, target)
         return result
 

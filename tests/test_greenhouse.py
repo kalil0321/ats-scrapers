@@ -143,6 +143,14 @@ def _range(title: str, low: int, high: int, currency: str = "USD") -> dict:
     ([_range("Routine Assessment Rate", 135, 200)], (None, None, None, None)),
     ([_range("US", 196000, 269000), _range("Canada", 176000, 242000, "CAD")], (None, None, None, None)),
     ([_range("Hourly rate", 30, 40), _range("Annual salary", 60000, 80000)], (None, None, None, None)),
+    ([_range("Annual base salary range (excluding bonus):", 186065, 218900)], (186065, 218900, "USD", "YEAR")),
+    ([_range("Annual OTE (excluding equity)", 186065, 218900)], (None, None, None, None)),
+    ([_range("Monthly Base Salary", 6000, 8000)], (6000, 8000, "USD", "MONTH")),
+    ([_range("Monthly Base Salary", 6000, 8000), _range("Annual Base Salary", 72000, 96000)],
+     (None, None, None, None)),
+    # A range whose title gives no period: of the other's only when their amounts meet.
+    ([_range("Weekly pay", 1400, 1800), _range("Annual Base Salary", 72000, 96000)], (None, None, None, None)),
+    ([_range("Zone B", 65000, 90000), _range("Annual Base Salary", 72000, 96000)], (65000, 96000, "USD", "YEAR")),
     ([_range("Salary", 0, 0), {"min_cents": None}, "x"], (None, None, None, None)),
     (None, (None, None, None, None)),
 ])
