@@ -842,6 +842,7 @@ class WorkdayScraper(BaseScraper):
         depth: int,
         size: int,
         recent: date | None,
+        prior_probes: dict[tuple[str, ...], dict[str, Any]] | None = None,
     ) -> int | None:
         """Read the jobs of a capped search that none of the ``covered``
         facet values holds, and return how many no facet reaches: None when
@@ -859,17 +860,24 @@ class WorkdayScraper(BaseScraper):
         """
         if any(len(ids) > _MAX_FILTER_VALUES for _, ids in covered):
             return 0
+        # Only the recursive expansion of ``covered`` on this search reuses
+        # these probes. A narrower search starts over with its own filters.
+        probes = {} if prior_probes is None else prior_probes
         reached: list[tuple[int, dict[str, Any]]] = []
         for n in range(1, len(covered) + 1):
             for subset in itertools.combinations(covered, n):
                 self._check_deadline()
-                payload = await self._request(
-                    client, api, sem,
-                    applied_facets={**applied_facets, **dict(subset)}, offset=0,
-                )
+                key = tuple(param for param, _ in subset)
+                payload = probes.get(key)
                 if payload is None:
-                    return None
-                absorb(payload.get("jobPostings") or [])
+                    payload = await self._request(
+                        client, api, sem,
+                        applied_facets={**applied_facets, **dict(subset)}, offset=0,
+                    )
+                    if payload is None:
+                        return None
+                    probes[key] = payload
+                    absorb(payload.get("jobPostings") or [])
                 reached.append((1 if n % 2 else -1, payload))
         skip = {*applied_facets, *(param for param, _ in covered)}
         plan = _remainder_plan(
@@ -933,7 +941,7 @@ class WorkdayScraper(BaseScraper):
         left = await self._exhaust_remainder(
             client, api, sem,
             applied_facets=applied_facets, covered=[*covered, (other, listed)],
-            facets=facets, absorb=absorb, depth=depth, size=size, recent=recent,
+            facets=facets, absorb=absorb, depth=depth, size=size, recent=recent, prior_probes=probes,
         )
         # Searches of several covered facets at the cap cannot count what is
         # left; the facets read have found what they could.
