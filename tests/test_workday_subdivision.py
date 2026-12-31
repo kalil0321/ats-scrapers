@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from itertools import combinations
 
 import httpx
 import pytest
@@ -435,11 +436,19 @@ def test_jobs_the_first_recovery_facet_misses_are_read_through_a_second(httpx_mo
     }
     jobs |= {f"C{i}": {"locationCountry": [f"c{i % 2}"]} for i in range(15)}
     jobs |= {f"W{i}": {"workerSubType": [f"w{i % 2}"]} for i in range(10)}
-    httpx_mock.add_callback(_Board(jobs).reply, url=API, is_reusable=True)
+    board = _Board(jobs)
+    httpx_mock.add_callback(board.reply, url=API, is_reusable=True)
+    scraper = WorkdayScraper(URL, include_descriptions=False)
+    facets = ("timeType", "locationCountry", "workerSubType")
+    expected_probes = Counter(frozenset(part) for n in range(1, 4) for part in combinations(facets, n))
 
-    scraped = WorkdayScraper(URL, include_descriptions=False).fetch()
-
-    assert sorted(job.requisition_id for job in scraped) == sorted(jobs)
+    for _ in range(2):
+        board.searches.clear()
+        scraped = scraper.fetch()
+        assert sorted(job.requisition_id for job in scraped) == sorted(jobs)
+        probes = Counter(frozenset(filters) for filters in board.searches
+                         if filters and all(len(values) > 1 for values in filters.values()))
+        assert probes == expected_probes
 
 
 def test_a_capped_value_no_facet_narrows_is_read_as_far_as_it_shows(httpx_mock, small_cap) -> None:
