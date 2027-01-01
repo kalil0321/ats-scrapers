@@ -85,6 +85,10 @@ class BaseScraper(ABC):
     #: board's new ones; a read that raises leaves them as they were.
     conditional_reads: ClassVar[bool] = False
 
+    #: Raised when ``get_description`` gives another text for a posting whose
+    #: page did not change: a caller that keeps texts reads them again.
+    description_revision: ClassVar[int] = 0
+
     def __init__(
         self,
         company_slug: str,

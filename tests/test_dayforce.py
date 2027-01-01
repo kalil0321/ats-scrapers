@@ -40,8 +40,9 @@ def _posting(posting_id: int, *locations: dict[str, object], **changes: object) 
     }
 
 
-def _context(httpx_mock, cultures: object = ("en-US",), company: str | None = "Mayfair Diagnostics") -> None:
-    context: dict[str, Any] = {"cultureCode": "en-US", "candidateCorrespondenceClientName": company}
+def _context(httpx_mock, cultures: object = ("en-US",), company: str | None = "Mayfair Diagnostics",
+             **more: object) -> None:
+    context: dict[str, Any] = {"cultureCode": "en-US", "candidateCorrespondenceClientName": company, **more}
     if cultures is not None:
         context["isoCultureCodes"] = list(cultures) if isinstance(cultures, tuple) else cultures
     httpx_mock.add_response(url=CONTEXT_URL, json=context)
@@ -121,6 +122,18 @@ def test_a_listed_job_carries_no_part_of_its_text(httpx_mock) -> None:
 
     assert job.description is None
     assert "Read scans" not in str(job.raw)
+
+
+def test_a_turned_off_site_gives_the_text_of_its_search(httpx_mock) -> None:
+    # Its job pages redirect to ``disabledSite``, so no page gives the text.
+    _context(httpx_mock, isDisabled=True)
+    httpx_mock.add_response(url=CSRF_URL, json={"csrfToken": "tok"})
+    _search(httpx_mock, [_posting(3612, CALGARY, jobDescription="Nurse&nbsp;\n\nCare &amp; support.\n")])
+
+    [job] = DayforceScraper("mayfair/CANDIDATEPORTAL").fetch()
+
+    assert job.description == "Nurse\xa0\n\nCare & support."
+    assert "Care" not in str(job.raw)
 
 
 def test_a_listed_jobs_text_is_read_from_its_page(httpx_mock) -> None:

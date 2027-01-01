@@ -326,3 +326,40 @@ def test_get_description_is_none_for_a_closed_posting(httpx_mock) -> None:
 def test_get_description_keeps_a_listed_description(httpx_mock) -> None:
     assert _scraper().get_description(_job(description="Listed.")) == "Listed."
     assert httpx_mock.get_requests() == []
+
+
+def _text(httpx_mock: HTTPXMock, **content: str) -> str | None:
+    httpx_mock.add_response(url=PAGE_URL, text=_page(_posting(jobPostingContent=content)))
+    return _scraper().get_description(_job())
+
+
+def test_an_image_given_as_data_leaves_room_for_the_text(httpx_mock) -> None:
+    logo = f"<p><img alt='' style=\"width:9px\" src=\"data:image/png;base64,{'iVBO' * 20_000}\" /></p>"
+
+    assert _text(httpx_mock, jobDescriptionHeader=logo, jobDescription="<p>Care for residents.</p>") == (
+        "<p></p>\n<p>Care for residents.</p>"
+    )
+
+
+def test_styles_do_not_count_as_text(httpx_mock) -> None:
+    style = "font-family:&quot;Open Sans&quot;;mso-list:l0 level1 lfo1;" * 20
+    words = "".join(f'<li class="a" style="{style}">Duty {n}</li>' for n in range(200))
+
+    text = _text(httpx_mock, jobDescription=f"<style>li {{color: red}}</style><!-- note --><ul>{words}</ul>")
+
+    assert text == "<ul>" + "".join(f"<li>Duty {n}</li>" for n in range(200)) + "</ul>"
+
+
+def test_links_pictures_and_list_numbers_stay(httpx_mock) -> None:
+    text = _text(
+        httpx_mock,
+        jobDescription=(
+            '<ol type="1" start="3" class="x"><li>See <a target="_blank" href="https://x.example/?a=1&amp;b=2">us</a>'
+            '<br/></li></ol><img width="5" src="https://x.example/a.png" alt="Team"><p>5 < 6 and 7 > 2</p>'
+        ),
+    )
+
+    assert text == (
+        '<ol start="3"><li>See <a href="https://x.example/?a=1&b=2">us</a>'
+        '<br></li></ol><img src="https://x.example/a.png" alt="Team"><p>5 < 6 and 7 > 2</p>'
+    )
