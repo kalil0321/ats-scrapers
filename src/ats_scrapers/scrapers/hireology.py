@@ -17,6 +17,7 @@ from urllib.parse import quote, unquote, urlparse
 from ats_scrapers.exceptions import ScraperError
 from ats_scrapers.models import ATSType, EmploymentType, Job, SalaryPeriod
 from ats_scrapers.scrapers._bs4 import bs4_soup, text_lines
+from ats_scrapers.scrapers._conditional import conditional_get, response_validators
 from ats_scrapers.scrapers._source_timestamp import source_timestamp
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
@@ -124,6 +125,7 @@ class HireologyScraper(BaseScraper):
     """Scrape one public Hireology employer portal."""
 
     ats = ATSType.HIREOLOGY
+    conditional_reads = True
     default_headers: ClassVar[dict[str, str]] = {
         "Accept": "application/json,text/html,application/xhtml+xml",
         "User-Agent": "Mozilla/5.0",
@@ -137,12 +139,14 @@ class HireologyScraper(BaseScraper):
         include_descriptions: bool = True,
         proxy: str | None = None,
         company_name: str | None = None,
+        validators: dict[str, str] | None = None,
     ) -> None:
         super().__init__(
             company_slug,
             timeout=timeout,
             include_descriptions=include_descriptions,
             proxy=proxy,
+            validators=validators,
         )
         self.company_slug = _require_path_segment(
             company_slug,
@@ -155,7 +159,7 @@ class HireologyScraper(BaseScraper):
         async with self.make_fetcher() as fetch:
             # A tenant that is gone answers 404, which the fetcher reports
             # as ``CompanyNotFoundError``.
-            items = await self._fetch_all(fetch)
+            items, validators = await self._fetch_all(fetch)
             company = self.company_name
             if company is None and any(
                 not _organization_name(item) for item in items
@@ -175,6 +179,7 @@ class HireologyScraper(BaseScraper):
                 )
             seen.add(str(job.ats_id))
             jobs.append(job)
+        self.validators = validators
         return jobs
 
     async def _page_company(self, fetch: Any) -> str | None:
@@ -189,13 +194,17 @@ class HireologyScraper(BaseScraper):
         title = soup.title.get_text(" ", strip=True) if soup.title else ""
         return _clean_text(title.removeprefix("Jobs for "))
 
-    async def _fetch_all(self, fetch: Any) -> list[dict[str, Any]]:
-        first = await fetch.get_json(
+    async def _fetch_all(self, fetch: Any) -> tuple[list[dict[str, Any]], dict[str, str] | None]:
+        """Every item, and the listing's validators when it fits one page:
+        a page's validators say nothing of the other pages."""
+        response = await conditional_get(
+            fetch,
             LISTING_API_URL.format(tenant=self._quoted_slug),
+            self.validators,
             params={"page": 1, "page_size": PAGE_SIZE},
         )
         items, expected = _listing_page(
-            first,
+            response.json(),
             tenant=self.company_slug,
             expected_page=1,
         )
@@ -228,7 +237,7 @@ class HireologyScraper(BaseScraper):
                 f"Hireology ({self.company_slug}) expected {expected} jobs, "
                 f"received {len(all_items)}"
             )
-        return all_items
+        return all_items, response_validators(response) if len(items) == expected else None
 
     def _parse_job(
         self,

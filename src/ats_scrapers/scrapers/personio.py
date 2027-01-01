@@ -32,11 +32,13 @@ import httpx
 from ats_scrapers.exceptions import (
     CompanyNotFoundError,
     DetailFetchError,
+    NotModifiedError,
     PostingClosedError,
     ScraperError,
 )
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._bs4 import text_lines
+from ats_scrapers.scrapers._conditional import conditional_get, response_validators
 from ats_scrapers.scrapers._details import (
     detail_request,
     is_challenge,
@@ -52,7 +54,7 @@ from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 if TYPE_CHECKING:
     from typing import Any
 
-    from ats_scrapers.fetch import Fetcher
+    from ats_scrapers.fetch import Fetcher, FetchResponse
 
 ENDPOINTS = ("/search.json", "/api/careers/jobs/list/")
 FEED_PATH = "/xml"
@@ -103,6 +105,7 @@ _EMPLOYMENT_TYPE_PATTERNS = {
 @ScraperRegistry.register(ATSType.PERSONIO)
 class PersonioScraper(BaseScraper):
     ats = ATSType.PERSONIO
+    conditional_reads = True
 
     def __init__(
         self,
@@ -111,12 +114,14 @@ class PersonioScraper(BaseScraper):
         timeout: float = 30.0,
         include_descriptions: bool = True,
         proxy: str | None = None,
+        validators: dict[str, str] | None = None,
     ) -> None:
         super().__init__(
             company_slug,
             timeout=timeout,
             include_descriptions=include_descriptions,
             proxy=proxy,
+            validators=validators,
         )
         slug = company_slug.strip()
         if slug.startswith(("http://", "https://")):
@@ -130,6 +135,8 @@ class PersonioScraper(BaseScraper):
         answered = False
         jobs: list[Job] = []
         async with self.make_fetcher() as fetch:
+            # The listing carries no validators, the feed does.
+            feed_response = await self._read_feed(fetch, base) if self.validators else None
             for path in ENDPOINTS:
                 try:
                     response = await fetch.request(
@@ -165,7 +172,11 @@ class PersonioScraper(BaseScraper):
                     jobs = [self._parse_job(item, base) for item in items]
                     break
             if jobs:
-                feed = await self._read_feed(fetch, base)
+                feed_response = feed_response or await self._read_feed(fetch, base)
+                feed = (
+                    _parse_feed(feed_response.text, descriptions=self.include_descriptions)
+                    if feed_response else {}
+                )
                 for job in jobs:
                     entry = feed.get(job.ats_id or "")
                     if entry:
@@ -176,11 +187,15 @@ class PersonioScraper(BaseScraper):
                     await asyncio.gather(*(
                         self._enrich_description(fetch, sem, j) for j in jobs
                     ))
+                # Only a feed with the very jobs of the listing stands for it.
+                same = feed.keys() == {job.ats_id for job in jobs}
+                self.validators = response_validators(feed_response) if feed_response and same else None
                 return jobs
         # A path that failed may hold openings the paths that answered do not list.
         if error:
             raise error
         if answered:
+            self.validators = None
             return []
         # Personio answers 404 on every path of a careers site that does not exist.
         raise CompanyNotFoundError(
@@ -279,18 +294,20 @@ class PersonioScraper(BaseScraper):
 
         return self._run_sync(run())
 
-    async def _read_feed(self, fetch: Fetcher, base: str) -> dict[str, _FeedEntry]:
+    async def _read_feed(self, fetch: Fetcher, base: str) -> FetchResponse | None:
         """Best-effort: a site without the feed keeps listing rows without a
-        date and reads detail pages for descriptions."""
+        date and reads detail pages for descriptions.
+
+        Raises :class:`NotModifiedError` while the feed is unchanged."""
         try:
-            response = await fetch.request(
-                "GET", f"{base}{FEED_PATH}", handled=_HANDLED_STATUSES,
+            response = await conditional_get(
+                fetch, f"{base}{FEED_PATH}", self.validators, handled=_HANDLED_STATUSES,
             )
+        except NotModifiedError:
+            raise
         except ScraperError:
-            return {}
-        if response.status_code != 200:
-            return {}
-        return _parse_feed(response.text, descriptions=self.include_descriptions)
+            return None
+        return response if response.status_code == 200 else None
 
     async def _fetch_description(self, fetch: Fetcher, job: Job) -> str | None:
         """Pull the description body out of the detail page's

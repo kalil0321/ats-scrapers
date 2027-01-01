@@ -27,6 +27,7 @@ from ats_scrapers.exceptions import (
     ScraperError,
 )
 from ats_scrapers.models import ATSType, EmploymentType, Job, SalaryPeriod, WorkplaceType
+from ats_scrapers.scrapers._conditional import conditional_get, response_validators
 from ats_scrapers.scrapers._details import (
     detail_request,
     is_challenge,
@@ -276,6 +277,7 @@ class FactorialScraper(BaseScraper):
     """Fetch open job postings for one Factorial HR employer portal."""
 
     ats = ATSType.FACTORIAL
+    conditional_reads = True
     default_headers: ClassVar[dict[str, str]] = {
         "User-Agent": "Mozilla/5.0",
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -289,6 +291,7 @@ class FactorialScraper(BaseScraper):
         timeout: float = 30.0,
         include_descriptions: bool = True,
         proxy: str | None = None,
+        validators: dict[str, str] | None = None,
     ) -> None:
         slug = parse_factorial_slug(company_slug)
         super().__init__(
@@ -296,6 +299,7 @@ class FactorialScraper(BaseScraper):
             timeout=timeout,
             include_descriptions=include_descriptions,
             proxy=proxy,
+            validators=validators,
         )
         self.slug = slug
         self.company_name = " ".join((company_name or "").split()) or None
@@ -303,11 +307,14 @@ class FactorialScraper(BaseScraper):
 
     async def afetch(self) -> list[Job]:
         async with self.make_fetcher(follow_redirects=True, missing_host_not_found=True) as fetch:
-            response = await fetch.request("GET", self.sitemap_url, handled=frozenset({404, 410}))
+            response = await conditional_get(
+                fetch, self.sitemap_url, self.validators, handled=frozenset({404, 410})
+            )
             if response.status_code in (404, 410):
                 raise CompanyNotFoundError(f"Factorial portal {self.slug!r} was not found")
             entries = _parse_sitemap(response.text)
             if not entries:
+                self.validators = response_validators(response)
                 return []
 
         results: list[Job | None] = [None] * len(entries)
@@ -330,6 +337,7 @@ class FactorialScraper(BaseScraper):
                     task.cancel()
                 await asyncio.gather(*workers, return_exceptions=True)
 
+        self.validators = response_validators(response)
         return [job for job in results if job is not None]
 
     async def _fetch_posting(

@@ -26,6 +26,7 @@ from ats_scrapers.exceptions import (
     ScraperError,
 )
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._conditional import conditional_get, response_validators
 from ats_scrapers.scrapers._details import (
     detail_request,
     is_challenge,
@@ -91,6 +92,7 @@ class CrelateScraper(BaseScraper):
     """Fetch open postings for one Crelate job portal."""
 
     ats = ATSType.CRELATE
+    conditional_reads = True
     default_headers: ClassVar[dict[str, str]] = {
         "User-Agent": "Mozilla/5.0",
         "Accept": "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
@@ -104,6 +106,7 @@ class CrelateScraper(BaseScraper):
         timeout: float = 30.0,
         include_descriptions: bool = True,
         proxy: str | None = None,
+        validators: dict[str, str] | None = None,
     ) -> None:
         org = parse_crelate_org(company_slug)
         super().__init__(
@@ -111,6 +114,7 @@ class CrelateScraper(BaseScraper):
             timeout=timeout,
             include_descriptions=include_descriptions,
             proxy=proxy,
+            validators=validators,
         )
         self.org = org
         self.company_name = " ".join((company_name or "").split()) or None
@@ -119,10 +123,12 @@ class CrelateScraper(BaseScraper):
 
     async def afetch(self) -> list[Job]:
         async with self.make_fetcher(follow_redirects=True) as fetch:
-            response = await fetch.request("GET", self.feed_url, handled=frozenset({404}))
+            response = await conditional_get(fetch, self.feed_url, self.validators, handled=frozenset({404}))
         if response.status_code == 404:
             raise CompanyNotFoundError(f"Crelate portal {self.org!r} was not found")
-        return self._parse_feed(response.text)
+        jobs = self._parse_feed(response.text)
+        self.validators = response_validators(response)
+        return jobs
 
     def get_description(self, job: Job) -> str | None:
         if job.description:

@@ -42,6 +42,7 @@ from xml.etree import ElementTree as ET
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._company_website import jsonld_organization_url, with_company_website
+from ats_scrapers.scrapers._conditional import conditional_get, response_validators
 from ats_scrapers.scrapers._engagement import engagement_from_label
 from ats_scrapers.scrapers._job_places import workplace_type
 from ats_scrapers.scrapers._slug import require_host_label
@@ -120,6 +121,7 @@ class PinpointScraper(BaseScraper):
     """
 
     ats = ATSType.PINPOINT
+    conditional_reads = True
 
     default_headers: ClassVar[dict[str, str]] = {
         "User-Agent": "Mozilla/5.0",
@@ -134,12 +136,14 @@ class PinpointScraper(BaseScraper):
         include_descriptions: bool = True,
         proxy: str | None = None,
         fetch_company_website: bool = False,
+        validators: dict[str, str] | None = None,
     ) -> None:
         super().__init__(
             company_slug,
             timeout=timeout,
             include_descriptions=include_descriptions,
             proxy=proxy,
+            validators=validators,
         )
         self.fetch_company_website = fetch_company_website
         self.company_slug = require_host_label(
@@ -149,7 +153,7 @@ class PinpointScraper(BaseScraper):
     async def afetch(self) -> list[Job]:
         url = API_TEMPLATE.format(slug=self.company_slug)
         async with self.make_fetcher(follow_redirects=False) as fetch:
-            response = await fetch.request("GET", url, handled=_REDIRECT_STATUSES)
+            response = await conditional_get(fetch, url, self.validators, handled=_REDIRECT_STATUSES)
             if response.status_code in _REDIRECT_STATUSES:
                 raise CompanyNotFoundError(
                     f"Pinpoint tenant has no active careers site: {self.company_slug}"
@@ -193,6 +197,7 @@ class PinpointScraper(BaseScraper):
                     job.posted_at = published.get(job_id)
         if self.fetch_company_website and jobs:
             with_company_website(jobs.values(), await self._website(jobs.values()))
+        self.validators = response_validators(response)
         return list(jobs.values())
 
     async def _website(self, jobs: Iterable[Job]) -> str | None:

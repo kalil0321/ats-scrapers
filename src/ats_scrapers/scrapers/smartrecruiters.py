@@ -34,6 +34,7 @@ from pydantic import HttpUrl, ValidationError
 
 from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
 from ats_scrapers.models import ATSType, Job, normalize_compensation_period
+from ats_scrapers.scrapers._conditional import conditional_get, response_validators
 from ats_scrapers.scrapers._details import (
     json_text,
     response_error,
@@ -94,6 +95,7 @@ _EMPLOYMENT_TYPE_MAP = {
 @ScraperRegistry.register(ATSType.SMARTRECRUITERS)
 class SmartRecruitersScraper(BaseScraper):
     ats = ATSType.SMARTRECRUITERS
+    conditional_reads = True
 
     def __init__(
         self,
@@ -104,6 +106,7 @@ class SmartRecruitersScraper(BaseScraper):
         proxy: str | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
         changed_since: datetime | None = None,
+        validators: dict[str, str] | None = None,
     ) -> None:
         """With ``changed_since``, only the first pages of the listing are
         read, while each lists a posting released at that time or later, and
@@ -116,6 +119,7 @@ class SmartRecruitersScraper(BaseScraper):
             include_descriptions=include_descriptions,
             proxy=proxy,
             transport=transport,
+            validators=validators,
         )
         if changed_since is not None and changed_since.utcoffset() is None:
             raise ValueError("changed_since needs a time zone")
@@ -176,16 +180,22 @@ class SmartRecruitersScraper(BaseScraper):
     async def afetch(self) -> list[Job]:
         url = API_TEMPLATE.format(slug=self.company_slug)
         all_jobs: list[Job] = []
+        validators: dict[str, str] | None = None
         offset = 0
         async with self.make_fetcher() as fetch:
             while True:
-                payload = await fetch.get_json(
-                    url, params={"limit": PAGE_LIMIT, "offset": offset},
+                response = await conditional_get(
+                    fetch, url, None if offset else self.validators,
+                    params={"limit": PAGE_LIMIT, "offset": offset},
                 )
-                content = payload.get("content", [])
+                content = response.json().get("content", [])
                 recent = [item for item in content if self._is_recent(item)]
                 all_jobs.extend(self._parse_job(item) for item in recent)
                 if len(content) < PAGE_LIMIT or not recent:
+                    # A page's validators say nothing of the other pages, and a
+                    # read since a date leaves out what it saw close.
+                    if len(content) < PAGE_LIMIT and not offset and self.changed_since is None:
+                        validators = response_validators(response)
                     break
                 offset += PAGE_LIMIT
 
@@ -194,6 +204,7 @@ class SmartRecruitersScraper(BaseScraper):
                 await asyncio.gather(*(
                     self._enrich_detail(fetch, sem, j) for j in all_jobs
                 ))
+        self.validators = validators
         return all_jobs
 
     def _is_recent(self, item: dict[str, Any]) -> bool:

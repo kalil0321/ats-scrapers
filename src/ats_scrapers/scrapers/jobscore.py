@@ -32,6 +32,7 @@ from ats_scrapers.models import (
     WorkplaceType,
 )
 from ats_scrapers.scrapers._company_website import company_website
+from ats_scrapers.scrapers._conditional import conditional_get, response_validators
 from ats_scrapers.scrapers._details import (
     detail_request,
     is_challenge,
@@ -189,6 +190,7 @@ class JobScoreScraper(BaseScraper):
     """Fetch open job postings for one JobScore employer via ``feed.json``."""
 
     ats = ATSType.JOBSCORE
+    conditional_reads = True
     default_headers: ClassVar[dict[str, str]] = {
         "User-Agent": "Mozilla/5.0",
         "Accept": "application/json",
@@ -202,6 +204,7 @@ class JobScoreScraper(BaseScraper):
         timeout: float = 30.0,
         include_descriptions: bool = True,
         proxy: str | None = None,
+        validators: dict[str, str] | None = None,
     ) -> None:
         slug = parse_jobscore_slug(company_slug)
         super().__init__(
@@ -209,6 +212,7 @@ class JobScoreScraper(BaseScraper):
             timeout=timeout,
             include_descriptions=include_descriptions,
             proxy=proxy,
+            validators=validators,
         )
         self.slug = slug
         self.company_name = " ".join((company_name or "").split()) or None
@@ -216,7 +220,9 @@ class JobScoreScraper(BaseScraper):
 
     async def afetch(self) -> list[Job]:
         async with self.make_fetcher(follow_redirects=True) as fetch:
-            response = await fetch.request("GET", self.feed_url, handled=frozenset({404, 410}))
+            response = await conditional_get(
+                fetch, self.feed_url, self.validators, handled=frozenset({404, 410})
+            )
             if response.status_code in (404, 410):
                 raise CompanyNotFoundError(f"JobScore board {self.slug!r} was not found")
             try:
@@ -244,6 +250,7 @@ class JobScoreScraper(BaseScraper):
                 continue
             seen.add(job.ats_id)
             jobs.append(job)
+        self.validators = response_validators(response)
         return jobs
 
     def get_description(self, job: Job) -> str | None:
