@@ -6,8 +6,9 @@ www.dayforcehcm.com is not used: its robots.txt disallows every path.
 
 The search gives a posting's main text without the header and footer its page
 shows, so a listed job carries no description: ``get_description`` reads the
-whole text from the job page. A site its tenant turned off shows no page but
-still lists its postings: those carry the search's text.
+whole text from the job page. A site its tenant turned off still answers the
+search, but each of its job and apply pages redirects to ``disabledSite``: it
+lists no job.
 """
 
 from __future__ import annotations
@@ -267,6 +268,9 @@ class DayforceScraper(BaseScraper):
             raise ScraperError(
                 f"Dayforce ({self.tenant}/{self.board}) career site named no languages"
             )
+        self.site_off = context.get("isDisabled") is True
+        if self.site_off:
+            return []
         company = _string(context.get("candidateCorrespondenceClientName"))
         token = (await fetch.get_json(f"{site}/api/auth/csrf")).get("csrfToken")
         if not isinstance(token, str) or not token:
@@ -275,14 +279,10 @@ class DayforceScraper(BaseScraper):
                 f"anti-forgery token"
             )
         rows: list[dict[str, Any]] = []
-        gives_texts = self.include_descriptions and context.get("isDisabled") is True
         # A search lists only the postings written in its language.
         for culture in dict.fromkeys(culture.strip() for culture in cultures):
             for posting in await self._search(fetch, token, culture):
-                text = {"Description": posting.get("jobDescription")} if gives_texts else {}
-                rows.extend(
-                    {**row, **text} for row in _feed_rows(posting, culture=culture, company=company)
-                )
+                rows.extend(_feed_rows(posting, culture=culture, company=company))
         return rows
 
     async def _search(self, fetch: Fetcher, token: str, culture: str) -> list[dict[str, Any]]:
@@ -358,7 +358,6 @@ class DayforceScraper(BaseScraper):
             region=_CONTINENTS.get(country) if country else None,
             locations=[place] if place else None,
             is_remote=is_remote,
-            description=_clean_description(item.get("Description")),
             posted_at=_parse_date(item.get("DatePosted")),
             fetched_at=datetime.now(tz=UTC),
             language=_language(culture),

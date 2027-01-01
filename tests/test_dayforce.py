@@ -124,26 +124,17 @@ def test_a_listed_job_carries_no_part_of_its_text(httpx_mock) -> None:
     assert "Read scans" not in str(job.raw)
 
 
-def test_a_turned_off_site_gives_the_text_of_its_search(httpx_mock) -> None:
-    # Its job pages redirect to ``disabledSite``, so no page gives the text.
-    _context(httpx_mock, isDisabled=True)
-    httpx_mock.add_response(url=CSRF_URL, json={"csrfToken": "tok"})
-    _search(httpx_mock, [_posting(3612, CALGARY, jobDescription="Nurse&nbsp;\n\nCare &amp; support.\n")])
+@pytest.mark.parametrize("off", [True, False])
+def test_a_turned_off_site_lists_no_job(httpx_mock, off: bool) -> None:
+    # Its search still answers, and each of its pages opens ``disabledSite``.
+    if off:
+        _context(httpx_mock, isDisabled=True)
+    else:
+        _site(httpx_mock, _posting(3612, CALGARY), isDisabled=False)
+    scraper = DayforceScraper("mayfair/CANDIDATEPORTAL")
 
-    [job] = DayforceScraper("mayfair/CANDIDATEPORTAL").fetch()
-
-    assert job.description == "Nurse\xa0\n\nCare & support."
-    assert "Care" not in str(job.raw)
-
-
-def test_a_turned_off_site_lists_no_text_when_none_is_wanted(httpx_mock) -> None:
-    _context(httpx_mock, isDisabled=True)
-    httpx_mock.add_response(url=CSRF_URL, json={"csrfToken": "tok"})
-    _search(httpx_mock, [_posting(3612, CALGARY)])
-
-    [job] = DayforceScraper("mayfair/CANDIDATEPORTAL", include_descriptions=False).fetch()
-
-    assert job.description is None
+    assert len(scraper.fetch()) == (0 if off else 1)
+    assert scraper.site_off is off
 
 
 def test_a_listed_jobs_text_is_read_from_its_page(httpx_mock) -> None:

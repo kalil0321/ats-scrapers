@@ -89,6 +89,10 @@ class BaseScraper(ABC):
     #: page did not change: a caller that keeps texts reads them again.
     description_revision: ClassVar[int] = 0
 
+    #: Set by a listing read whose site says it is turned off: that it lists no
+    #: job is then the site's word, not a read gone wrong.
+    site_off: bool = False
+
     def __init__(
         self,
         company_slug: str,
