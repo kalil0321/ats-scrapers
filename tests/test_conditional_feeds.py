@@ -105,9 +105,6 @@ SOURCES = {
     "hireology": Source(HireologyScraper, HIREOLOGY.format(1), {"json": _hireology(1)}),
     "jobscore": Source(JobScoreScraper, "https://careers.jobscore.com/jobs/acme/feed.json", {"json": {"jobs": [
         {"id": "a1", "title": "Engineer", "detail_url": "https://careers.jobscore.com/careers/acme/jobs/engineer-a1"}]}}),
-    "personio": Source(
-        PersonioScraper, f"{PERSONIO}/xml", {"text": _feed(1)},
-        ((f"{PERSONIO}/search.json", {"json": [{"id": 1, "name": "Engineer"}]}),)),
     "pinpoint": Source(PinpointScraper, "https://acme.pinpointhq.com/postings.json", {"json": {"data": [
         {"id": "p1", "title": "Engineer", "url": "https://acme.pinpointhq.com/en/postings/p1"}]}}),
     "quickin": Source(
@@ -183,27 +180,45 @@ def test_a_listing_of_several_pages_keeps_no_validators(httpx_mock):
     assert conditional == [QUICKIN.format(1), HIREOLOGY.format(1), TEAMTAILOR, SMARTRECRUITERS.format(0)]
 
 
-@pytest.mark.parametrize(("listed", "fed"), [((1, 2), (1,)), ((1,), (1, 2)), ((), (1,))])
-def test_a_personio_feed_with_other_jobs_keeps_no_validators(httpx_mock, listed, fed):
-    httpx_mock.add_response(url=f"{PERSONIO}/search.json", json=[{"id": i, "name": "Engineer"} for i in listed])
-    httpx_mock.add_response(url=f"{PERSONIO}/api/careers/jobs/list/", json=[], is_optional=True)
-    httpx_mock.add_response(url=f"{PERSONIO}/xml", text=_feed(*fed), headers=HEADERS)
-    scraper = _read(SOURCES["personio"], validators=OLD)
-    assert len(scraper.fetch()) == len(listed)
+def _personio(httpx_mock, *ids: int, **feed: Any) -> None:
+    httpx_mock.add_response(url=f"{PERSONIO}/search.json", json=[{"id": i, "name": "Engineer"} for i in ids])
+    httpx_mock.add_response(url=f"{PERSONIO}/xml", **(feed or {"text": _feed(*ids)}), is_optional=True)
+
+
+@pytest.mark.parametrize("feed", [{}, {"status_code": 404}])
+def test_personio_compares_the_listing_itself(httpx_mock, feed):
+    read = [PersonioScraper("acme", include_descriptions=False)]
+    _personio(httpx_mock, 1, 2, **feed)
+    assert len(read[0].fetch()) == 2
+    found = read[0].validators
+    assert found
+
+    _personio(httpx_mock, 1, 2, **feed)
+    again = PersonioScraper("acme", include_descriptions=False, validators=found)
+    with pytest.raises(NotModifiedError):
+        again.fetch()
+    assert again.validators == found
+    assert str(httpx_mock.get_requests()[-1].url) == f"{PERSONIO}/search.json"
+
+    _personio(httpx_mock, 1, 3, **feed)
+    changed = PersonioScraper("acme", include_descriptions=False, validators=found)
+    assert {job.ats_id for job in changed.fetch()} == {"1", "3"}
+    assert changed.validators not in (None, found)
+
+
+def test_an_empty_personio_site_keeps_no_validators(httpx_mock):
+    _personio(httpx_mock)
+    httpx_mock.add_response(url=f"{PERSONIO}/api/careers/jobs/list/", json=[])
+    scraper = PersonioScraper("acme", validators=OLD)
+    assert scraper.fetch() == []
     assert scraper.validators is None
 
 
-def test_a_personio_site_whose_feed_fails_is_read_from_its_listing(httpx_mock):
-    httpx_mock.add_response(url=f"{PERSONIO}/xml", status_code=404, is_reusable=True)
-    httpx_mock.add_response(url=f"{PERSONIO}/search.json", json=[{"id": 1, "name": "Engineer"}])
-    scraper = _read(SOURCES["personio"], validators=OLD)
-    assert len(scraper.fetch()) == 1
-    assert scraper.validators is None
-
-
-def test_a_smartrecruiters_read_since_a_date_keeps_no_validators(httpx_mock):
+def test_a_smartrecruiters_read_since_a_date_is_unconditional(httpx_mock):
     source = SOURCES["smartrecruiters"]
     httpx_mock.add_response(url=source.url, headers=HEADERS, **source.answer)
     scraper = _read(source, validators=OLD, changed_since=datetime(2026, 12, 31, tzinfo=UTC))
     assert len(scraper.fetch()) == 1
     assert scraper.validators is None
+    (asked,) = httpx_mock.get_requests()
+    assert "If-None-Match" not in asked.headers and "If-Modified-Since" not in asked.headers

@@ -9,6 +9,8 @@ them weakly).
 
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import TYPE_CHECKING, Any
 
 from ats_scrapers.exceptions import NotModifiedError
@@ -38,6 +40,12 @@ def response_validators(response: FetchResponse) -> dict[str, str] | None:
         if (value := headers.get(header))
     }
     return found or None
+
+
+def content_validators(content: Any) -> dict[str, str]:
+    """Validators made of a listing's own JSON, for a server that sends none."""
+    text = json.dumps(content, sort_keys=True, ensure_ascii=False)
+    return {"etag": f'"sha256-{hashlib.sha256(text.encode()).hexdigest()}"'}
 
 
 async def conditional_get(

@@ -82,7 +82,9 @@ class BaseScraper(ABC):
     #: (``etag``, ``last_modified``), it raises
     #: :class:`~ats_scrapers.exceptions.NotModifiedError` while the listing is
     #: unchanged. Once a full read returns its jobs, ``validators`` holds the
-    #: board's new ones; a read that raises leaves them as they were.
+    #: board's new ones; a read that raises leaves them as they were. An edit
+    #: seen only on a posting's own page does not change the listing: read a
+    #: board without validators now and then.
     conditional_reads: ClassVar[bool] = False
 
     #: Raised when ``get_description`` gives another text for a posting whose

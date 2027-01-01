@@ -185,7 +185,7 @@ class SmartRecruitersScraper(BaseScraper):
         async with self.make_fetcher() as fetch:
             while True:
                 response = await conditional_get(
-                    fetch, url, None if offset else self.validators,
+                    fetch, url, None if offset or self.changed_since else self.validators,
                     params={"limit": PAGE_LIMIT, "offset": offset},
                 )
                 content = response.json().get("content", [])
