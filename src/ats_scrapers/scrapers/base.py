@@ -85,6 +85,14 @@ class BaseScraper(ABC):
     #: board's new ones; a read that raises leaves them as they were.
     conditional_reads: ClassVar[bool] = False
 
+    #: Raised when ``get_description`` gives another text for a posting whose
+    #: page did not change: a caller that keeps texts reads them again.
+    description_revision: ClassVar[int] = 0
+
+    #: Set by a listing read whose site says it is turned off: that it lists no
+    #: job is then the site's word, not a read gone wrong.
+    site_off: bool = False
+
     def __init__(
         self,
         company_slug: str,

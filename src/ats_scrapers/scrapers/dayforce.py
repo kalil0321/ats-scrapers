@@ -6,7 +6,9 @@ www.dayforcehcm.com is not used: its robots.txt disallows every path.
 
 The search gives a posting's main text without the header and footer its page
 shows, so a listed job carries no description: ``get_description`` reads the
-whole text from the job page.
+whole text from the job page. A site its tenant turned off still answers the
+search, but each of its job and apply pages redirects to ``disabledSite``: it
+lists no job.
 """
 
 from __future__ import annotations
@@ -42,6 +44,14 @@ _NEXT_DATA_RE = re.compile(
 # A job page asked for under another locale redirects to the posting's own;
 # every page of a career site its tenant turned off redirects here.
 _DISABLED_SITE = "disabledsite"
+# Employers paste logos into a text as data, and a style on every word: more
+# than the text's limit, before its first line.
+_MAX_TEXT = 25_000
+_UNSEEN_RE = re.compile(r"<!--.*?-->|<(style|script)\b[^>]*>.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
+_TAG_RE = re.compile(r"""<([a-z][a-z0-9:]*)((?:"[^"]*"|'[^']*'|[^"'>])*)>""", re.IGNORECASE)
+_ATTRIBUTE_RE = re.compile(
+    r"""(?<![\w:-])(href|src|alt|title|start|colspan|rowspan)\s*=\s*("[^"]*"|'[^']*'|[^\s"'>]+)""", re.IGNORECASE
+)
 # ``postingStatus`` of a job page, as the career site names them: it shows a
 # posting as deleted unless it is Posted (1) and not past its expiry.
 # Unknown (0) and Pending (3) are not taken for closed.
@@ -102,6 +112,7 @@ class DayforceScraper(BaseScraper):
         "Accept": "application/json",
         "User-Agent": "Mozilla/5.0",
     }
+    description_revision: ClassVar[int] = 1  # 1: whole texts, without images given as data
 
     def __init__(
         self,
@@ -257,6 +268,9 @@ class DayforceScraper(BaseScraper):
             raise ScraperError(
                 f"Dayforce ({self.tenant}/{self.board}) career site named no languages"
             )
+        self.site_off = context.get("isDisabled") is True
+        if self.site_off:
+            return []
         company = _string(context.get("candidateCorrespondenceClientName"))
         token = (await fetch.get_json(f"{site}/api/auth/csrf")).get("csrfToken")
         if not isinstance(token, str) or not token:
@@ -584,9 +598,27 @@ def _place(item: dict[str, Any], label: str | None) -> JobLocation | None:
 
 
 def _clean_description(value: object) -> str | None:
+    """The markup of a text without what the page does not show as words:
+    images given as data, styles and the other attributes."""
     if not isinstance(value, str) or not value.strip():
         return None
-    return html.unescape(value).strip()[:25_000] or None
+    escaped = "<" not in value
+    markup = _TAG_RE.sub(_bare_tag, _UNSEEN_RE.sub("", html.unescape(value) if escaped else value))
+    text = (markup if escaped else html.unescape(markup)).strip()
+    # Without a word or a picture, the page shows nothing.
+    return text[:_MAX_TEXT] if re.sub(r"<(?!img\b)[^<>]*>", "", text, flags=re.IGNORECASE).strip() else None
+
+
+def _bare_tag(tag: re.Match[str]) -> str:
+    name, attributes = tag[1], tag[2]
+    kept = [
+        (key.lower(), value)
+        for key, value in _ATTRIBUTE_RE.findall(attributes)
+        if html.unescape(value[:50]).strip("\"' ")[:5].lower() != "data:"
+    ]
+    if name.lower() == "img" and not any(key == "src" for key, _ in kept):
+        return ""
+    return "".join((f"<{name}", *(f" {key}={value}" for key, value in kept), ">"))
 
 
 def _parse_date(value: object) -> datetime | None:
