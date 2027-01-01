@@ -337,10 +337,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Fixed
 
-- Dayforce texts that start with an image given as data, or carry a style on
-  every word, are no longer empty or cut: both go before the 25,000 characters
-  are counted. A site its tenant turned off, whose job pages no longer open,
-  gives the text of its search.
+- Dayforce descriptions are no longer empty or cut when a page holds images
+  given as data or a style on every word: both are removed before the limit of
+  25,000 characters applies. Jobs of a site its tenant turned off, whose pages
+  no longer open, take their description from the search.
 - Factorial portals on `factorial.es` and `factorialhr.com.br` are read, and a
   sitemap on any other host fails instead of giving an empty board. A posting's
   facts are told apart by their icon: pay is no longer read as a place, the

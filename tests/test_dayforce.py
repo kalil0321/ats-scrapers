@@ -136,6 +136,16 @@ def test_a_turned_off_site_gives_the_text_of_its_search(httpx_mock) -> None:
     assert "Care" not in str(job.raw)
 
 
+def test_a_turned_off_site_lists_no_text_when_none_is_wanted(httpx_mock) -> None:
+    _context(httpx_mock, isDisabled=True)
+    httpx_mock.add_response(url=CSRF_URL, json={"csrfToken": "tok"})
+    _search(httpx_mock, [_posting(3612, CALGARY)])
+
+    [job] = DayforceScraper("mayfair/CANDIDATEPORTAL", include_descriptions=False).fetch()
+
+    assert job.description is None
+
+
 def test_a_listed_jobs_text_is_read_from_its_page(httpx_mock) -> None:
     _site(httpx_mock, _posting(3612, CALGARY, jobDescription="Read scans."))
     scraper = DayforceScraper("mayfair/CANDIDATEPORTAL")

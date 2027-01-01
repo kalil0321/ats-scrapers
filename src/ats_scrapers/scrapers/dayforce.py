@@ -49,7 +49,7 @@ _MAX_TEXT = 25_000
 _UNSEEN_RE = re.compile(r"<!--.*?-->|<(style|script)\b[^>]*>.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
 _TAG_RE = re.compile(r"""<([a-z][a-z0-9:]*)((?:"[^"]*"|'[^']*'|[^"'>])*)>""", re.IGNORECASE)
 _ATTRIBUTE_RE = re.compile(
-    r"""\b(href|src|alt|title|start|colspan|rowspan)\s*=\s*("[^"]*"|'[^']*'|[^\s"'>]+)""", re.IGNORECASE
+    r"""(?<![\w:-])(href|src|alt|title|start|colspan|rowspan)\s*=\s*("[^"]*"|'[^']*'|[^\s"'>]+)""", re.IGNORECASE
 )
 # ``postingStatus`` of a job page, as the career site names them: it shows a
 # posting as deleted unless it is Posted (1) and not past its expiry.
@@ -275,11 +275,11 @@ class DayforceScraper(BaseScraper):
                 f"anti-forgery token"
             )
         rows: list[dict[str, Any]] = []
-        turned_off = context.get("isDisabled") is True
+        gives_texts = self.include_descriptions and context.get("isDisabled") is True
         # A search lists only the postings written in its language.
         for culture in dict.fromkeys(culture.strip() for culture in cultures):
             for posting in await self._search(fetch, token, culture):
-                text = {"Description": posting.get("jobDescription")} if turned_off else {}
+                text = {"Description": posting.get("jobDescription")} if gives_texts else {}
                 rows.extend(
                     {**row, **text} for row in _feed_rows(posting, culture=culture, company=company)
                 )
@@ -605,7 +605,9 @@ def _clean_description(value: object) -> str | None:
         return None
     escaped = "<" not in value
     markup = _TAG_RE.sub(_bare_tag, _UNSEEN_RE.sub("", html.unescape(value) if escaped else value))
-    return (markup if escaped else html.unescape(markup)).strip()[:_MAX_TEXT] or None
+    text = (markup if escaped else html.unescape(markup)).strip()
+    # Without a word or a picture, the page shows nothing.
+    return text[:_MAX_TEXT] if re.sub(r"<(?!img\b)[^<>]*>", "", text, flags=re.IGNORECASE).strip() else None
 
 
 def _bare_tag(tag: re.Match[str]) -> str:
@@ -613,7 +615,7 @@ def _bare_tag(tag: re.Match[str]) -> str:
     kept = [
         (key.lower(), value)
         for key, value in _ATTRIBUTE_RE.findall(attributes)
-        if value.strip("\"' ")[:5].lower() != "data:"
+        if html.unescape(value[:50]).strip("\"' ")[:5].lower() != "data:"
     ]
     if name.lower() == "img" and not any(key == "src" for key, _ in kept):
         return ""

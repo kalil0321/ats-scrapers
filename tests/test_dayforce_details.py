@@ -363,3 +363,15 @@ def test_links_pictures_and_list_numbers_stay(httpx_mock) -> None:
         '<ol start="3"><li>See <a href="https://x.example/?a=1&b=2">us</a>'
         '<br></li></ol><img src="https://x.example/a.png" alt="Team"><p>5 < 6 and 7 > 2</p>'
     )
+
+
+def test_a_text_of_pictures_given_as_data_alone_is_none(httpx_mock) -> None:
+    encoded = f'<p><img src="data&#58;image/png;base64,{"iVBO" * 20_000}"></p><p>&nbsp;</p>'
+
+    assert _text(httpx_mock, jobDescription=encoded) is None
+
+
+def test_a_data_attribute_is_no_link(httpx_mock) -> None:
+    text = _text(httpx_mock, jobDescription='<a data-href="https://x.example">us</a>')
+
+    assert text == "<a>us</a>"
