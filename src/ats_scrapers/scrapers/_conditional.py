@@ -44,7 +44,7 @@ def response_validators(response: FetchResponse) -> dict[str, str] | None:
 
 def content_validators(content: Any) -> dict[str, str]:
     """Validators made of a listing's own JSON, for a server that sends none."""
-    text = json.dumps(content, sort_keys=True, ensure_ascii=False)
+    text = json.dumps(content, sort_keys=True)
     return {"etag": f'"sha256-{hashlib.sha256(text.encode()).hexdigest()}"'}
 
 

@@ -22,6 +22,7 @@ from ats_scrapers.scrapers import (
     SmartRecruitersScraper,
     TeamtailorScraper,
 )
+from ats_scrapers.scrapers._conditional import content_validators
 
 NEW = {"etag": 'W/"new"', "last_modified": "Fri, 01 Jan 2027 10:00:00 GMT"}
 OLD = {"etag": 'W/"old"', "last_modified": "Thu, 31 Dec 2026 10:00:00 GMT"}
@@ -204,6 +205,12 @@ def test_personio_compares_the_listing_itself(httpx_mock, feed):
     changed = PersonioScraper("acme", include_descriptions=False, validators=found)
     assert {job.ats_id for job in changed.fetch()} == {"1", "3"}
     assert changed.validators not in (None, found)
+
+
+def test_content_validators_take_any_json():
+    broken = json.loads('{"b": "\\ud83d", "a": "é"}')
+    assert content_validators(broken) == content_validators(dict(reversed(broken.items())))
+    assert content_validators(broken) != content_validators({**broken, "a": "e"})
 
 
 def test_an_empty_personio_site_keeps_no_validators(httpx_mock):
