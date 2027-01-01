@@ -25,6 +25,7 @@ from ats_scrapers.exceptions import (
 )
 from ats_scrapers.models import ATSType, EmploymentType, Job, WorkplaceType
 from ats_scrapers.scrapers._company_website import company_website
+from ats_scrapers.scrapers._conditional import conditional_get, response_validators
 from ats_scrapers.scrapers._details import (
     detail_request,
     is_challenge,
@@ -131,6 +132,7 @@ class QuickinScraper(BaseScraper):
     """Fetch published jobs for one Quickin employer board."""
 
     ats = ATSType.QUICKIN
+    conditional_reads = True
     default_headers: ClassVar[dict[str, str]] = {
         "User-Agent": "Mozilla/5.0",
         "Accept": "application/json",
@@ -144,6 +146,7 @@ class QuickinScraper(BaseScraper):
         timeout: float = 30.0,
         include_descriptions: bool = True,
         proxy: str | None = None,
+        validators: dict[str, str] | None = None,
     ) -> None:
         slug = parse_quickin_slug(company_slug)
         super().__init__(
@@ -151,6 +154,7 @@ class QuickinScraper(BaseScraper):
             timeout=timeout,
             include_descriptions=include_descriptions,
             proxy=proxy,
+            validators=validators,
         )
         self.slug = slug
         self.company_name = " ".join((company_name or "").split()) or None
@@ -178,12 +182,14 @@ class QuickinScraper(BaseScraper):
 
             jobs: list[Job] = []
             seen: set[str] = set()
+            validators: dict[str, str] | None = None
             page = 1
             while page <= _MAX_PAGES:
                 url = f"{_API_BASE}/{account_id}/jobs"
-                resp = await fetch.request(
-                    "GET",
+                resp = await conditional_get(
+                    fetch,
                     url,
+                    self.validators if page == 1 else None,
                     params={"page": str(page), "limit": str(_PAGE_LIMIT)},
                     handled=frozenset({404}),
                 )
@@ -206,9 +212,13 @@ class QuickinScraper(BaseScraper):
                         seen.add(job.ats_id)
                         jobs.append(job)
                 pages = int(payload.get("pages") or 1)
+                # A page's validators say nothing of the other pages.
+                if page == 1 and pages == 1:
+                    validators = response_validators(resp)
                 if page >= pages or not docs:
                     break
                 page += 1
+        self.validators = validators
         return jobs
 
     def get_description(self, job: Job) -> str | None:

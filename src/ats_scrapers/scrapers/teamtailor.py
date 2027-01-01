@@ -39,6 +39,7 @@ import httpx
 
 from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
 from ats_scrapers.models import ATSType, Job, WorkplaceType
+from ats_scrapers.scrapers._conditional import conditional_get, response_validators
 from ats_scrapers.scrapers._details import (
     detail_request,
     response_error,
@@ -72,6 +73,7 @@ class TeamtailorScraper(BaseScraper):
     address of a career site on the employer's own domain."""
 
     ats = ATSType.TEAMTAILOR
+    conditional_reads = True
 
     default_headers: ClassVar[dict[str, str]] = {
         "User-Agent": "Mozilla/5.0",
@@ -85,12 +87,14 @@ class TeamtailorScraper(BaseScraper):
         timeout: float = 30.0,
         include_descriptions: bool = True,
         proxy: str | None = None,
+        validators: dict[str, str] | None = None,
     ) -> None:
         super().__init__(
             company_slug,
             timeout=timeout,
             include_descriptions=include_descriptions,
             proxy=proxy,
+            validators=validators,
         )
         slug = company_slug.strip()
         if slug.startswith(("http://", "https://")):
@@ -109,15 +113,21 @@ class TeamtailorScraper(BaseScraper):
         url = self._feed_url
         jobs: list[Job] = []
         seen: set[str] = set()
+        validators: dict[str, str] | None = None
         async with self.make_fetcher() as fetch:
             for page in range(MAX_PAGES):
                 # The first request is the plain feed; later pages add the
                 # offset. A failed later page raises: a partial list must
                 # not pass for the tenant's full catalogue.
-                params = {"offset": str(page * PAGE_SIZE)} if page else None
-                xml_text = await fetch.get_text(url, params=params)
-                items, added = self._absorb(xml_text, jobs, seen)
+                if page:
+                    response = await fetch.request("GET", url, params={"offset": str(page * PAGE_SIZE)})
+                else:
+                    response = await conditional_get(fetch, url, self.validators)
+                items, added = self._absorb(response.text, jobs, seen)
                 if items < PAGE_SIZE or added == 0:
+                    # A page's validators say nothing of the other pages.
+                    if items < PAGE_SIZE and not page:
+                        validators = response_validators(response)
                     # A short page is the last one. A full page with nothing
                     # new means the feed ignored the offset or the walk has
                     # wrapped around: either way there is nothing more to read.
@@ -130,6 +140,7 @@ class TeamtailorScraper(BaseScraper):
                     f"pages after {len(jobs)} postings (page guard "
                     f"{MAX_PAGES}); refusing to return a partial list"
                 )
+        self.validators = validators
         return jobs
 
     def get_details(self, job: Job) -> Job:

@@ -9,7 +9,9 @@ them weakly).
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import hashlib
+import json
+from typing import TYPE_CHECKING, Any
 
 from ats_scrapers.exceptions import NotModifiedError
 
@@ -40,18 +42,32 @@ def response_validators(response: FetchResponse) -> dict[str, str] | None:
     return found or None
 
 
+def content_validators(content: Any) -> dict[str, str]:
+    """Validators made of a listing's own JSON, for a server that sends none."""
+    text = json.dumps(content, sort_keys=True)
+    return {"etag": f'"sha256-{hashlib.sha256(text.encode()).hexdigest()}"'}
+
+
 async def conditional_get(
-    fetch: Fetcher, url: str, validators: dict[str, str] | None,
+    fetch: Fetcher,
+    url: str,
+    validators: dict[str, str] | None,
+    *,
+    params: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    handled: frozenset[int] | set[int] = frozenset(),
 ) -> FetchResponse:
     """GET ``url``, conditional on ``validators`` when given.
 
     Raises :class:`NotModifiedError` on 304; otherwise behaves as
-    ``fetch.request("GET", url)``.
+    ``fetch.request("GET", url, ...)``.
     """
-    headers = conditional_headers(validators)
-    if not headers:
-        return await fetch.request("GET", url)
-    response = await fetch.request("GET", url, headers=headers, handled={304})
+    conditions = conditional_headers(validators)
+    if not conditions:
+        return await fetch.request("GET", url, params=params, headers=headers, handled=handled)
+    response = await fetch.request(
+        "GET", url, params=params, headers={**(headers or {}), **conditions}, handled={*handled, 304},
+    )
     if response.status_code == 304:
         raise NotModifiedError(f"{fetch.label}: {url} not modified since the last read")
     return response

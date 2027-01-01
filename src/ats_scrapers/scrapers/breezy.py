@@ -41,6 +41,7 @@ from ats_scrapers.exceptions import (
 )
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._company_website import company_website
+from ats_scrapers.scrapers._conditional import conditional_get, response_validators
 from ats_scrapers.scrapers._details import (
     detail_request,
     response_error,
@@ -115,6 +116,7 @@ class BreezyScraper(BaseScraper):
     (e.g. ``"fathom"`` → ``https://fathom.breezy.hr/json``)."""
 
     ats = ATSType.BREEZY
+    conditional_reads = True
 
     default_headers: ClassVar[dict[str, str] | None] = {"User-Agent": "Mozilla/5.0"}
 
@@ -125,12 +127,14 @@ class BreezyScraper(BaseScraper):
         timeout: float = 30.0,
         include_descriptions: bool = True,
         proxy: str | None = None,
+        validators: dict[str, str] | None = None,
     ) -> None:
         super().__init__(
             company_slug,
             timeout=timeout,
             include_descriptions=include_descriptions,
             proxy=proxy,
+            validators=validators,
         )
         self.company_slug = require_host_label(company_slug, provider="BreezyScraper")
 
@@ -183,7 +187,7 @@ class BreezyScraper(BaseScraper):
         # listing endpoint must NOT follow redirects so we can detect
         # the 302→marketing-site bounce as ``CompanyNotFoundError``.
         async with self.make_fetcher(follow_redirects=False) as fetch:
-            payload = await self._fetch_listing(fetch)
+            payload, validators = await self._fetch_listing(fetch)
         if not isinstance(payload, list):
             raise ScraperError(
                 f"BreezyHR returned non-list JSON for {self.company_slug}"
@@ -209,6 +213,7 @@ class BreezyScraper(BaseScraper):
                 await asyncio.gather(*(
                     self._enrich_description(fetch, sem, j) for j in jobs
                 ))
+        self.validators = validators
         return jobs
 
     async def _enrich_description(
@@ -228,7 +233,8 @@ class BreezyScraper(BaseScraper):
             return
         _apply_detail(job, response.text)
 
-    async def _fetch_listing(self, fetch: Fetcher) -> object:
+    async def _fetch_listing(self, fetch: Fetcher) -> tuple[object, dict[str, str] | None]:
+        """The listing and its validators."""
         url = API_TEMPLATE.format(slug=self.company_slug)
         # The Fetcher covers 404/429/5xx and network retries; redirects
         # and the 403-means-rate-limited quirk are handled here. The 403
@@ -236,9 +242,10 @@ class BreezyScraper(BaseScraper):
         # (same knobs the suite-wide conftest fixture zeroes).
         retries = fetch_layer.DEFAULT_RETRIES
         for attempt in range(1, retries + 1):
-            response = await fetch.request(
-                "GET",
+            response = await conditional_get(
+                fetch,
                 url,
+                self.validators,
                 headers={"Accept": "application/json"},
                 handled=_LISTING_HANDLED,
             )
@@ -269,7 +276,7 @@ class BreezyScraper(BaseScraper):
                 ))
                 continue
             try:
-                return response.json()
+                return response.json(), response_validators(response)
             except ValueError as exc:
                 raise ScraperError(
                     f"BreezyHR returned malformed JSON for {self.company_slug}: {exc}"

@@ -32,11 +32,13 @@ import httpx
 from ats_scrapers.exceptions import (
     CompanyNotFoundError,
     DetailFetchError,
+    NotModifiedError,
     PostingClosedError,
     ScraperError,
 )
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._bs4 import text_lines
+from ats_scrapers.scrapers._conditional import content_validators
 from ats_scrapers.scrapers._details import (
     detail_request,
     is_challenge,
@@ -103,6 +105,7 @@ _EMPLOYMENT_TYPE_PATTERNS = {
 @ScraperRegistry.register(ATSType.PERSONIO)
 class PersonioScraper(BaseScraper):
     ats = ATSType.PERSONIO
+    conditional_reads = True
 
     def __init__(
         self,
@@ -111,12 +114,14 @@ class PersonioScraper(BaseScraper):
         timeout: float = 30.0,
         include_descriptions: bool = True,
         proxy: str | None = None,
+        validators: dict[str, str] | None = None,
     ) -> None:
         super().__init__(
             company_slug,
             timeout=timeout,
             include_descriptions=include_descriptions,
             proxy=proxy,
+            validators=validators,
         )
         slug = company_slug.strip()
         if slug.startswith(("http://", "https://")):
@@ -129,6 +134,7 @@ class PersonioScraper(BaseScraper):
         error: ScraperError | None = None
         answered = False
         jobs: list[Job] = []
+        validators: dict[str, str] | None = None
         async with self.make_fetcher() as fetch:
             for path in ENDPOINTS:
                 try:
@@ -162,6 +168,11 @@ class PersonioScraper(BaseScraper):
                     continue
                 answered = True
                 if items:
+                    # Personio sends no ETag with its listing: the feed's would
+                    # say nothing of a job the listing gains or loses.
+                    validators = content_validators(items)
+                    if validators == self.validators:
+                        raise NotModifiedError(f"{base}{path} not modified since the last read")
                     jobs = [self._parse_job(item, base) for item in items]
                     break
             if jobs:
@@ -176,11 +187,13 @@ class PersonioScraper(BaseScraper):
                     await asyncio.gather(*(
                         self._enrich_description(fetch, sem, j) for j in jobs
                     ))
+                self.validators = validators
                 return jobs
         # A path that failed may hold openings the paths that answered do not list.
         if error:
             raise error
         if answered:
+            self.validators = None
             return []
         # Personio answers 404 on every path of a careers site that does not exist.
         raise CompanyNotFoundError(

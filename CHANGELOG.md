@@ -7,6 +7,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- Conditional listing reads (`validators`) for Breezy, Crelate, Factorial, Gupy,
+  Hireology, JobScore, Personio, Pinpoint, Quickin, SmartRecruiters and
+  Teamtailor: a board read again unchanged raises `NotModifiedError` instead of
+  being read whole. Personio's listing has no `ETag`: its content stands for one.
 - Quickin career portals (`quickin`) via `api.quickin.io/public`: paginated
   JSON listing with full descriptions, workplace and contract types, employer
   websites, single-job detail reads, and a seed catalogue of 263 live employers.

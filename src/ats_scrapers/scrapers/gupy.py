@@ -23,6 +23,7 @@ import httpx
 
 from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._conditional import conditional_get, response_validators
 from ats_scrapers.scrapers._details import (
     detail_request,
     response_error,
@@ -70,6 +71,7 @@ class GupyScraper(BaseScraper):
     """Scrape one Gupy tenant by subdomain slug."""
 
     ats = ATSType.GUPY
+    conditional_reads = True
     default_headers: ClassVar[dict[str, str]] = {
         "User-Agent": "Mozilla/5.0",
         "Accept": "text/html,application/xhtml+xml",
@@ -77,10 +79,10 @@ class GupyScraper(BaseScraper):
 
     async def afetch(self) -> list[Job]:
         async with self.make_fetcher() as fetch:
-            html = await fetch.get_text(
-                LISTING_TEMPLATE.format(slug=self.company_slug)
+            response = await conditional_get(
+                fetch, LISTING_TEMPLATE.format(slug=self.company_slug), self.validators,
             )
-            page_props = self._extract_page_props(html)
+            page_props = self._extract_page_props(response.text)
             jobs_payload = page_props.get("jobs")
             if not isinstance(jobs_payload, list):
                 raise ScraperError(
@@ -107,6 +109,7 @@ class GupyScraper(BaseScraper):
                         for job in jobs
                     )
                 )
+            self.validators = response_validators(response)
             return jobs
 
     def get_description(self, job: Job) -> str | None:
