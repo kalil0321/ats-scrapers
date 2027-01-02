@@ -158,10 +158,11 @@ def test_a_refused_search_is_not_tried_again(httpx_mock) -> None:
         read()
 
 
-def test_descriptions_come_from_the_posting(httpx_mock) -> None:
+@pytest.mark.parametrize("answer", [{"status_code": 500}, {"json": None}], ids=["server error", "no posting"])
+def test_descriptions_come_from_the_posting(httpx_mock, answer) -> None:
     serve(httpx_mock, [row("200"), row("201")])
     httpx_mock.add_response(url="https://jobs.apple.com/api/v1/jobDetails/200?locale=en-us", json=posting())
-    httpx_mock.add_response(url="https://jobs.apple.com/api/v1/jobDetails/201?locale=en-us", json=None)
+    httpx_mock.add_response(url="https://jobs.apple.com/api/v1/jobDetails/201?locale=en-us", **answer)
 
     jobs = {job.ats_id: job for job in AppleScraper("apple").fetch()}
 
