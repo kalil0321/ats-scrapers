@@ -78,6 +78,9 @@ _LEVER_INTERVAL_MAP: dict[str, SalaryPeriod] = {
     "1-DAY": "DAY",
     "1-HOUR": "HOUR",
     "PER-HOUR-WAGE": "HOUR",
+    "PER-MONTH-SALARY": "MONTH",
+    "PER-WEEK-SALARY": "WEEK",
+    "PER-DAY-WAGE": "DAY",
     "YEAR": "YEAR",
     "MONTH": "MONTH",
     "WEEK": "WEEK",
@@ -93,6 +96,10 @@ _COMMITMENT_TO_EMPLOYMENT_TYPE: dict[str, EmploymentType] = {
     "fulltime": "FULL_TIME",
     "full time": "FULL_TIME",
     "regular": "FULL_TIME",
+    # French for full-time and part-time: before "temp", which they contain.
+    "temps plein": "FULL_TIME",
+    "temps complet": "FULL_TIME",
+    "temps partiel": "PART_TIME",
     "part-time": "PART_TIME",
     "parttime": "PART_TIME",
     "part time": "PART_TIME",
@@ -329,6 +336,11 @@ class LeverScraper(BaseScraper):
                 parts.append(f"<h3>{heading}</h3>\n{content}")
             else:
                 parts.append(content)
+        # The posting page ends with the salary note and the closing section.
+        for key in ("salaryDescription", "additional"):
+            closing = item.get(key)
+            if isinstance(closing, str) and closing.strip():
+                parts.append(closing)
         description: str | None = None
         if parts:
             assembled = "\n\n".join(parts)
