@@ -251,6 +251,7 @@ class BambooHRScraper(BaseScraper):
             ats_type=self.ats,
             ats_id=job_id,
             fetched_at=datetime.now(UTC),
+            raw=dict(job.raw) if job.raw else None,
         )
         _apply_opening_to_job(read, opening)
         attendance = str(opening.get("locationType")).strip().lower()
@@ -515,6 +516,13 @@ def _job_opening(payload: Any) -> dict[str, Any] | None:
     return opening if isinstance(opening, dict) else None
 
 
+def _apply_experience(job: Job, opening: dict[str, Any]) -> None:
+    """Keep the level the opening states ("Entry-level", "Experienced")."""
+    experience = opening.get("minimumExperience")
+    if isinstance(experience, str) and experience.strip():
+        job.raw = {**(job.raw or {}), "minimumExperience": experience.strip()}
+
+
 def _apply_opening_to_job(job: Job, opening: dict) -> None:
     """Hydrate ``job`` in place from a BambooHR ``jobOpening`` payload.
 
@@ -535,6 +543,8 @@ def _apply_opening_to_job(job: Job, opening: dict) -> None:
             if needle in norm:
                 job.employment_type = mapped  # type: ignore[assignment]
                 break
+
+    _apply_experience(job, opening)
 
     compensation = opening.get("compensation")
     if (

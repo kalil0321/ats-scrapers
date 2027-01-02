@@ -424,9 +424,11 @@ def test_descriptions_enriched_via_detail_api(httpx_mock) -> None:
             employmentStatusLabel="Full-Time",
             datePosted="2026-04-01",
             compensation="$80,000 to $120,000",
+            minimumExperience=None,
         ),
     )
     job = BambooHRScraper("acme").fetch()[0]
+    assert job.raw is None
     assert job.description is not None
     assert "Join our team of builders" in job.description
     assert "<p>" not in job.description  # tags stripped
@@ -447,6 +449,7 @@ def test_a_job_described_on_its_own_keeps_what_its_page_gives(httpx_mock) -> Non
             datePosted="2026-04-01",
             compensation="$80,000 to $120,000",
             location={"city": "Austin", "state": "Texas", "addressCountry": "United States"},
+            minimumExperience="Mid-level",
         ),
     )
     scraper = BambooHRScraper("acme", include_descriptions=False)
@@ -457,6 +460,7 @@ def test_a_job_described_on_its_own_keeps_what_its_page_gives(httpx_mock) -> Non
     assert job.employment_type == "FULL_TIME"
     assert job.salary_summary == "$80,000 to $120,000"
     assert job.posted_at is not None and job.posted_at.year == 2026
+    assert job.raw == {"minimumExperience": "Mid-level"}
 
 
 def test_description_failure_keeps_listing_row(httpx_mock) -> None:

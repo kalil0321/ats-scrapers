@@ -125,6 +125,7 @@ class ComeetScraper(BaseScraper):
         if mode is None and place.get("is_remote") is True:
             mode = "remote"
         department = position.get("department")
+        level = _text(position.get("experience_level"))
         try:
             return Job(
                 url=HttpUrl(url),
@@ -145,6 +146,7 @@ class ComeetScraper(BaseScraper):
                 source_updated_at=source_timestamp(position.get("time_updated")),
                 description=self._description(position),
                 fetched_at=datetime.now(UTC),
+                raw={"experience_level": level} if level else None,
             )
         except ValidationError:
             return None

@@ -252,6 +252,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Changed
 
+- Personio, Recruitee, BambooHR and Comeet: `raw` keeps the experience level the
+  source states for a job (`seniority`, `experience_code`, `minimumExperience`,
+  `experience_level`), in the source's own words. Personio's comes from the
+  feed's codes, with `yearsOfExperience`, or else from the listing's label.
 - Frontline AppliTrack, SuccessFactors and UKG: detail reads (`get_details`)
   without a proxy share their connections, so a page no longer waits for a new
   one. A connection that a site refuses is not used again.

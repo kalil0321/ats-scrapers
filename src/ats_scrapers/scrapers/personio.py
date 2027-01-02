@@ -182,6 +182,8 @@ class PersonioScraper(BaseScraper):
                     if entry:
                         job.posted_at = job.posted_at or entry.created
                         job.description = job.description or entry.description
+                        if entry.stated:
+                            job.raw = {**(job.raw or {}), **entry.stated}
                 if self.include_descriptions:
                     sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
                     await asyncio.gather(*(
@@ -365,7 +367,7 @@ class PersonioScraper(BaseScraper):
 
         raw: dict[str, Any] = {}
         for k in ("subcompany", "department", "office", "occupation",
-                  "occupationCategory", "yearsOfExperience",
+                  "occupationCategory", "seniority", "yearsOfExperience",
                   "employment_type", "employmentType", "schedule", "category"):
             v = item.get(k)
             if v:
@@ -471,11 +473,14 @@ def _extract_description(html: str) -> str | None:
 class _FeedEntry(NamedTuple):
     created: datetime | None
     description: str | None
+    stated: dict[str, str]
 
 
 def _parse_feed(feed: str, *, descriptions: bool = True) -> dict[str, _FeedEntry]:
     """Each position of a Personio XML feed by id. The description is each
-    section's name, then its text, as the detail page shows them."""
+    section's name, then its text, as the detail page shows them. ``stated``
+    has codes ("entry-level", "1-2") where the listing has a label in the
+    site's language ("Berufseinstieg"), or nothing."""
     try:
         # expat refuses entity expansion attacks since 2.4.1 (Python 3.11+).
         root = ElementTree.fromstring(feed)
@@ -495,6 +500,10 @@ def _parse_feed(feed: str, *, descriptions: bool = True) -> dict[str, _FeedEntry
         entries[position_id] = _FeedEntry(
             created=_parse_iso((position.findtext("createdAt") or "").strip()),
             description="\n\n".join(parts)[:25_000] if parts else None,
+            stated={
+                name: value for name in ("seniority", "yearsOfExperience")
+                if (value := (position.findtext(name) or "").strip())
+            },
         )
     return entries
 
