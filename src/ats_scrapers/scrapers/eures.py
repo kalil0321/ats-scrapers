@@ -52,7 +52,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import quote, unquote, urlsplit
 
@@ -87,6 +87,9 @@ DETAIL_API_URL_FMT = (
 # fetcher's retries.
 _DETAIL_ANSWERS = frozenset(range(300, 600))
 _DETAIL_FINAL_ANSWERS = _DETAIL_ANSWERS - {408, 429} - frozenset(range(500, 600))
+# The search keeps listing a vacancy past its last application date: once that
+# day is over everywhere, the detail answer counts as closed.
+APPLICATION_GRACE = timedelta(days=1)
 PAGE_SIZE = 50  # API caps `resultsPerPage` at 50 (>50 returns 400).
 # ``page`` x ``resultsPerPage`` above 10,000 returns 400, whatever the size.
 PAGE_LIMIT = 200
@@ -337,6 +340,8 @@ class EuresScraper(BaseScraper):
         Works from ``job.ats_id`` or the portal URL. One request, no retry.
         Raises :class:`DetailFetchError` on any failure: a vacancy taken
         down answers 404 with error code ``se.jv.error.notAvailable``.
+        Raises :class:`PostingClosedError` for a vacancy whose last
+        application date is more than ``APPLICATION_GRACE`` past.
         """
         jv_id = _vacancy_id(job)
         if not jv_id:
@@ -344,6 +349,11 @@ class EuresScraper(BaseScraper):
                 "EURES job has no vacancy id", status_code=None, url=str(job.url)
             )
         payload = self._run_sync(self._adetail_payload(jv_id, vacancy=True))
+        deadline = _last_application(payload)
+        if deadline is not None and deadline + APPLICATION_GRACE < datetime.now(UTC):
+            raise PostingClosedError(
+                f"EURES vacancy {jv_id} took applications until {deadline:%Y-%m-%d}"
+            )
         try:
             read = self._parse(_listing_row(payload, jv_id, job))
             if read is None:
@@ -357,6 +367,8 @@ class EuresScraper(BaseScraper):
                 fields["raw"] = {**(job.raw or {}), **(read.raw or {})}
             if description := _extract_detail_description(payload):
                 fields["description"] = description
+            if deadline is not None:
+                fields["application_deadline"] = deadline
             return Job.model_validate({**job.model_dump(exclude={"global_id"}), **fields})
         # ValidationError is a ValueError; a timestamp out of range raises the other two.
         except (AttributeError, TypeError, ValueError, OverflowError, OSError) as exc:
@@ -1388,6 +1400,42 @@ def _listing_row(payload: dict[str, Any], jv_id: str, job: Job) -> dict[str, Any
         lastModificationDate=payload.get("lastModificationDate"),
     )
     return row
+
+
+def _utc_ms(value: object) -> datetime | None:
+    """An epoch-ms value in UTC; None for one that is no date."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        return None
+    try:
+        return datetime.fromtimestamp(value / 1000, tz=UTC)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _last_application(payload: dict[str, Any]) -> datetime | None:
+    """The latest ``lastApplicationDate`` of the detail answer's profiles,
+    when it reads as the day applications close.
+
+    Some services fill in a date that is no deadline, and their vacancies stay
+    open past it. None for a date on 31 December or 1 January, a date on or
+    before the vacancy's creation day, or a date the vacancy was modified
+    after (more than ``APPLICATION_GRACE`` later)."""
+    profiles = payload.get("jvProfiles")
+    dates = [
+        date
+        for profile in (profiles.values() if isinstance(profiles, dict) else ())
+        if isinstance(profile, dict) and (date := _utc_ms(profile.get("lastApplicationDate")))
+    ]
+    deadline = max(dates, default=None)
+    if deadline is None or (deadline.month, deadline.day) in ((12, 31), (1, 1)):
+        return None
+    created = _utc_ms(payload.get("creationDate"))
+    if created is not None and deadline.date() <= created.date():
+        return None
+    modified = _utc_ms(payload.get("lastModificationDate"))
+    if modified is not None and modified > deadline + APPLICATION_GRACE:
+        return None
+    return deadline
 
 
 def _location_map(locations: object) -> dict[str, list[str]]:
