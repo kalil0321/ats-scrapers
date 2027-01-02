@@ -18,7 +18,7 @@ from ats_scrapers.fetch import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection
+    from collections.abc import Callable, Collection, Iterator
 
     from ats_scrapers.models import Job
     from ats_scrapers.scrapers.base import BaseScraper
@@ -123,18 +123,42 @@ class _LastRequest:
             self._connected = False
 
 
-def _drop_if_refused(response: httpx.Response) -> None:
-    """Some sites judge a connection once: do not keep one they refuse.
+class _LastStream(httpx.SyncByteStream):
+    """The body of the last answer on a connection, which ends with it.
 
-    The pool closes a connection that has ended. Another thread may hold it
-    already: closing it here would free its descriptor under that thread.
+    The pool closes a connection that has ended instead of giving it to the next
+    request. It gets this one back in ``close``, so no other request holds it yet.
     """
-    if (response.status_code < 400 or response.status_code in (404, 410)) and not is_challenge(response):
-        return
-    stream = response.extensions.get("network_stream")
-    if stream is not None and (connection := stream.get_extra_info("socket")) is not None:
+
+    def __init__(self, stream: httpx.SyncByteStream, connection: socket.socket) -> None:
+        self._stream = stream
+        self._connection = connection
+
+    def __iter__(self) -> Iterator[bytes]:
+        yield from self._stream
+
+    def close(self) -> None:
         with contextlib.suppress(OSError):
-            socket.socket.shutdown(connection, socket.SHUT_RDWR)
+            socket.socket.shutdown(self._connection, socket.SHUT_RDWR)
+        self._stream.close()
+
+
+class _KeptTransport(httpx.BaseTransport):
+    """Sends on shared connections, which a client leaves open when it closes.
+    Some sites judge a connection once: one they refuse is not used again."""
+
+    def __init__(self, transport: httpx.HTTPTransport) -> None:
+        self._transport = transport
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        response = self._transport.handle_request(request)
+        if (response.status_code < 400 or response.status_code in (404, 410)) and not is_challenge(response):
+            return response
+        network = response.extensions.get("network_stream")
+        connection = network.get_extra_info("socket") if network is not None else None
+        if connection is not None and isinstance(response.stream, httpx.SyncByteStream):
+            response.stream = _LastStream(response.stream, connection)
+        return response
 
 
 def detail_request(
@@ -174,7 +198,7 @@ def detail_request(
         if method == "GET" and scraper.keeps_detail_connections:
             kept = kept_connections(proxy)
         options = client_options(
-            proxy, sync=True, transport=None if kept is None else borrowed_transport(kept),
+            proxy, sync=True, transport=None if kept is None else _KeptTransport(kept),
         )
 
     timeout: float | httpx.Timeout = scraper.timeout
@@ -201,13 +225,11 @@ def detail_request(
             return ask(options)
         last = _LastRequest()
         try:
-            response = ask(options, extensions={"trace": last})
+            return ask(options, extensions={"trace": last})
         except (httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError):
             if not last.on_kept_connection:
                 raise
             return ask(client_options(proxy, sync=True))
-        _drop_if_refused(response)
-        return response
     except Exception as exc:
         if not preserve_status:
             raise

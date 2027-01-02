@@ -288,6 +288,8 @@ def client_options(
 # Transports whose connections stay open for the next request, by process (a
 # fork must not share a socket), source address and certificate settings.
 _kept: dict[tuple[int, str | None, tuple[str | None, ...]], httpx.HTTPTransport] = {}
+# One context for every thread, as in any client that threads share: the
+# connections it opens all set the same ALPN on it.
 _kept_ssl: dict[tuple[str | None, ...], ssl.SSLContext] = {}
 _kept_lock = threading.Lock()
 # An idle connection closes after five seconds, httpx's own default.
@@ -299,7 +301,7 @@ _KEPT_LIMITS = httpx.Limits(
 def kept_connections(address: str | None) -> httpx.HTTPTransport | None:
     """The transport that direct requests from ``address`` share, for a page to
     be read without a new connection. None through a proxy, which can give each
-    connection another address. Borrow it: it outlives every client."""
+    connection another address. It outlives every client: none may close it."""
     if route_proxy(address) or (address is None and any(map(getproxies().get, ("http", "https", "all")))):
         return None
     local = local_address(address)

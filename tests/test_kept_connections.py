@@ -74,17 +74,23 @@ class _Page(BaseHTTPRequestHandler):
 
 
 @pytest.fixture
-def site(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Site]:
+def no_proxy(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """No proxy in the environment, and no connection kept from or for another test."""
     for name in PROXY_NAMES:
         monkeypatch.delenv(name, raising=False)
         monkeypatch.delenv(name.lower(), raising=False)
     monkeypatch.setattr(fetch, "getproxies", dict)
     monkeypatch.setattr(fetch, "_kept", {})
+    yield
+    for transport in fetch._kept.values():
+        transport.close()
+
+
+@pytest.fixture
+def site(no_proxy: None) -> Iterator[_Site]:
     with _Site() as server:
         threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
         yield server
-        for transport in fetch._kept.values():
-            transport.close()
         server.shutdown()
 
 
@@ -151,7 +157,8 @@ def test_many_threads_share_connections_some_of_them_refused(site: _Site) -> Non
         answers = list(readers.map(read, range(400)))
 
     assert answers == [403 if number % 10 == 7 else 200 for number in range(400)]
-    assert site.connections < 100
+    assert len(site.paths) == 400
+    assert 40 < site.connections < 100
 
 
 def test_a_new_connection_that_dies_is_not_retried(site: _Site) -> None:
@@ -179,8 +186,7 @@ def test_a_post_opens_its_own_connection(site: _Site) -> None:
     assert site.connections == 2
 
 
-def test_a_proxys_connections_are_not_shared(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(fetch, "getproxies", dict)
+def test_a_proxys_connections_are_not_shared(monkeypatch: pytest.MonkeyPatch, no_proxy: None) -> None:
     assert fetch.kept_connections("http://proxy.example:8080") is None
     assert fetch.kept_connections(None) is not None
 
