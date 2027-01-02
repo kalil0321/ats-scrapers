@@ -170,3 +170,11 @@ def test_each_pay_range_is_kept_under_its_title(httpx_mock) -> None:
         ("other", "On-target earnings (OTE)", "money", "USD", None, 200000, 240000),
     ]
     assert without.compensation_components is None
+
+
+def test_styling_does_not_push_the_end_of_a_long_description_past_the_cap(httpx_mock) -> None:
+    styled = '&lt;p style=&quot;font-family: Aptos&quot; data-aria-level=&quot;1&quot;&gt;Duty.&lt;/p&gt;'
+    content = styled * 600 + "&lt;p&gt;Benefits.&lt;/p&gt;"
+    httpx_mock.add_response(url=API, json={"jobs": [{**_job(), "content": content}]})
+    [job] = GreenhouseScraper("acme", company_name="Acme").fetch()
+    assert job.description == "<p>Duty.</p>" * 600 + "<p>Benefits.</p>"

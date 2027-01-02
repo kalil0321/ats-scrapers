@@ -57,6 +57,8 @@ BOARD_TEMPLATE = "https://boards-api.greenhouse.io/v1/boards/{slug}"
 DETAIL_TEMPLATE = "https://boards-api.greenhouse.io/v1/boards/{slug}/jobs/{job_id}?pay_transparency=true"
 
 _TAG_RE = re.compile(r"<[^>]+>")
+# Attributes pasted in from word processors, often most of a long description.
+_STYLING_RE = re.compile(r"""\s(?:style|class|data-[\w-]+)=(?:"[^"]*"|'[^']*')""")
 
 # A pay range's title that names something other than the base pay: on-target
 # earnings, a bonus, a rate per visit ("Routine Assessment Rate").
@@ -309,6 +311,9 @@ def _clean_description(value: object) -> str | None:
     # tag-strip collapsed the body into a single space-separated blob,
     # losing all visual structure.
     text = html_mod.unescape(value).strip()
+    if len(text) > 25_000:
+        # Styling would otherwise push the end of the posting past the cap.
+        text = _STYLING_RE.sub("", text)
     return text[:25_000] or None
 
 
