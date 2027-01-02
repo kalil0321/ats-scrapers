@@ -124,6 +124,42 @@ def test_a_listed_job_carries_no_part_of_its_text(httpx_mock) -> None:
     assert "Read scans" not in str(job.raw)
 
 
+def _refused(httpx_mock, culture: str) -> None:
+    httpx_mock.add_response(
+        url=SEARCH_URL, method="POST", status_code=400, json={"title": "Bad Request", "status": 400},
+        match_json={"clientNamespace": "mayfair", "jobBoardCode": "CANDIDATEPORTAL", "cultureCode": culture, "paginationStart": 0},
+    )
+
+
+def test_a_language_the_search_refuses_does_not_hide_the_others(httpx_mock) -> None:
+    _site(httpx_mock, _posting(3612, CALGARY), cultures=("fr-CA", "en-US"))
+    _refused(httpx_mock, "fr-CA")
+
+    assert [job.requisition_id for job in DayforceScraper("mayfair/CANDIDATEPORTAL").fetch()] == ["3612"]
+
+
+def test_a_site_without_american_english(httpx_mock) -> None:
+    for language in ("en-US", "en-CA"):
+        httpx_mock.add_response(url=CONTEXT_URL.replace("en-US", language), status_code=400)
+    httpx_mock.add_response(url=CONTEXT_URL.replace("en-US", "en-GB"), json={"isoCultureCodes": ["en-GB"]})
+    httpx_mock.add_response(url=CSRF_URL, json={"csrfToken": "tok"})
+    _search(httpx_mock, [_posting(3612, CALGARY)], culture="en-GB")
+
+    [job] = DayforceScraper("mayfair/CANDIDATEPORTAL").fetch()
+
+    assert str(job.url) == f"{SITE}/en-GB/mayfair/CANDIDATEPORTAL/jobs/3612"
+
+
+def test_a_site_that_refuses_each_of_its_languages_fails(httpx_mock) -> None:
+    _context(httpx_mock, cultures=("fr-CA", "en-US"))
+    httpx_mock.add_response(url=CSRF_URL, json={"csrfToken": "tok"})
+    _refused(httpx_mock, "fr-CA")
+    _refused(httpx_mock, "en-US")
+
+    with pytest.raises(ScraperError, match="refused the search"):
+        DayforceScraper("mayfair/CANDIDATEPORTAL").fetch()
+
+
 @pytest.mark.parametrize("off", [True, False])
 def test_a_turned_off_site_lists_no_job(httpx_mock, off: bool) -> None:
     # Its search still answers, and each of its pages opens ``disabledSite``.

@@ -38,6 +38,7 @@ CAREERS_HOST = "jobs.dayforcehcm.com"
 # The career site's search pages 25 postings at a time; the cap stops a search
 # that never runs out.
 _SITE_MAX_PAGES = 400
+_CONTEXT_LANGUAGES = ("en-US", "en-CA", "en-GB", "en-AU")
 _SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 # A language, with a region ("fr-CA") or a script ("zh-Hans").
 _LOCALE_RE = re.compile(r"^[A-Za-z]{2}(?:-[A-Za-z]{2}|-[A-Za-z]{4})?$")
@@ -293,9 +294,16 @@ class DayforceScraper(BaseScraper):
         rows of one posting in one language at one place."""
         self._board_id = None
         site = f"https://{CAREERS_HOST}"
-        context = await fetch.get_json(
-            f"{site}/api/geo/{self.tenant}/sitecontext/{self.tenant}/{self.board}/en-US"
-        )
+        # A site answers 400 in a language it does not offer.
+        for language in _CONTEXT_LANGUAGES:
+            response = await fetch.request(
+                "GET",
+                f"{site}/api/geo/{self.tenant}/sitecontext/{self.tenant}/{self.board}/{language}",
+                handled=frozenset() if language == _CONTEXT_LANGUAGES[-1] else {400},
+            )
+            if response.status_code != 400:
+                break
+        context = response.json()
         cultures = context.get("isoCultureCodes") if isinstance(context, dict) else None
         if not isinstance(cultures, list) or not cultures or not all(
             isinstance(culture, str) and culture.strip() for culture in cultures
@@ -316,17 +324,30 @@ class DayforceScraper(BaseScraper):
                 f"anti-forgery token"
             )
         rows: list[dict[str, Any]] = []
+        answered = False
         # A search lists only the postings written in its language.
         for culture in dict.fromkeys(culture.strip() for culture in cultures):
-            for posting in await self._search(fetch, token, culture):
+            postings = await self._search(fetch, token, culture)
+            if postings is None:
+                continue
+            answered = True
+            for posting in postings:
                 rows.extend(_feed_rows(posting, culture=culture, company=company))
+        if not answered:
+            raise ScraperError(
+                f"Dayforce ({self.tenant}/{self.board}) career site refused "
+                f"the search in each of its languages"
+            )
         return rows
 
-    async def _search(self, fetch: Fetcher, token: str, culture: str) -> list[dict[str, Any]]:
+    async def _search(self, fetch: Fetcher, token: str, culture: str) -> list[dict[str, Any]] | None:
+        """The postings in ``culture``, or None when the site names that
+        language but its search answers 400 to it."""
         site = f"https://{CAREERS_HOST}"
         found: list[dict[str, Any]] = []
         for _ in range(_SITE_MAX_PAGES):
-            page = await fetch.post_json(
+            response = await fetch.request(
+                "POST",
                 f"{site}/api/geo/{self.tenant}/jobposting/search",
                 json={
                     "clientNamespace": self.tenant,
@@ -335,7 +356,11 @@ class DayforceScraper(BaseScraper):
                     "paginationStart": len(found),
                 },
                 headers={"X-CSRF-TOKEN": token},
+                handled=frozenset() if found else {400},
             )
+            if response.status_code == 400:
+                return None
+            page = response.json()
             postings = page.get("jobPostings") if isinstance(page, dict) else None
             if not isinstance(postings, list):
                 raise ScraperError(

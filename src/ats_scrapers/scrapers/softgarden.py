@@ -48,6 +48,7 @@ _PRODUCT_LABELS = frozenset({"app", "www"})
 # ``var complete_job_id_list = jobs_selected = [7, 8];``
 _BOARD_IDS_RE = re.compile(r"var complete_job_id_list = (?:\w+ = )*\[([\d,\s]*)\]")
 _BOARD_LANGUAGE_RE = re.compile(r"/([a-z]{2})/vacancies")
+EMPTY_BOARD_READS = 5
 BOARD_DETAIL_CONCURRENCY = 2
 # The feed answers 400 with one of these when the domain belongs to no
 # client, or to a client whose company was removed.
@@ -211,7 +212,12 @@ class SoftgardenScraper(BaseScraper):
 
     async def _fetch_board(self, host: str) -> list[Job]:
         async with self.make_fetcher(follow_redirects=False) as fetch:
-            page, language = await _board_page(fetch, host)
+            # A board can have a server that shows the no-jobs notice while
+            # the other ones list its jobs: a list found in any answer counts.
+            for _ in range(EMPTY_BOARD_READS):
+                page, language = await _board_page(fetch, host)
+                if not _shows_no_job(page):
+                    break
             jobs = self._parse_board(page, host)
             if self.include_descriptions:
                 await fill_missing(
@@ -224,6 +230,8 @@ class SoftgardenScraper(BaseScraper):
     def _parse_board(self, page: str, host: str) -> list[Job]:
         listed = _BOARD_IDS_RE.search(page)
         if listed is None:
+            if _shows_no_job(page):
+                return []
             raise ScraperError(f"Softgarden board {host} did not list its jobs")
         expected = set(re.findall(r"\d+", listed.group(1)))
         tree = parse_html(page)
@@ -361,6 +369,13 @@ async def _board_page(fetch: Fetcher, host: str) -> tuple[str, str]:
     if response.status_code == 404:
         raise CompanyNotFoundError(f"Softgarden board {host} does not exist")
     return response.text, language
+
+
+def _shows_no_job(page: str) -> bool:
+    """Whether a notice stands in place of the board's job list."""
+    return _BOARD_IDS_RE.search(page) is None and any(
+        "no-jobs" in node.classes for node in parse_html(page).walk()
+    )
 
 
 def _board_name(tree: Node) -> str | None:

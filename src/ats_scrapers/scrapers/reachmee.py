@@ -256,7 +256,7 @@ class ReachMeeScraper(BaseScraper):
         )
         if table is None:
             # With no job open, a site may print its notice in place of the table.
-            if any("jobs-none" in node.classes for node in tree.walk()):
+            if any("jobs-none" in node.classes or _is_notice(node) for node in tree.walk()):
                 return []
             raise ScraperError(f"ReachMee ({self.board.base}) returned an unrecognized job list")
         head = next((node for node in table.walk() if node.tag == "thead"), None)
@@ -399,6 +399,17 @@ def _own_text(node: Node) -> str:
     """The text of ``node`` outside its child elements, or all of it when it has none."""
     own = " ".join(" ".join(child.split()) for child in node.children if isinstance(child, str))
     return " ".join(own.split()) or node.text()
+
+
+def _is_notice(node: Node) -> bool:
+    """Whether ``node`` is a job list that holds one line of text and no link."""
+    if node.attrs.get("id") != "mainjoblist":
+        return False
+    parts = [part for part in node.children if not isinstance(part, str)]
+    return (
+        len(parts) == 1 and parts[0].tag == "p" and "text-muted" in parts[0].classes
+        and bool(parts[0].text()) and parts[0].find("a") is None
+    )
 
 
 def _heading(tree: Node) -> Node | None:

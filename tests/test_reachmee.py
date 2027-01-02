@@ -383,6 +383,22 @@ def test_a_list_with_only_the_no_jobs_notice_is_an_empty_board(httpx_mock) -> No
     assert ReachMeeScraper(LIST).fetch() == []
 
 
+@pytest.mark.parametrize(("held", "empty"), [
+    ("<p class='text-muted text-center'>There are no vacancies at the moment</p>", True),
+    ("<p class='text-muted text-center'>See <a href='/jobs'>our jobs</a></p>", False),
+    ("<p class='text-muted'>Jobs</p><div>Cook</div>", False),
+    ("", False),
+])
+def test_a_job_list_that_holds_one_line_of_text(httpx_mock, held: str, empty: bool) -> None:
+    httpx_mock.add_response(url=LIST, text=f"<html><body><div id='mainjoblist'>{held}</div></body></html>")
+
+    if empty:
+        assert ReachMeeScraper(LIST).fetch() == []
+    else:
+        with pytest.raises(ScraperError, match="unrecognized job list"):
+            ReachMeeScraper(LIST).fetch()
+
+
 def test_a_list_whose_jobs_cannot_be_read_fails(httpx_mock) -> None:
     page = _list_page([("col-1", "Tjänst")], [[_job_link("1", " ")]])
     httpx_mock.add_response(url=LIST, text=page)
