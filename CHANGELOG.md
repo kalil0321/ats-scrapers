@@ -254,6 +254,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 - Every client takes the CA bundle its thread already loaded, also one made for
   a single request. Loading it took 40 to 70 ms of CPU for each posting read.
+- Apple reads its list eight pages at a time and returns one job per position,
+  with all its places and their country. A posting is read from its JSON: its
+  text gains the responsibilities and the pay section, and the job its pay
+  range. Evergreen roles no longer carry the time of the read as their date.
 - Greenhouse, Manatal and SmartRecruiters: the pay the source states in its JSON
   fills the salary fields. Greenhouse's pay ranges are also kept one by one in
   `compensation_components`, on-target earnings and rates per visit apart from
