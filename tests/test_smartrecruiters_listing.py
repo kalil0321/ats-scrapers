@@ -61,8 +61,8 @@ def test_fewer_postings_than_the_listing_states_is_not_whole(httpx_mock) -> None
     assert scraper.listing_whole is False
 
 
-@pytest.mark.parametrize(("total", "whole"), [(30, True), (31, False), (None, None)])
-def test_one_page_is_not_read_again(httpx_mock, total: int | None, whole: bool | None) -> None:
+@pytest.mark.parametrize(("total", "whole"), [(30, True), (31, False), ("30", True), ("31", False), (None, None)])
+def test_one_page_is_not_read_again(httpx_mock, total: int | str | None, whole: bool | None) -> None:
     scraper, ids, offsets = _read(httpx_mock, lambda _: list(range(30)), total)
 
     assert len(ids) == 30 and offsets == [0]

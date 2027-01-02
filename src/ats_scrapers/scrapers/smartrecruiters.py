@@ -195,13 +195,13 @@ class SmartRecruitersScraper(BaseScraper):
                     params={"limit": PAGE_LIMIT, "offset": offset},
                 )
                 payload = response.json()
-                content, total = payload.get("content", []), payload.get("totalFound")
+                content, total = payload.get("content", []), _stated_total(payload)
                 recent = [item for item in content if self._is_recent(item)]
                 before = len(listed)
                 for item in recent:
                     listed.setdefault(item["id"], item)
                 # A server that repeats a page would otherwise be read for ever.
-                repeated = len(listed) == before and offset >= (total if isinstance(total, int) else 0)
+                repeated = len(listed) == before and offset >= (total or 0)
                 if len(content) < PAGE_LIMIT or not recent or repeated:
                     # A page's validators say nothing of the other pages, and a
                     # read since a date leaves out what it saw close.
@@ -213,7 +213,7 @@ class SmartRecruitersScraper(BaseScraper):
             if self.changed_since is None:
                 if offset:
                     total = await self._read_moved(fetch, url, listed)
-                if isinstance(total, int):
+                if total is not None:
                     self.listing_whole = len(listed) >= total
 
             all_jobs = [self._parse_job(item) for item in listed.values()]
@@ -226,7 +226,7 @@ class SmartRecruitersScraper(BaseScraper):
         return all_jobs
 
     @staticmethod
-    async def _read_moved(fetch: Fetcher, url: str, listed: dict[str, dict[str, Any]]) -> object:
+    async def _read_moved(fetch: Fetcher, url: str, listed: dict[str, dict[str, Any]]) -> int | None:
         """Add to ``listed`` the postings that went to the top while the pages
         were read; the number of postings the listing states now."""
         offset = 0
@@ -236,7 +236,7 @@ class SmartRecruitersScraper(BaseScraper):
             before = len(listed)
             listed.update((item["id"], item) for item in content)
             if len(content) < PAGE_LIMIT or len(listed) == before:
-                return payload.get("totalFound")
+                return _stated_total(payload)
             offset += PAGE_LIMIT
 
     def _is_recent(self, item: dict[str, Any]) -> bool:
@@ -344,6 +344,14 @@ class SmartRecruitersScraper(BaseScraper):
             fetched_at=datetime.now(UTC),
             raw=raw or None,
         )
+
+
+def _stated_total(payload: dict[str, Any]) -> int | None:
+    """How many postings a listing page says the board has."""
+    try:
+        return int(payload.get("totalFound"))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
 
 
 def _replacement_url(value: object, board: str, posting_id: str) -> str | None:
