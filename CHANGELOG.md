@@ -252,9 +252,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Changed
 
-- CareerPlug: `fetch(include_descriptions=False)` reads a site with a single job
-  from its home page, not from the posting page its list redirects to, which the
-  site allows 150 times per five minutes. Such a job then comes without its text.
+- CareerPlug: `CareerPlugScraper(slug, include_descriptions=False).fetch()` reads
+  a site with a single job from its home page, not from the posting page its list
+  redirects to, which the site allows 150 times per five minutes. Such a job then
+  comes without its text.
 - Personio, Recruitee, BambooHR and Comeet: `raw` keeps the experience level the
   source states for a job (`seniority`, `experience_code`, `minimumExperience`,
   `experience_level`), in the source's own words. Personio's comes from the
