@@ -252,6 +252,7 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   shortener is dropped. No extra request: Ashby's check that its hosted pages
   are open becomes a GET of the board page (5 to 6 kB compressed) instead of
   a HEAD.
+- Eightfold: `source_created_at`, from the listing's `creationTs` or `t_create`.
 
 ### Changed
 
@@ -369,6 +370,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Fixed
 
+- Eightfold: `fetch()` reads the descriptions of a board with ten jobs or fewer.
+  It stopped after the one listing page, before the postings were read.
 - NEOGOV: asked for several agencies at once, the site can answer one with the
   feed of another. Such a feed is now an error, no longer read as the agency's.
 - ApplicantStack: some boards' job pages carry no schema.org data. Their jobs now

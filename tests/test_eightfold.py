@@ -221,7 +221,7 @@ def test_get_scraper_by_string_eightfold() -> None:
 
 
 def test_fetch_single_page_when_count_le_page_size(httpx_mock) -> None:
-    """count <= 10 → no fan-out, only the start=0 request fires."""
+    """count <= 10 → no fan-out, only the start=0 page is listed."""
     httpx_mock.add_response(
         url=_mock_url(0),
         json=_page([_position(job_id="A"), _position(job_id="B")], count=2),
@@ -231,6 +231,20 @@ def test_fetch_single_page_when_count_le_page_size(httpx_mock) -> None:
     assert jobs[0].title == "Engineer"
     assert jobs[0].company == "Dolby"
     assert jobs[0].ats_type is ATSType.EIGHTFOLD
+
+
+@pytest.mark.parametrize("include", [True, False])
+def test_fetch_single_page_reads_descriptions_when_asked(httpx_mock, include: bool) -> None:
+    httpx_mock.add_response(url=_mock_url(0), json=_page([_position()], count=1))
+    if include:
+        httpx_mock.add_response(
+            url="https://dolby.eightfold.ai/api/pcsx/position_details"
+            "?position_id=100&domain=dolby.com&hl=en",
+            json={"data": {"jobDescription": "<p>Build things</p>"}},
+        )
+    (job,) = EightfoldScraper("dolby", include_descriptions=include).fetch()
+    assert job.description == ("<p>Build things</p>" if include else None)
+    assert len(httpx_mock.get_requests()) == (2 if include else 1)
 
 
 def test_fetch_fans_out_using_count(httpx_mock) -> None:
@@ -835,6 +849,22 @@ def test_parse_ts_creation_ts_used_when_posted_ts_missing(httpx_mock) -> None:
     assert jobs[0].posted_at.year == 2026
 
 
+@pytest.mark.parametrize(
+    ("dates", "created"),
+    [
+        ({"postedTs": 1798761600, "creationTs": 1797206400}, datetime(2026, 12, 14, tzinfo=UTC)),
+        ({"t_create": 1789689600, "t_update": 1796879791}, datetime(2026, 9, 18, tzinfo=UTC)),
+        ({"t_create": "2024-01-01T00:00:00Z"}, datetime(2024, 1, 1, tzinfo=UTC)),
+        ({"t_create": "2024-01-01T00:00:00"}, None),
+        ({"postedTs": 1798761600, "creationTs": 0}, None),
+        ({"postedTs": 1798761600}, None),
+    ],
+)
+def test_source_created_at_is_the_creation_time(dates: dict[str, Any], created: datetime | None) -> None:
+    job = EightfoldScraper("dolby")._parse_job({**_position(), **dates})
+    assert job.source_created_at == created
+
+
 # --- HTTP error handling -----------------------------------------------------
 
 
@@ -1368,7 +1398,7 @@ def test_a_failed_page_moves_to_the_next_route_at_once(
         httpx_mock.add_response(url=_mock_url(0), **failure)
     httpx_mock.add_response(url=_mock_url(0), json=_page([_position(job_id="OK")]))
 
-    jobs = _scraper_with_routes(B).fetch()
+    jobs = _scraper_with_routes(B, include_descriptions=False).fetch()
 
     assert [j.ats_id for j in jobs] == ["OK"]
     assert sent_routes == [A, B]
@@ -1725,8 +1755,7 @@ def _detail_requests(httpx_mock) -> list[httpx.Request]:
 
 
 def _search_with_jobs(httpx_mock, ids: list[str]) -> None:
-    """Mock a two-page listing (count=11). Detail enrichment only runs on the
-    multi-page path, so a single-page mock would never reach it."""
+    """Mock a two-page listing (count=11)."""
     httpx_mock.add_response(
         url=_mock_url(0),
         json=_page(

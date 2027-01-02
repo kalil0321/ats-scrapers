@@ -51,6 +51,7 @@ from ats_scrapers.scrapers._details import (
 )
 from ats_scrapers.scrapers._job_places import distinct_places, job_location, workplace_type
 from ats_scrapers.scrapers._slug import require_host_label, require_http_url
+from ats_scrapers.scrapers._source_timestamp import source_timestamp
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
@@ -345,8 +346,6 @@ class EightfoldScraper(BaseScraper):
             first = await self._fetch_page_httpx(routes, start=0)
             self._collect(first, seen, all_jobs)
             count = int(first.get("count") or 0)
-            if count <= PAGE_SIZE:
-                return
             offsets = list(range(PAGE_SIZE, count, PAGE_SIZE))
             sem = asyncio.Semaphore(MAX_CONCURRENCY_HTTPX)
             pace = _ListingPace(self.company_name)
@@ -934,6 +933,7 @@ class EightfoldScraper(BaseScraper):
                 or item.get("t_create")
                 or item.get("t_update")
             ),
+            source_created_at=_created_at(item),
             fetched_at=datetime.now(UTC),
             raw=raw or None,
         )
@@ -1427,6 +1427,11 @@ def _extract_remote(item: dict[str, Any]) -> bool | None:
         if v in {"onsite", "on-site", "in office", "in-office", "office"}:
             return False
     return None
+
+
+def _created_at(item: dict[str, Any]) -> datetime | None:
+    value = item.get("creationTs") or item.get("t_create")
+    return source_timestamp(value) if isinstance(value, str) else _parse_ts(value)
 
 
 def _parse_ts(value: int | str | None) -> datetime | None:

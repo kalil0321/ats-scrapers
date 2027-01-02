@@ -253,7 +253,7 @@ def test_redirected_listing_cannot_close_a_position_on_the_original_board(httpx_
         url=DETAIL.replace(HOST, "app.eightfold.ai"), status_code=404,
         text=_fixture("removed_404.json"), is_optional=True,
     )
-    scraper = EightfoldScraper("atb", base_url=original)
+    scraper = EightfoldScraper("atb", base_url=original, include_descriptions=False)
 
     job, = scraper.fetch()
     assert str(job.url) == f"{original}/careers/job/{POSITION}"
