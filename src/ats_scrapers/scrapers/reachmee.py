@@ -411,7 +411,11 @@ def _shows_no_job(page: str, tree: Node) -> bool:
     shown = next((node for node in tree.walk() if node.attrs.get("id") == "mainjoblist"), None)
     if named is None or shown is None:
         return False
-    notice = str(json.loads(named.group(1))).strip()
+    try:
+        notice = str(json.loads(named.group(1))).strip()
+    except ValueError:
+        # A script's string can hold escapes that JSON has not (\\x27).
+        return False
     return bool(notice) and shown.text().strip() == notice
 
 

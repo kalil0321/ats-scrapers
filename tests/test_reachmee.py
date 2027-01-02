@@ -400,6 +400,15 @@ def test_a_job_list_that_holds_only_the_words_for_an_empty_table(httpx_mock, hel
             ReachMeeScraper(LIST).fetch()
 
 
+def test_words_for_an_empty_table_that_are_not_json_leave_the_other_notice(httpx_mock) -> None:
+    script = '<script>x({"sZeroRecords":"Ingen\\x27 tj"})</script>'
+    httpx_mock.add_response(
+        url=LIST, text=f"<html><body>{script}<div id='mainjoblist'><p class='jobs-none'>Inga</p></div></body></html>",
+    )
+
+    assert ReachMeeScraper(LIST).fetch() == []
+
+
 def test_a_list_whose_jobs_cannot_be_read_fails(httpx_mock) -> None:
     page = _list_page([("col-1", "Tjänst")], [[_job_link("1", " ")]])
     httpx_mock.add_response(url=LIST, text=page)
