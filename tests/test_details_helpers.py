@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import socketserver
+import ssl
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -89,6 +93,62 @@ def test_a_sync_transport_sends_the_request() -> None:
     assert response.text == "sync"
     assert [str(r.url) for r in seen] == [URL]
     assert seen[0].headers["Accept"] == "text/html"
+
+
+@pytest.mark.parametrize("proxy", ["", "http://user:pass@proxy.test:3128"])
+def test_details_of_one_thread_load_the_ca_bundle_once(httpx_mock, monkeypatch, proxy) -> None:
+    from ats_scrapers import fetch
+
+    monkeypatch.setattr(fetch, "_thread_ssl", threading.local())
+    built: list[Any] = []
+    create = ssl.create_default_context
+    monkeypatch.setattr(ssl, "create_default_context", lambda *a, **k: built.append(k) or create(*a, **k))
+    httpx_mock.add_response(url=URL, is_reusable=True)
+
+    for _ in range(3):
+        detail_request(_Scraper("acme", proxy=proxy), URL)
+
+    assert len(built) == 1
+
+
+class _Proxy(socketserver.ThreadingTCPServer):
+    """Answers with its name and a cookie, once ``together`` holds a request of each proxy."""
+
+    daemon_threads = True
+
+    def __init__(self, name: str, together: threading.Barrier) -> None:
+        self.name, self.together, self.seen = name, together, []
+        super().__init__(("127.0.0.1", 0), _Answer)
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+
+class _Answer(socketserver.StreamRequestHandler):
+    server: _Proxy
+
+    def handle(self) -> None:
+        lines = []
+        while line := self.rfile.readline().strip():
+            lines.append(line.decode())
+        self.server.seen.append(lines)
+        self.server.together.wait(10)
+        name = self.server.name.encode()
+        self.wfile.write(b"HTTP/1.1 200 OK\r\nSet-Cookie: via=%b\r\nContent-Length: 1\r\n\r\n%b" % (name, name))
+
+
+def test_two_proxies_used_at_once_share_no_connection_nor_cookie() -> None:
+    together = threading.Barrier(2)
+    with _Proxy("a", together) as a, _Proxy("b", together) as b, ThreadPoolExecutor(2) as pool:
+        def read(proxy: _Proxy) -> list[str]:
+            address = f"http://{proxy.name}:secret@127.0.0.1:{proxy.server_address[1]}"
+            return [detail_request(_Scraper("acme", proxy=address), "http://jobs.example.com/job/1").text for _ in range(3)]
+
+        assert list(pool.map(read, (a, b))) == [["a"] * 3, ["b"] * 3]
+        for proxy, login in ((a, "YTpzZWNyZXQ="), (b, "YjpzZWNyZXQ=")):
+            assert len(proxy.seen) == 3, "a connection for each request"
+            for lines in proxy.seen:
+                assert f"Proxy-Authorization: Basic {login}" in lines
+                assert not any(line.lower().startswith("cookie:") for line in lines)
+            proxy.shutdown()
 
 
 def test_an_async_only_transport_is_left_to_its_loop(httpx_mock) -> None:
