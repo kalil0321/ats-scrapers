@@ -1,63 +1,73 @@
-"""Apple careers scraper.
+"""Apple careers, read through the JSON API of jobs.apple.com.
 
-Apple's job board requires a CSRF token before search calls succeed:
+1. ``GET /api/v1/CSRFToken`` gives the token and cookie the search asks for.
+2. ``POST /api/v1/search`` lists 20 rows a page, one for each place of a
+   position. Only the ``newest`` order lists them all.
+3. ``GET /api/v1/jobDetails/{position id}`` gives a posting whole: its text,
+   qualifications, places with their state, and the pay range of each US place.
+   A closed position answers 404.
 
-    1. GET https://jobs.apple.com/api/v1/CSRFToken     # cookie + header set
-    2. POST https://jobs.apple.com/api/v1/jobsTeam     # search payload
-
-The CSRF flow is held in a single fetcher session (one underlying
-HTTP client, so the CSRF cookie persists across requests).
-
-Description completeness: the search API only exposes ``jobSummary``
-(the intro paragraph, ~500–1000 chars). The full posting body —
-``description``, ``minimumQualifications``, ``preferredQualifications``
-— lives in the React loader state embedded on each job's detail page
-(``window.__loaderData__`` JSON). After collecting search results, we
-fetch each detail page concurrently and assemble the full description.
+A position is one job with all its places.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
+import math
+import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import httpx
 
-from ats_scrapers.exceptions import ScraperError
+from ats_scrapers.exceptions import DetailFetchError, ScraperError
 from ats_scrapers.fetch import client_options
 from ats_scrapers.models import ATSType, Job
+from ats_scrapers.scrapers._details import (
+    detail_request,
+    is_challenge,
+    json_text,
+    response_error,
+    transport_error,
+    with_known,
+)
+from ats_scrapers.scrapers._htmltree import parse_html
+from ats_scrapers.scrapers._job_places import country_from_name, distinct_places, job_location
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from typing import Any, ClassVar
+
+    from ats_scrapers.fetch import Fetcher
+    from ats_scrapers.models import JobLocation
 
 BASE_URL = "https://jobs.apple.com"
 CSRF_URL = f"{BASE_URL}/api/v1/CSRFToken"
 SEARCH_URL = f"{BASE_URL}/api/v1/search"
+DETAIL_URL = f"{BASE_URL}/api/v1/jobDetails/{{}}?locale=en-us"
 PAGE_SIZE = 20
+LIST_CONCURRENCY = 8
+# A posting takes 3 to 5 seconds to answer, however many are asked at once.
 DETAIL_CONCURRENCY = 25
-DETAIL_TIMEOUT_S = 10.0
+MAX_DESCRIPTION = 25_000
 
-# Non-retryable client errors we want surfaced with Apple-specific
-# messages (401 = stale CSRF, 400 = bad payload, …) instead of the
-# Fetcher's generic mapping. 429 stays with the Fetcher's retry logic.
+# 401 is a stale token and 400 a bad payload: another try gives the same.
 _HANDLED_4XX = frozenset(range(400, 500)) - {429}
-# Marker we walk forward from to extract the JS string literal passed
-# to ``JSON.parse``. Regex non-greedy ``"(.+?)"`` would truncate any
-# payload containing the byte sequence ``")`` inside an escaped string
-# (e.g. ``\"OKRs\")`` in job copy), so we instead scan the JS string
-# character-by-character respecting backslash escapes.
-_LOADER_PREFIX = 'JSON.parse("'
+_RAW_FIELDS = (
+    "type", "managedPipelineRole", "isMultiLocation", "postExternal", "minimumQualifications",
+    "preferredQualifications", "education", "keyQualifications",
+)
+_CITY_LEVEL = 5
+_PAY = re.compile(r"base pay range for this role is between \$([\d,]+(?:\.\d+)?) and \$([\d,]+(?:\.\d+)?)(/hr)?")
 
 _LOG = logging.getLogger(__name__)
 
 
 @ScraperRegistry.register(ATSType.APPLE)
 class AppleScraper(BaseScraper):
-    """Apple scraper — `company_slug` is informational; jobs are global."""
+    """Apple scraper. ``company_slug`` is informational: the jobs are global."""
 
     ats = ATSType.APPLE
 
@@ -69,431 +79,222 @@ class AppleScraper(BaseScraper):
     }
 
     async def afetch(self) -> list[Job]:
-        all_jobs: list[Job] = []
         async with self.make_fetcher() as fetch:
-            # The CSRF flow needs the cookie set by this GET plus the
-            # token header — both live for the fetcher's lifetime (one
-            # underlying client session).
-            csrf_response = await fetch.request("GET", CSRF_URL)
-            csrf_token = (
-                csrf_response.headers.get("x-apple-csrf-token")
-                or csrf_response.headers.get("X-Apple-CSRF-Token")
-            )
-            if not csrf_token:
+            token = (await fetch.request("GET", CSRF_URL)).headers.get("x-apple-csrf-token")
+            if not token:
                 raise ScraperError("Apple did not return an x-apple-csrf-token header")
-            csrf_headers = {"X-Apple-CSRF-Token": csrf_token}
+            rows, total = await self._page(fetch, token, 1)
+            sem = asyncio.Semaphore(LIST_CONCURRENCY)
 
-            page = 1
-            while True:
-                payload = {
-                    "query": "",
-                    "filters": {},
-                    "page": page,
-                    "locale": "en-us",
-                    "sort": "",
-                    "format": {
-                        "longDate": "MMMM D, YYYY",
-                        "mediumDate": "MMM D, YYYY",
-                    },
-                }
-                # Apple's catalog (~5 k jobs / 250 pages) means a single
-                # mid-fetch ``ReadTimeout`` or transient 5xx must not
-                # discard the dozens of pages already accumulated. The
-                # Fetcher retries transient failures; if it gives up,
-                # log a warning and break out of the pagination loop,
-                # returning ``all_jobs`` so far.
-                try:
-                    response = await fetch.request(
-                        "POST",
-                        SEARCH_URL,
-                        json=payload,
-                        headers=csrf_headers,
-                        handled=_HANDLED_4XX,
-                    )
-                except ScraperError as exc:
-                    # When page 1 exhausts retries we have no partial
-                    # data — returning ``[]`` would silently masquerade
-                    # as a successful zero-result scrape and let cron
-                    # / downstream consumers treat an outage as
-                    # "Apple has no jobs today." Only the
-                    # partial-result fallback (page ≥ 2) is safe; for
-                    # page 1 raise so the failure surfaces as a non-
-                    # zero exit code.
-                    if not all_jobs:
-                        raise ScraperError(
-                            f"Apple search page {page} failed after retries ({exc})"
-                        ) from exc
-                    _LOG.warning(
-                        "Apple search page %d failed after retries (%s); "
-                        "returning %d partial jobs",
-                        page, exc, len(all_jobs),
-                    )
-                    break
-                if response.status_code != 200:
-                    # Non-retryable 4xx (401 = stale CSRF, 400 = bad
-                    # payload) — retrying won't help, and silently
-                    # breaking would mask an integration bug.
-                    raise ScraperError(
-                        f"Apple search returned {response.status_code}: "
-                        f"{response.text[:120]}"
-                    )
-                data = response.json()
-                postings = (data.get("res") or {}).get("searchResults") or []
-                if not postings:
-                    break
-                for p in postings:
-                    all_jobs.extend(self._parse_job(p))
-                total = (data.get("res") or {}).get("totalRecords", 0)
-                if page * PAGE_SIZE >= total or len(postings) < PAGE_SIZE:
-                    break
-                page += 1
+            async def page(number: int) -> list[dict[str, Any]]:
+                async with sem:
+                    return (await self._page(fetch, token, number))[0]
 
-        # Detail-page enrichment: pull the full body (description +
-        # min/preferred qualifications) from each job's React loader
-        # state. Best-effort — a failed detail fetch keeps the job's
-        # listing-level ``jobSummary`` instead.
-        if self.include_descriptions and all_jobs:
-            # ``proxy`` passed conditionally so test stubs with the
-            # historical two-arg signature keep working.
-            detail_kwargs: dict[str, Any] = {}
-            if self.proxy is not None:
-                detail_kwargs["proxy"] = self.proxy
-            try:
-                await _enrich_apple_details(all_jobs, self.timeout, **detail_kwargs)
-            except Exception as exc:  # pragma: no cover - defensive
-                _LOG.warning("Apple detail enrichment failed: %s", exc)
+            pages = range(2, math.ceil(total / PAGE_SIZE) + 1)
+            for more in await asyncio.gather(*(page(number) for number in pages)):
+                rows += more
+        # A posting opened or closed meanwhile moves a row or two across pages.
+        # A list short of more would read as closed jobs.
+        listed = len({str(row.get("id")) for row in rows})
+        if listed < total - max(PAGE_SIZE, total // 100):
+            raise ScraperError(f"Apple listed {listed} of {total} postings")
 
-        return all_jobs
+        positions: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            positions.setdefault(str(row.get("positionId") or row.get("id") or ""), []).append(row)
+        jobs = [self._parse_position(position, group) for position, group in positions.items() if position]
+        return await self._with_details(jobs) if self.include_descriptions else jobs
 
-    def _parse_job(self, item: dict[str, Any]) -> list[Job]:
-        """Yield one ``Job`` per (Apple posting × location).
+    async def _page(self, fetch: Fetcher, token: str, number: int) -> tuple[list[dict[str, Any]], int]:
+        """The rows of a page and the count of all of them."""
+        payload = {
+            "query": "",
+            "filters": {},
+            "page": number,
+            "locale": "en-us",
+            "sort": "newest",
+            "format": {"longDate": "MMMM D, YYYY", "mediumDate": "MMM D, YYYY"},
+        }
+        try:
+            response = await fetch.request(
+                "POST", SEARCH_URL, json=payload, headers={"X-Apple-CSRF-Token": token}, handled=_HANDLED_4XX,
+            )
+        except ScraperError as exc:
+            raise ScraperError(f"Apple search page {number} failed after retries ({exc})") from exc
+        if response.status_code != 200:
+            raise ScraperError(f"Apple search returned {response.status_code}: {response.text[:120]}")
+        found = response.json().get("res") or {}
+        return found.get("searchResults") or [], int(found.get("totalRecords") or 0)
 
-        Apple's search returns rich structured data — most fields the
-        old scraper dropped. ``team`` is a dict (we want ``teamName``),
-        ``postDateInGMT`` is the real ISO timestamp (``postingDate`` is
-        the formatted display string), and ``jobSummary`` is the full
-        description body. ``homeOffice`` flags fully-remote roles.
-
-        Multi-location: when ``isMultiLocation`` is true (or the
-        ``locations`` list has >1 entry), emit one row per location with
-        a composite ``ats_id`` so location-based search hits each office.
-        """
-        req_id = str(item.get("reqId") or item.get("id") or "")
-        position_id = str(item.get("positionId") or item.get("id") or "")
-        slug = item.get("transformedPostingTitle") or item.get("titleSlug") or "role"
-        url = f"{BASE_URL}/en-us/details/{position_id}/{slug}"
-        title = item.get("postingTitle") or item.get("title") or "Untitled"
-
-        # Description — full-text body Apple ships in every search hit.
-        description = item.get("jobSummary") or None
-
-        # Team is a dict with teamName / teamID / teamCode. The label is
-        # the only thing that's user-meaningful for the dataset.
+    def _parse_position(self, position: str, rows: list[dict[str, Any]]) -> Job:
+        """A position and its places, in the order of their row ids: the order
+        of the list changes between reads."""
+        rows = sorted(rows, key=lambda row: str(row.get("id") or ""))
+        item = rows[0]
+        # An evergreen role has the time of the request as its date.
+        dates = [] if item.get("managedPipelineRole") else [
+            date for row in rows if (date := _parse_iso(row.get("postDateInGMT")))
+        ]
         team = item.get("team")
-        team_label: str | None = None
+        hours = item.get("standardWeeklyHours")
+        timed = isinstance(hours, (int, float)) and hours > 0
+        remote = item.get("homeOffice")
+        raw = {key: value for key in _RAW_FIELDS if (value := item.get(key)) not in (None, "", [], False)}
         if isinstance(team, dict):
-            team_label = team.get("teamName") or team.get("teamCode")
-        elif isinstance(team, str):
-            team_label = team
-
-        # Apple ships ``postDateInGMT`` as an ISO timestamp; the
-        # ``postingDate`` field is the formatted display string ("May
-        # 06, 2026") and never parses as ISO.
-        posted_at = (
-            _parse_iso(item.get("postDateInGMT"))
-            or _parse_iso(item.get("postedDate"))
+            raw["team"] = team
+        return Job(
+            url=f"{BASE_URL}/en-us/details/{position}/{item.get('transformedPostingTitle') or 'role'}",
+            title=item.get("postingTitle") or "Untitled",
+            company="Apple",
+            ats_type=ATSType.APPLE,
+            ats_id=position,
+            locations=_places(place for row in rows for place in row.get("locations") or []),
+            is_remote=remote if isinstance(remote, bool) else None,
+            team=(team.get("teamName") or team.get("teamCode")) if isinstance(team, dict) else team,
+            description=(item.get("jobSummary") or None) if self.include_descriptions else None,
+            employment_type=("FULL_TIME" if hours >= 30 else "PART_TIME") if timed else None,
+            commitment=f"{int(hours)}h/week" if timed else None,
+            requisition_id=str(item.get("reqId") or position),
+            posted_at=min(dates, default=None),
+            fetched_at=datetime.now(UTC),
+            raw=raw or None,
         )
 
-        # Apple's only schedule signal is ``standardWeeklyHours``.
-        # 30+ → full-time; less → part-time.
-        hours = item.get("standardWeeklyHours")
-        employment_type: str | None = None
-        commitment: str | None = None
-        if isinstance(hours, (int, float)) and hours > 0:
-            commitment = f"{int(hours)}h/week"
-            employment_type = "FULL_TIME" if hours >= 30 else "PART_TIME"
+    async def _with_details(self, jobs: list[Job]) -> list[Job]:
+        """``jobs`` read whole. One whose posting cannot be read keeps its summary."""
+        sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
+        async with httpx.AsyncClient(
+            timeout=self.timeout, headers=self.default_headers, **client_options(self.proxy),
+        ) as client:
 
-        # ``homeOffice`` is Apple's fully-remote flag. Some roles are
-        # office-only (False), others remote (True), some neither
-        # (None). Don't infer; only set when explicit.
-        is_remote = item.get("homeOffice") if isinstance(item.get("homeOffice"), bool) else None
+            async def read(job: Job) -> Job:
+                url = DETAIL_URL.format(job.ats_id)
+                async with sem:
+                    try:
+                        return _detailed(job, await client.get(url), url)
+                    except (httpx.HTTPError, OSError, DetailFetchError) as exc:
+                        _LOG.debug("Apple posting %s kept with its summary: %s", job.ats_id, exc)
+                        return job
 
-        # Location list — usually 1 entry; multi-location roles can have
-        # 2-5. Each entry has a fully-formed ``name`` ("Cupertino,
-        # California, United States") plus city/state/country parts.
-        locations = _decode_locations(item)
-        if not locations:
-            locations = [None]
+            return list(await asyncio.gather(*(read(job) for job in jobs)))
 
-        raw_base: dict[str, Any] = {}
-        for k in ("type", "managedPipelineRole", "isMultiLocation",
-                  "postExternal", "minimumQualifications",
-                  "preferredQualifications", "education",
-                  "keyQualifications"):
-            v = item.get(k)
-            if v not in (None, "", [], False):
-                raw_base[k] = v
-        if isinstance(team, dict):
-            raw_base["team"] = team
+    def get_description(self, job: Job) -> str | None:
+        try:
+            return self.get_details(job).description
+        except DetailFetchError:
+            return None
 
-        rows: list[Job] = []
-        for idx, loc in enumerate(locations):
-            ats_id = (
-                position_id if (len(locations) == 1 or idx == 0)
-                else f"{position_id}@loc{idx}"
-            )
-            raw = dict(raw_base)
-            if len(locations) > 1:
-                raw["all_locations"] = [loc for loc in locations if loc]
-                raw["location_index"] = idx
-            rows.append(Job(
-                url=url,
-                title=title,
-                company="Apple",
-                ats_type=ATSType.APPLE,
-                ats_id=ats_id,
-                location=loc,
-                is_remote=is_remote,
-                team=team_label,
-                description=description,
-                employment_type=employment_type,
-                commitment=commitment,
-                requisition_id=req_id or position_id or None,
-                posted_at=posted_at,
-                fetched_at=datetime.now(UTC),
-                raw=raw or None,
-            ))
-        return rows
+    def get_details(self, job: Job) -> Job:
+        """Read the posting and return a copy of ``job`` filled from it. One
+        request, no retry. Raises :class:`DetailFetchError` on any failure: a
+        closed posting answers 404."""
+        if not job.ats_id:
+            raise DetailFetchError("Apple job has no position id", status_code=None, url=str(job.url))
+        url = DETAIL_URL.format(job.ats_id)
+        try:
+            response = detail_request(self, url)
+        except httpx.HTTPError as exc:
+            raise transport_error("Apple", url, exc) from exc
+        return _detailed(job, response, url)
 
 
-def _decode_locations(item: dict[str, Any]) -> list[str]:
-    """Return a deduped list of human-readable location strings.
-
-    Apple's ``locations`` entries look like
-    ``{"city": "Cupertino", "stateProvince": "California",
-       "countryName": "United States", "name": "Cupertino, California,
-       United States"}``.
-    The ``name`` field is already nicely formatted, so prefer it; fall
-    back to assembling city/state/country when ``name`` is empty.
-    """
-    locs = item.get("locations") or item.get("locationsList") or []
-    out: list[str] = []
-    seen: set[str] = set()
-    if isinstance(locs, list):
-        for entry in locs:
-            label: str | None = None
-            if isinstance(entry, dict):
-                name = (entry.get("name") or "").strip()
-                if name:
-                    label = name
-                else:
-                    parts = [
-                        (entry.get("city") or "").strip(),
-                        (entry.get("stateProvince") or "").strip(),
-                        (entry.get("countryName") or "").strip(),
-                    ]
-                    label = ", ".join(p for p in parts if p) or None
-            elif isinstance(entry, str):
-                label = entry.strip() or None
-            if label and label not in seen:
-                seen.add(label)
-                out.append(label)
-    if not out and isinstance(item.get("location"), str):
-        loc = item["location"].strip()
-        if loc:
-            out.append(loc)
-    return out
+def _detailed(job: Job, response: httpx.Response, url: str) -> Job:
+    """``job`` with what its posting says."""
+    if response.status_code != 200 or is_challenge(response):
+        raise response_error("Apple", url, response, error_code=json_text(response, "error"))
+    try:
+        posting = response.json().get("res")
+    except ValueError as exc:
+        raise response_error("Apple", url, response, reason="no JSON") from exc
+    if not isinstance(posting, dict) or str(posting.get("jobNumber")) != job.ats_id:
+        raise response_error("Apple", url, response, reason="another posting")
+    pay = _pay_texts(posting)
+    description = _description(posting, pay)
+    if description is None:
+        raise response_error("Apple", url, response, reason="a posting without text")
+    read = job.model_copy(update={"description": description[:MAX_DESCRIPTION], **_salary(pay)})
+    if places := _places(posting.get("locations") or []):
+        read = read.model_copy(update={"locations": places, "location": None, "country_iso": None})
+        read = Job.model_validate(read.model_dump())
+    if read.posted_at is None:
+        read.posted_at = _first_posted(posting)
+    return with_known(read, job)
 
 
-def _parse_iso(value: str | None) -> datetime | None:
-    if not value:
+def _places(entries: Iterable[dict[str, Any]]) -> list[JobLocation] | None:
+    """The country comes as ``iso-country-USA``. Only the details name the city
+    and the state apart; the search gives the level of the place."""
+    places = []
+    for entry in entries:
+        name = (entry.get("name") or "").strip() or None
+        country = entry.get("countryName") or None
+        places.append(job_location(
+            name,
+            city=entry.get("city") or (name if entry.get("level") == _CITY_LEVEL else None),
+            region=entry.get("stateProvince") or None,
+            country=country,
+            country_code=country_from_name(str(entry.get("countryID") or "").removeprefix("iso-country-")),
+        ))
+    return distinct_places(places)
+
+
+def _pay_texts(posting: dict[str, Any]) -> list[str]:
+    """The different pay sections of the places of a posting."""
+    texts = []
+    for footer in posting.get("postingFooters") or []:
+        for section in (footer.get("localizations") or {}).get("en_US") or []:
+            if str(section.get("name") or "").startswith("Pay") and section.get("content"):
+                texts.append(parse_html(section["content"]).lines())
+    return list(dict.fromkeys(texts))
+
+
+def _salary(texts: list[str]) -> dict[str, Any]:
+    """The pay range that all the places of a position share. Places with
+    different ranges give the widest one."""
+    found = [match for text in texts if (match := _PAY.search(text))]
+    if not found or len({match[3] for match in found}) > 1:
+        return {}
+    low = min(float(match[1].replace(",", "")) for match in found)
+    high = max(float(match[2].replace(",", "")) for match in found)
+    hourly = bool(found[0][3])
+    figure = "{:,.2f}" if hourly else "{:,.0f}"
+    return {
+        "salary_min": low,
+        "salary_max": high,
+        "salary_currency": "USD",
+        "salary_period": "HOUR" if hourly else "YEAR",
+        "salary_summary": f"${figure.format(low)} - ${figure.format(high)} per {'hour' if hourly else 'year'}",
+    }
+
+
+def _first_posted(posting: dict[str, Any]) -> datetime | None:
+    """The day a place of an evergreen role was first posted."""
+    places = (posting.get("postingPostLocationData") or {}).get("en_US") or {}
+    return min(
+        (date for place in places.values() if (date := _parse_iso((place or {}).get("postingDate")))),
+        default=None,
+    )
+
+
+def _description(posting: dict[str, Any], pay: list[str]) -> str | None:
+    parts = [(posting.get("jobSummary") or "").strip()]
+    for name, title in (
+        ("description", "Description"),
+        ("minimumQualifications", "Minimum qualifications"),
+        ("preferredQualifications", "Preferred qualifications"),
+    ):
+        if text := (posting.get(name) or "").strip():
+            parts.append(f"## {title}\n\n{text}")
+    parts = [part for part in parts if part]
+    if not parts:
+        return None
+    return "\n\n".join([*parts, *(f"## Pay & Benefits\n\n{text}" for text in pay)])
+
+
+def _parse_iso(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value:
         return None
     try:
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
-
-
-# ---------------------------------------------------------------------------
-# Detail-page enrichment
-# ---------------------------------------------------------------------------
-
-
-async def _enrich_apple_details(
-    jobs: list[Job], timeout_s: float, proxy: str | None = None
-) -> None:
-    """Concurrent fetch of each job's detail page, replacing ``description``
-    with the full body assembled from the React loader state.
-
-    The detail HTML embeds:
-
-        window.__loaderData__ = JSON.parse("…escaped JSON…");
-
-    which contains ``loaderData.jobDetails.jobsData.localizations.en_US.posting``
-    with fields ``jobSummary`` / ``description`` / ``minimumQualifications``
-    / ``preferredQualifications``. We concatenate them under markdown
-    headings so the post-scrape markdownify pass produces a clean,
-    section-headered description (~3-5× longer than the search summary).
-    """
-    sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
-    seen_positions: set[str] = set()
-    # Position ids whose detail page was successfully parsed and whose
-    # corresponding job row got its description replaced with the
-    # assembled long body. Used in the broadcast pass below to tell the
-    # hydrated long description apart from the short ``jobSummary`` that
-    # sibling rows (same posting, different location) inherited from
-    # the search payload.
-    hydrated_positions: set[str] = set()
-
-    async with httpx.AsyncClient(
-        timeout=httpx.Timeout(DETAIL_TIMEOUT_S, connect=4.0),
-        follow_redirects=True,
-        headers={"User-Agent": "Mozilla/5.0", "Accept": "text/html"},
-        **client_options(proxy),
-    ) as client:
-
-        async def hydrate(job: Job) -> None:
-            # Multi-location jobs share one detail page — fetch each
-            # position once and broadcast the result to all of its
-            # location-specific Job rows further below.
-            position_id = (job.requisition_id or "").split("@")[0]
-            if not position_id:
-                return
-            if position_id in seen_positions:
-                return
-            seen_positions.add(position_id)
-            async with sem:
-                try:
-                    r = await client.get(str(job.url))
-                except (httpx.HTTPError, OSError):
-                    return
-            if r.status_code != 200:
-                return
-            posting = _extract_apple_posting(r.text)
-            if not posting:
-                return
-            description = _assemble_apple_description(posting)
-            if description:
-                job.description = description[:25_000]
-                hydrated_positions.add(position_id)
-
-        await asyncio.gather(
-            *(hydrate(j) for j in jobs),
-            return_exceptions=True,
-        )
-
-        # Second pass: broadcast each hydrated long description to every
-        # sibling row of the same position. The initial ``jobSummary``
-        # those siblings inherited from search is shorter (often ~500
-        # chars) than the assembled detail body (~2-5k chars), so we
-        # always overwrite — gated on ``hydrated_positions`` so a
-        # detail fetch that failed doesn't get its sibling's existing
-        # ``jobSummary`` wiped or duplicated.
-        hydrated_desc_by_position: dict[str, str] = {}
-        for j in jobs:
-            pid = (j.requisition_id or "").split("@")[0]
-            if (
-                pid in hydrated_positions
-                and j.description
-                and pid not in hydrated_desc_by_position
-            ):
-                hydrated_desc_by_position[pid] = j.description
-        for j in jobs:
-            pid = (j.requisition_id or "").split("@")[0]
-            if pid in hydrated_desc_by_position:
-                j.description = hydrated_desc_by_position[pid]
-
-
-def _extract_js_string_literal(html: str, marker: str) -> str | None:
-    """Find ``marker`` in ``html`` and return the JS double-quoted string
-    that immediately follows it. Walks character-by-character respecting
-    backslash escapes so payloads containing ``\\")`` survive intact.
-    Returns the inner (still-escaped) string content without the
-    surrounding quotes, or ``None`` if the marker isn't found or the
-    string is unterminated.
-    """
-    start = html.find(marker)
-    if start < 0:
-        return None
-    i = start + len(marker)
-    n = len(html)
-    body_chars: list[str] = []
-    while i < n:
-        ch = html[i]
-        if ch == "\\":
-            # Take the backslash and the following char as a unit.
-            if i + 1 >= n:
-                return None
-            body_chars.append(ch)
-            body_chars.append(html[i + 1])
-            i += 2
-            continue
-        if ch == '"':
-            return "".join(body_chars)
-        body_chars.append(ch)
-        i += 1
-    return None
-
-
-def _extract_apple_posting(html: str) -> dict[str, Any] | None:
-    """Pull the ``posting`` object out of the React loader-data JSON."""
-    encoded = _extract_js_string_literal(html, _LOADER_PREFIX)
-    if encoded is None:
-        return None
-    try:
-        # The loader payload is JSON encoded as a JS string. The JSON
-        # decoder itself handles all JS-string escape sequences (\n,
-        # \", \uXXXX surrogate pairs, etc.) correctly when fed a quoted
-        # string, so we wrap the captured payload in quotes and let
-        # json.loads do the unescape. This avoids the lone-surrogate
-        # bug that ``codecs.decode(..., "unicode_escape")`` exhibits on
-        # supplementary-plane characters (emoji, math symbols, …).
-        raw_json = json.loads('"' + encoded + '"')
-        data = json.loads(raw_json)
-    except (ValueError, json.JSONDecodeError):
-        return None
-
-    loader = data.get("loaderData") or {}
-    job_details = loader.get("jobDetails") or {}
-    jobs_data = job_details.get("jobsData") or {}
-    localizations = jobs_data.get("localizations") or {}
-    # Prefer en_US, then en_UK, then anything; fall back to top-level
-    # jobsData fields if the localizations bundle is missing.
-    for key in ("en_US", "en_UK"):
-        loc = localizations.get(key)
-        if isinstance(loc, dict):
-            posting = loc.get("posting") or {}
-            if posting:
-                return posting
-    for loc in localizations.values():
-        if isinstance(loc, dict):
-            posting = loc.get("posting") or {}
-            if posting:
-                return posting
-    # Last resort — top-level fields
-    top = {
-        k: jobs_data[k]
-        for k in ("jobSummary", "description", "minimumQualifications", "preferredQualifications")
-        if k in jobs_data
-    }
-    return top or None
-
-
-def _assemble_apple_description(posting: dict[str, Any]) -> str | None:
-    """Assemble the markdown-ready description from Apple posting fields."""
-    parts: list[str] = []
-    summary = (posting.get("jobSummary") or "").strip()
-    if summary:
-        parts.append(summary)
-    body = (posting.get("description") or "").strip()
-    if body:
-        parts.append("## Description\n\n" + body)
-    min_q = (posting.get("minimumQualifications") or "").strip()
-    if min_q:
-        parts.append("## Minimum qualifications\n\n" + min_q)
-    pref_q = (posting.get("preferredQualifications") or "").strip()
-    if pref_q:
-        parts.append("## Preferred qualifications\n\n" + pref_q)
-    if not parts:
-        return None
-    return "\n\n".join(parts)
