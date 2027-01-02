@@ -191,6 +191,18 @@ def test_every_language_of_the_board_is_searched(httpx_mock) -> None:
     assert str(jobs["3700"].url) == f"{SITE}/fr-CA/mayfair/CANDIDATEPORTAL/jobs/3700"
 
 
+def test_a_posting_in_a_language_with_a_script_links_to_it(httpx_mock) -> None:
+    """Its page under ``en-US`` answers 404."""
+    _context(httpx_mock, cultures=("zh-Hans",))
+    httpx_mock.add_response(url=CSRF_URL, json={"csrfToken": "tok"})
+    _search(httpx_mock, [_posting(5217, CALGARY)], culture="zh-Hans")
+
+    (job,) = DayforceScraper("mayfair/CANDIDATEPORTAL").fetch()
+
+    assert str(job.url) == f"{SITE}/zh-Hans/mayfair/CANDIDATEPORTAL/jobs/5217"
+    assert job.language == "zh"
+
+
 @pytest.mark.parametrize("cultures", [None, [], [""], ["en-US", 7], "en-US"])
 def test_site_without_its_languages_fails(httpx_mock, cultures: object) -> None:
     _context(httpx_mock, cultures=cultures)

@@ -341,6 +341,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Fixed
 
+- Dayforce: a posting in a language named with its script (`zh-Hans`) links to
+  its page; under `en-US` that page answers 404.
 - SmartRecruiters: a posting renewed while a board's pages are read goes back
   to the first page and was missed. That page is now read again after the last
   one, and a posting listed on two pages is returned once. Domino's renews

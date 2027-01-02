@@ -37,7 +37,8 @@ CAREERS_HOST = "jobs.dayforcehcm.com"
 # that never runs out.
 _SITE_MAX_PAGES = 400
 _SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
-_LOCALE_RE = re.compile(r"^[A-Za-z]{2}(?:-[A-Za-z]{2})?$")
+# A language, with a region ("fr-CA") or a script ("zh-Hans").
+_LOCALE_RE = re.compile(r"^[A-Za-z]{2}(?:-[A-Za-z]{2}|-[A-Za-z]{4})?$")
 _NEXT_DATA_RE = re.compile(
     r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', re.S
 )
