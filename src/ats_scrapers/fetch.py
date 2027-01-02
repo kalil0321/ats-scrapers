@@ -274,6 +274,8 @@ def client_options(
         options["proxy"] = None
     else:
         options.update(connection)
+        if "verify" not in options:
+            options["verify"] = _ssl_context(options["trust_env"])
     return options
 
 
@@ -528,8 +530,6 @@ class Fetcher:
                 proxy,
                 transport=borrowed_transport(self.transport) if self.transport is not None else None,
             )
-            if options["transport"] is None:
-                options["verify"] = _ssl_context(options["trust_env"])
             client = self._clients[proxy] = httpx.AsyncClient(
                 timeout=(
                     httpx.Timeout(self.timeout, connect=self.connect_timeout)

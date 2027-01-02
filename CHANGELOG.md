@@ -252,6 +252,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Changed
 
+- Every client takes the CA bundle its thread already loaded, also one made for
+  a single request. Loading it took 40 to 70 ms of CPU for each posting read.
 - Greenhouse, Manatal and SmartRecruiters: the pay the source states in its JSON
   fills the salary fields. Greenhouse's pay ranges are also kept one by one in
   `compensation_components`, on-target earnings and rates per visit apart from

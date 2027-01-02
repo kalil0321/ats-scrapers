@@ -1003,6 +1003,20 @@ async def test_clients_of_one_thread_load_the_ca_bundle_once(monkeypatch) -> Non
     assert built == [True, False]
 
 
+@pytest.mark.parametrize("address", [None, "http://proxy.test:8080"])
+def test_a_client_made_for_one_request_loads_no_ca_bundle_again(monkeypatch, address) -> None:
+    from ats_scrapers.fetch import client_options
+
+    built = _counted_ssl_contexts(monkeypatch)
+    for _ in range(3):
+        httpx.Client(**client_options(address, sync=True)).close()
+    assert len(built) == 1
+
+    monkeypatch.setenv("SSL_CERT_FILE", "/nonexistent-ca-file")
+    assert client_options(address, sync=True, verify=False)["verify"] is False
+    assert len(built) == 1
+
+
 def test_each_thread_and_ca_source_has_its_own_ssl_context(monkeypatch) -> None:
     import certifi
 
