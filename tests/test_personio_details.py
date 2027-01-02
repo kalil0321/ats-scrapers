@@ -67,6 +67,37 @@ def test_live_posting_returns_a_filled_copy(httpx_mock) -> None:
     assert request.headers["User-Agent"] == "Mozilla/5.0"
 
 
+def test_a_site_without_a_feed_takes_text_and_date_from_the_pages(httpx_mock) -> None:
+    asked: list[str] = []
+
+    class Pacer:
+        async def wait(self, url: str, **_: object) -> None:
+            asked.append(url)
+
+        def wait_sync(self, url: str, **_: object) -> None:
+            asked.append(url)
+
+    httpx_mock.add_response(url=f"{BASE}/search.json", json=[
+        {"id": 2628633, "name": "Auditor"}, {"id": 7, "name": "Coffee taster"},
+    ])
+    httpx_mock.add_response(url=f"{BASE}/xml", status_code=404)
+    httpx_mock.add_response(url=PAGE, text=_page("live.html"))
+    httpx_mock.add_response(url=f"{BASE}/job/7", text='<script>self.__next_f.push([1,"cut"])</script>')
+
+    auditor, taster = PersonioScraper(BOARD, pacer=Pacer()).fetch()
+
+    assert auditor.posted_at == datetime(2026, 5, 8, 12, 12, 44, tzinfo=UTC)
+    assert auditor.description.startswith("Your tasks\n4C (Certification for Climate")
+    assert (taster.posted_at, taster.description) == (None, None)
+    # Every request waits for its turn.
+    assert sorted(asked) == sorted(str(request.url) for request in httpx_mock.get_requests())
+    assert len(asked) == 4
+
+    httpx_mock.add_response(url=PAGE, text=_page("live.html"))
+    PersonioScraper(BOARD, pacer=Pacer()).get_details(auditor)
+    assert asked[4:] == [PAGE]
+
+
 def test_detail_keeps_the_resolved_employer_name(httpx_mock) -> None:
     httpx_mock.add_response(url=PAGE, text=_page("live.html"))
     job = _job().model_copy(update={"company": "4C Services GmbH"})

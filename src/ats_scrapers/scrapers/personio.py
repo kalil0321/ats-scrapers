@@ -10,10 +10,16 @@ The listing returns title/department/office/schedule plus an
 ``employment_type`` label, but no creation date, and the ``description``
 field is always empty on the public board. The site's XML feed (``/xml``)
 carries every position's creation date and description sections in one
-request; a job missing from it falls back to its HTML detail page
-(``<div class="page_jobDescription...">``), read with a small concurrent pool.
+request; a job missing from it takes both from its HTML detail page
+(``<div class="page_jobDescription...">`` and the embedded job), read with a
+small concurrent pool.
 
 The `slug` argument can be either the bare slug or the full base URL.
+
+Personio counts an address's requests over all its careers sites and answers
+429 past a few a second. ``pacer`` spaces every request: to read many sites,
+give one grouping every host to all the scrapers of an address, e.g.
+``HostPacer(3.0, key=lambda host: "")``.
 """
 
 from __future__ import annotations
@@ -54,7 +60,7 @@ from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 if TYPE_CHECKING:
     from typing import Any
 
-    from ats_scrapers.fetch import Fetcher
+    from ats_scrapers.fetch import Fetcher, HostPacer
 
 ENDPOINTS = ("/search.json", "/api/careers/jobs/list/")
 FEED_PATH = "/xml"
@@ -115,6 +121,7 @@ class PersonioScraper(BaseScraper):
         include_descriptions: bool = True,
         proxy: str | None = None,
         validators: dict[str, str] | None = None,
+        pacer: HostPacer | None = None,
     ) -> None:
         super().__init__(
             company_slug,
@@ -123,6 +130,7 @@ class PersonioScraper(BaseScraper):
             proxy=proxy,
             validators=validators,
         )
+        self.pacer = pacer
         slug = company_slug.strip()
         if slug.startswith(("http://", "https://")):
             self.company_slug = require_http_url(slug, provider="PersonioScraper")
@@ -135,7 +143,7 @@ class PersonioScraper(BaseScraper):
         answered = False
         jobs: list[Job] = []
         validators: dict[str, str] | None = None
-        async with self.make_fetcher() as fetch:
+        async with self.make_fetcher(pacer=self.pacer) as fetch:
             for path in ENDPOINTS:
                 try:
                     response = await fetch.request(
@@ -225,6 +233,8 @@ class PersonioScraper(BaseScraper):
                 raise DetailFetchError(
                     f"Personio URL does not name this posting: {url}", status_code=None, url=url
                 )
+            if self.pacer is not None:
+                self.pacer.wait_sync(url)
             response = detail_request(
                 self, url, headers=_PAGE_HEADERS, follow_redirects=False, preserve_status=True
             )
@@ -289,8 +299,8 @@ class PersonioScraper(BaseScraper):
             return job.description
 
         async def run() -> str | None:
-            async with self.make_fetcher() as fetch:
-                return await self._fetch_description(fetch, job)
+            async with self.make_fetcher(pacer=self.pacer) as fetch:
+                return (await self._read_posting(fetch, job))[0]
 
         return self._run_sync(run())
 
@@ -307,10 +317,10 @@ class PersonioScraper(BaseScraper):
             return {}
         return _parse_feed(response.text, descriptions=self.include_descriptions)
 
-    async def _fetch_description(self, fetch: Fetcher, job: Job) -> str | None:
-        """Pull the description body out of the detail page's
-        ``page_jobDescription`` block. Best-effort — any error keeps
-        the listing-derived row."""
+    async def _read_posting(self, fetch: Fetcher, job: Job) -> tuple[str | None, datetime | None]:
+        """The description body of the detail page's ``page_jobDescription``
+        block, and the creation date of its embedded job. Best-effort: any
+        error keeps the listing-derived row."""
         try:
             response = await fetch.request(
                 "GET",
@@ -319,11 +329,12 @@ class PersonioScraper(BaseScraper):
                 handled=_HANDLED_STATUSES,
             )
         except ScraperError:
-            return None
+            return None, None
         if response.status_code != 200:
-            return None
+            return None, None
         description = _extract_description(response.text)
-        return description[:25_000] if description else None
+        created = None if job.posted_at else _page_created(response.text, urlsplit(str(job.url)).netloc)
+        return description[:25_000] if description else None, created
 
     async def _enrich_description(
         self,
@@ -334,9 +345,10 @@ class PersonioScraper(BaseScraper):
         if job.description:
             return
         async with sem:
-            description = await self._fetch_description(fetch, job)
+            description, created = await self._read_posting(fetch, job)
         if description:
             job.description = description
+        job.posted_at = job.posted_at or created
 
     def _resolve_base_url(self) -> str:
         slug = self.company_slug
@@ -448,6 +460,14 @@ def _page_job(data: str, host: str) -> dict[str, Any] | None:
         ]
         job["office"] = ",".join(names) or None
     return job
+
+
+def _page_created(page: str, host: str) -> datetime | None:
+    try:
+        item = _page_job(_page_data(page, error_page=False), host)
+    except ValueError:
+        return None
+    return _parse_iso(item.get("created_at") or item.get("createdAt")) if item else None
 
 
 def _extract_description(html: str) -> str | None:
