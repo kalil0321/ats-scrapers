@@ -60,6 +60,15 @@ _RAW_FIELDS = (
     "preferredQualifications", "education", "keyQualifications",
 )
 _CITY_LEVEL = 5
+_SECTIONS = (
+    ("description", "Description"),
+    ("responsibilities", "Responsibilities"),
+    ("minimumQualifications", "Minimum qualifications"),
+    ("keyQualifications", "Key qualifications"),
+    ("preferredQualifications", "Preferred qualifications"),
+    ("educationAndExperience", "Education & Experience"),
+    ("additionalRequirements", "Additional requirements"),
+)
 _PAY = re.compile(r"base pay range for this role is between \$([\d,]+(?:\.\d+)?) and \$([\d,]+(?:\.\d+)?)(/hr)?")
 
 _LOG = logging.getLogger(__name__)
@@ -277,14 +286,15 @@ def _first_posted(posting: dict[str, Any]) -> datetime | None:
 
 
 def _description(posting: dict[str, Any], pay: list[str]) -> str | None:
-    parts = [(posting.get("jobSummary") or "").strip()]
-    for name, title in (
-        ("description", "Description"),
-        ("minimumQualifications", "Minimum qualifications"),
-        ("preferredQualifications", "Preferred qualifications"),
-    ):
-        if text := (posting.get(name) or "").strip():
-            parts.append(f"## {title}\n\n{text}")
+    """The sections of the page, in its order. Some postings give a section
+    only among their localized texts."""
+    localized = ((posting.get("localizations") or {}).get("en_US") or {}).get("posting") or {}
+
+    def section(name: str) -> str:
+        return (posting.get(name) or localized.get(name) or "").strip()
+
+    parts = [section("jobSummary")]
+    parts.extend(f"## {title}\n\n{text}" for name, title in _SECTIONS if (text := section(name)))
     parts = [part for part in parts if part]
     if not parts:
         return None

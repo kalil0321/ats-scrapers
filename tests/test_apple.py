@@ -165,6 +165,17 @@ def test_descriptions_come_from_the_posting(httpx_mock) -> None:
     assert jobs["201"].description == "Build things."
 
 
+def test_a_section_may_come_only_among_the_localized_texts(httpx_mock) -> None:
+    localized = {"en_US": {"posting": {"description": "Other.", "preferredQualifications": "Ten years."}}}
+
+    job = detail(httpx_mock, responsibilities="Ship it.\nFix it.", localizations=localized)
+
+    assert job.description == (
+        "Build things.\n\n## Description\n\nWrite code.\n\n## Responsibilities\n\nShip it.\nFix it."
+        "\n\n## Minimum qualifications\n\nA degree.\n\n## Preferred qualifications\n\nTen years."
+    )
+
+
 def detail(httpx_mock, *, job_id: str = "200", status: int = 200, **fields: Any) -> Job:
     body = posting(**fields) if status == 200 else {"error": "jobsite.general.serviceError"}
     httpx_mock.add_response(url=f"https://jobs.apple.com/api/v1/jobDetails/{job_id}?locale=en-us", json=body, status_code=status)
