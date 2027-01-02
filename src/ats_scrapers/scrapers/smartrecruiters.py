@@ -9,6 +9,9 @@ Detail API (per-job, best-effort):
 
 A closed posting still answers 200 there, with ``"active": false``.
 
+The listing comes newest first and moves while it is read: a posting renewed
+meanwhile goes back to the first page. That page is read again after the last.
+
 The listing returns title/location/department/typeOfEmployment but
 not the description body. The detail endpoint adds ``jobAd.sections``
 (companyDescription / jobDescription / qualifications /
@@ -124,6 +127,8 @@ class SmartRecruitersScraper(BaseScraper):
         if changed_since is not None and changed_since.utcoffset() is None:
             raise ValueError("changed_since needs a time zone")
         self.changed_since = changed_since
+        # Whether a read of the whole listing found as many postings as it states.
+        self.listing_whole: bool | None = None
 
     def get_description(self, job: Job) -> str | None:
         if job.description:
@@ -179,19 +184,25 @@ class SmartRecruitersScraper(BaseScraper):
 
     async def afetch(self) -> list[Job]:
         url = API_TEMPLATE.format(slug=self.company_slug)
-        all_jobs: list[Job] = []
+        listed: dict[str, dict[str, Any]] = {}
         validators: dict[str, str] | None = None
         offset = 0
+        self.listing_whole = None
         async with self.make_fetcher() as fetch:
             while True:
                 response = await conditional_get(
                     fetch, url, None if offset or self.changed_since else self.validators,
                     params={"limit": PAGE_LIMIT, "offset": offset},
                 )
-                content = response.json().get("content", [])
+                payload = response.json()
+                content, total = payload.get("content", []), _stated_total(payload)
                 recent = [item for item in content if self._is_recent(item)]
-                all_jobs.extend(self._parse_job(item) for item in recent)
-                if len(content) < PAGE_LIMIT or not recent:
+                before = len(listed)
+                for item in recent:
+                    listed.setdefault(item["id"], item)
+                # A server that repeats a page would otherwise be read for ever.
+                repeated = len(listed) == before and offset >= (total or 0)
+                if len(content) < PAGE_LIMIT or not recent or repeated:
                     # A page's validators say nothing of the other pages, and a
                     # read since a date leaves out what it saw close.
                     if len(content) < PAGE_LIMIT and not offset and self.changed_since is None:
@@ -199,6 +210,13 @@ class SmartRecruitersScraper(BaseScraper):
                     break
                 offset += PAGE_LIMIT
 
+            if self.changed_since is None:
+                if offset:
+                    total = await self._read_moved(fetch, url, listed)
+                if total is not None:
+                    self.listing_whole = len(listed) >= total
+
+            all_jobs = [self._parse_job(item) for item in listed.values()]
             if self.include_descriptions and all_jobs:
                 sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
                 await asyncio.gather(*(
@@ -206,6 +224,20 @@ class SmartRecruitersScraper(BaseScraper):
                 ))
         self.validators = validators
         return all_jobs
+
+    @staticmethod
+    async def _read_moved(fetch: Fetcher, url: str, listed: dict[str, dict[str, Any]]) -> int | None:
+        """Add to ``listed`` the postings that went to the top while the pages
+        were read; the number of postings the listing states now."""
+        offset = 0
+        while True:
+            payload = await fetch.get_json(url, params={"limit": PAGE_LIMIT, "offset": offset})
+            content = payload.get("content", [])
+            before = len(listed)
+            listed.update((item["id"], item) for item in content)
+            if len(content) < PAGE_LIMIT or len(listed) == before:
+                return _stated_total(payload)
+            offset += PAGE_LIMIT
 
     def _is_recent(self, item: dict[str, Any]) -> bool:
         """Whether a posting was released since ``changed_since``, or may have
@@ -312,6 +344,14 @@ class SmartRecruitersScraper(BaseScraper):
             fetched_at=datetime.now(UTC),
             raw=raw or None,
         )
+
+
+def _stated_total(payload: dict[str, Any]) -> int | None:
+    """How many postings a listing page says the board has."""
+    try:
+        return int(payload.get("totalFound"))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
 
 
 def _replacement_url(value: object, board: str, posting_id: str) -> str | None:

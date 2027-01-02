@@ -61,6 +61,7 @@ def test_smartrecruiters_paginates(httpx_mock) -> None:
     httpx_mock.add_response(
         url="https://api.smartrecruiters.com/v1/companies/big/postings?limit=100&offset=0",
         json={"content": page_one},
+        is_reusable=True,
     )
     httpx_mock.add_response(
         url="https://api.smartrecruiters.com/v1/companies/big/postings?limit=100&offset=100",
