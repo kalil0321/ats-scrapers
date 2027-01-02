@@ -227,11 +227,11 @@ def test_a_stored_page_due_again_names_no_employer(httpx_mock: HTTPXMock) -> Non
 
     assert job.company == "Merrill Gardens LLC"
 
-@pytest.mark.parametrize("due", [set(), {f"{SITE}/job/1"}, {f"{SITE}/job/1", f"{SITE}/job/2"}])
-def test_the_pages_due_again_do_not_change_the_employer(httpx_mock: HTTPXMock, due: set[str]) -> None:
+@pytest.mark.parametrize("due", [0, 1, 2, 3])
+def test_the_pages_due_again_do_not_change_the_employer(httpx_mock: HTTPXMock, due: int) -> None:
     class Store(dict[str, Job]):
         def __getitem__(self, url: str) -> Job:
-            if url in due:
+            if int(url.rpartition("/")[2]) <= due:
                 raise KeyError(url)
             return super().__getitem__(url)
 
@@ -242,11 +242,14 @@ def test_the_pages_due_again_do_not_change_the_employer(httpx_mock: HTTPXMock, d
     known = Store({f"{SITE}/job/{n}": _known(3, name)[f"{SITE}/job/1"] for n, name in enumerate(names, 1)})
     _site(httpx_mock, PAGE_A)
     _search(httpx_mock, _row("1100479", 3))
+    if due == 3:
+        httpx_mock.add_response(url=PAGE_A, text=_team_page(3))
 
     (job,) = ApploiScraper(known=known).fetch()
 
     assert job.company == "Allure Group"
-    assert not httpx_mock.get_requests(url=PAGE_A)
+    # With no page left that stands, one is asked for.
+    assert len(httpx_mock.get_requests(url=PAGE_A)) == (due == 3)
 
 
 def test_an_employer_whose_pages_are_gone_takes_the_team_name(httpx_mock: HTTPXMock) -> None:
