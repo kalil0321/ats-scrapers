@@ -90,7 +90,7 @@ from ats_scrapers.scrapers._posting_detail import body_text
 from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Sequence
+    from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
     from typing import Any, Self, TypeVar
 
     T = TypeVar("T")
@@ -235,6 +235,7 @@ class WorkdayScraper(BaseScraper):
         transport: httpx.AsyncBaseTransport | None = None,
         pacer: HostPacer | None = None,
         changed_since: datetime | None = None,
+        known_ids: Collection[str] | None = None,
         proxies: Sequence[str | None] | None = None,
         pacers: Sequence[HostPacer | None] | None = None,
     ) -> None:
@@ -246,6 +247,12 @@ class WorkdayScraper(BaseScraper):
         while its pages list a posting from the day before that time or later
         (``_read_recent_pages``); a capped board is first split by facets, as
         in the full read. The postings read are returned, not every posting.
+
+        ``known_ids``: the ids (``Job.ats_id``) the caller holds for the board.
+        With ``changed_since``, a board under the cap that announces fewer
+        postings than those and the new ones together has closed some: all its
+        pages are read, and ``listing_whole`` says whether every posting it
+        announced was found. A known id not returned then is closed.
 
         ``pacer`` spaces the requests to each host, shared with any other
         scraper given the same pacer.
@@ -275,6 +282,9 @@ class WorkdayScraper(BaseScraper):
         if changed_since is not None and changed_since.utcoffset() is None:
             raise ValueError("changed_since needs a time zone")
         self.changed_since = changed_since
+        self.known_ids = frozenset(known_ids or ())
+        #: After a read with ``changed_since``: whether it returned the whole board.
+        self.listing_whole = False
         self.max_fetch_seconds = max_fetch_seconds
         self.seconds_per_job = max(0.0, seconds_per_job)
         self.pacer = pacers[0] if pacers else pacer
@@ -625,10 +635,19 @@ class WorkdayScraper(BaseScraper):
                     seen.add(key)
                     all_jobs.append(job)
 
+            announced = 0
+
+            def some_left(total: int) -> bool:
+                nonlocal announced
+                announced = total
+                return 0 < total < len(self.known_ids | seen)
+
             await self._exhaust_query(
                 client, api, sem,
                 applied_facets={}, absorb=absorb, depth=0, recent=self._recent_cutoff(),
+                some_left=some_left,
             )
+            self.listing_whole = 0 < announced <= len(seen)
 
             if self.include_descriptions:
                 await self._enrich_details(
@@ -742,13 +761,15 @@ class WorkdayScraper(BaseScraper):
         depth: int,
         size: int | None = None,
         recent: date | None = None,
+        some_left: Callable[[int], bool] | None = None,
     ) -> None:
         """Recursively exhaust the given filter combination.
 
         ``size`` is the job count the parent search gave this filter value.
 
         - If total != cap → paginate normally; with ``recent``, only while
-          pages list a posting that may be from that day or later.
+          pages list a posting that may be from that day or later, unless
+          ``some_left`` says after them that the total misses known postings.
         - If total == cap and we have unused facets → subdivide.
         - Otherwise (cap reached, no more facets, or max depth) → take
           what we can from this capped query (up to 2000 jobs) and stop.
@@ -764,10 +785,16 @@ class WorkdayScraper(BaseScraper):
         postings = first.get("jobPostings") or []
         absorb(postings)
         if not is_capped and recent is not None:
-            await self._read_recent_pages(
+            read = await self._read_recent_pages(
                 client, api, sem, applied_facets=applied_facets, total=total,
                 postings=postings, recent=recent, absorb=absorb,
             )
+            if some_left is not None and some_left(total) and read < total:
+                self._extend_deadline(total - read)
+                await self._fan_out_pages(
+                    client, api, sem, start=read,
+                    applied_facets=applied_facets, total=total, absorb=absorb,
+                )
             return
         if total <= PAGE_LIMIT:
             return
@@ -1004,24 +1031,24 @@ class WorkdayScraper(BaseScraper):
         postings: list[dict[str, Any]],
         recent: date,
         absorb: Callable[[list[dict[str, Any]]], None],
-    ) -> None:
+    ) -> int:
         """Read an uncapped search's pages in order, its first already
         absorbed, while each lists a posting that may be from ``recent`` or
         later. Searches list their newest postings first, a few in groups
         that each start again from the newest, so the first page without one
-        ends the read."""
+        ends the read. Returns the offset of the first page not read."""
         offset = PAGE_LIMIT
         while True:
             self._extend_deadline(len(postings))
             if offset >= total or len(postings) < PAGE_LIMIT:
-                return
+                return offset
             now = datetime.now(UTC)
             if not any(_may_be_recent(posting.get("postedOn"), recent, now) for posting in postings):
-                return
+                return offset
             self._check_deadline()
             page = await self._request(client, api, sem, applied_facets=applied_facets, offset=offset)
             if page is None:
-                return
+                return offset
             postings = page.get("jobPostings") or []
             absorb(postings)
             offset += PAGE_LIMIT
@@ -1035,10 +1062,11 @@ class WorkdayScraper(BaseScraper):
         applied_facets: dict[str, list[str]],
         total: int,
         absorb,
+        start: int = PAGE_LIMIT,
     ) -> None:
-        """Fan out offsets [PAGE_LIMIT, total) under the shared semaphore."""
+        """Fan out offsets [start, total) under the shared semaphore."""
         self._check_deadline()
-        offsets = list(range(PAGE_LIMIT, total, PAGE_LIMIT))
+        offsets = list(range(start, total, PAGE_LIMIT))
 
         async def fetch_one(offset: int) -> list[dict[str, Any]]:
             self._check_deadline()
