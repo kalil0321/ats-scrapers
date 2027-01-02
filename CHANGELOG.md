@@ -261,8 +261,6 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   with all its places and their country. A posting is read from its JSON: its
   text gains the responsibilities and the pay section, and the job its pay
   range. Evergreen roles no longer carry the time of the read as their date.
-- Dayforce: a listed job's text is read from the posting's JSON, a twentieth of
-  its page's size. Anything but a posting the site shows is left to its page.
 - Greenhouse, Manatal and SmartRecruiters: the pay the source states in its JSON
   fills the salary fields. Greenhouse's pay ranges are also kept one by one in
   `compensation_components`, on-target earnings and rates per visit apart from
@@ -294,7 +292,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   name the site gives, and `apply_url` is the posting's apply page. The
   search gives a posting's text without the header and footer of its page, so
   a listed job carries no description: `get_description` reads it from the
-  job page.
+  posting's JSON, a twentieth of its page's size, or from the page for
+  anything but a posting the site shows.
 - Published files: `is_stale` marks a job not on its board at its source's
   latest read (kept from an earlier read while the board failed), no longer
   a posting dated over a year before the snapshot. A job still listed is not

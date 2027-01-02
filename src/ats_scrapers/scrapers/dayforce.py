@@ -291,6 +291,7 @@ class DayforceScraper(BaseScraper):
     async def _career_site_rows(self, fetch: Fetcher) -> list[dict[str, Any]]:
         """The board's postings in every language its career site offers, as
         rows of one posting in one language at one place."""
+        self._board_id = None
         site = f"https://{CAREERS_HOST}"
         context = await fetch.get_json(
             f"{site}/api/geo/{self.tenant}/sitecontext/{self.tenant}/{self.board}/en-US"
@@ -305,8 +306,7 @@ class DayforceScraper(BaseScraper):
         self.site_off = context.get("isDisabled") is True
         if self.site_off:
             return []
-        board_id = context.get("jobBoardId")
-        if isinstance(board_id, int) and not isinstance(board_id, bool):
+        if type(board_id := context.get("jobBoardId")) is int:
             self._board_id = board_id
         company = _string(context.get("candidateCorrespondenceClientName"))
         token = (await fetch.get_json(f"{site}/api/auth/csrf")).get("csrfToken")

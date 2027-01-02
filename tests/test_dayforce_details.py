@@ -454,3 +454,17 @@ def test_a_job_of_another_board_is_read_from_its_page(httpx_mock) -> None:
     httpx_mock.add_response(url=url, text=_page(_posting()))
 
     assert scraper.get_details(_job(url)).title == "Business Intelligence Apprentice"
+
+
+def test_a_site_turned_off_since_is_read_from_its_page(httpx_mock) -> None:
+    scraper, job = _listed(httpx_mock)
+    httpx_mock.add_response(
+        url=f"{SITE}/api/geo/nvsgroup/sitecontext/nvsgroup/CANDIDATEPORTAL/en-US",
+        json={"isoCultureCodes": ["en-GB"], "jobBoardId": 88, "isDisabled": True},
+    )
+    assert scraper.fetch() == []
+    httpx_mock.add_response(url=PAGE_URL, status_code=302, headers={"Location": f"{SITE}/disabledSite"})
+    httpx_mock.add_response(url=f"{SITE}/disabledSite", text="<html></html>")
+
+    with pytest.raises(DetailFetchError, match="a disabled career site"):
+        scraper.get_details(job)
