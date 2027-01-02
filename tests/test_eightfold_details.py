@@ -27,6 +27,12 @@ DETAIL = f"https://{HOST}/api/pcsx/position_details?position_id={POSITION}&domai
 REMOVED = "1125899907745152"
 
 
+@pytest.fixture(autouse=True)
+def _one_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The listing recorded announces 11 jobs and keeps one."""
+    monkeypatch.setattr("ats_scrapers.scrapers.eightfold.MOVED_WHILE_READ", 1_000)
+
+
 def _fixture(name: str) -> str:
     return (FIXTURES / name).read_text(encoding="utf-8")
 

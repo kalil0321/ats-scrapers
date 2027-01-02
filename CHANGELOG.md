@@ -369,6 +369,9 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Fixed
 
+- Eightfold: a listing that comes short of the count the site gives is read again
+  in another order. Jobs of the same second change places between two pages, so
+  some were on none (12 of CACI's 1,617 on 2 January 2027).
 - NEOGOV: asked for several agencies at once, the site can answer one with the
   feed of another. Such a feed is now an error, no longer read as the agency's.
 - ApplicantStack: some boards' job pages carry no schema.org data. Their jobs now
