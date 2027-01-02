@@ -375,3 +375,96 @@ def test_a_data_attribute_is_no_link(httpx_mock) -> None:
     text = _text(httpx_mock, jobDescription='<a data-href="https://x.example">us</a>')
 
     assert text == "<a>us</a>"
+
+
+SITE = "https://jobs.dayforcehcm.com"
+POSTING_URL = f"{SITE}/api/geo/nvsgroup/jobposting/nvsgroup/en-GB/88/1272"
+
+
+def _listed(httpx_mock: HTTPXMock) -> tuple[DayforceScraper, Job]:
+    """A scraper that has listed its board, and the job it lists."""
+    httpx_mock.add_response(
+        url=f"{SITE}/api/geo/nvsgroup/sitecontext/nvsgroup/CANDIDATEPORTAL/en-US",
+        json={"isoCultureCodes": ["en-GB"], "jobBoardId": 88},
+    )
+    httpx_mock.add_response(url=f"{SITE}/api/auth/csrf", json={"csrfToken": "tok"})
+    httpx_mock.add_response(
+        url=f"{SITE}/api/geo/nvsgroup/jobposting/search",
+        method="POST",
+        json={"jobPostings": [_posting()], "maxCount": 1, "offset": 0},
+    )
+    scraper = _scraper()
+    [job] = scraper.fetch()
+    assert str(job.url) == PAGE_URL
+    return scraper, job
+
+
+def test_a_listed_posting_is_read_from_its_json_as_from_its_page(httpx_mock) -> None:
+    scraper, job = _listed(httpx_mock)
+    httpx_mock.add_response(url=POSTING_URL, json=_posting())
+    httpx_mock.add_response(url=PAGE_URL, text=_page(_posting()))
+
+    read = scraper.get_details(job)
+
+    assert read.description == "<p>About us</p>\n<p>Build reports & models.</p>"
+    assert [str(request.url) for request in httpx_mock.get_requests()][3:] == [POSTING_URL]
+    page = _scraper().get_details(job)
+    assert read.model_dump(exclude={"fetched_at"}) == page.model_dump(exclude={"fetched_at"})
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"status_code": 404, "json": {"title": "Not Found"}},
+        {"status_code": 500},
+        {"text": "<html></html>"},
+        {"json": None},
+        {"json": _posting(jobPostingId=1273)},
+        {"json": _posting(jobTitle=" ")},
+        {"json": _posting(postingType=1)},
+        {"json": _posting(postingStatus=4)},
+        {"json": _posting(postingStatus=3)},
+        {"json": _posting(postingExpiryTimestampUTC="2026-01-01T00:00:00+00:00")},
+    ],
+)
+def test_any_other_json_leaves_the_answer_to_the_page(httpx_mock, answer: dict[str, Any]) -> None:
+    scraper, job = _listed(httpx_mock)
+    httpx_mock.add_response(url=POSTING_URL, **answer)
+    httpx_mock.add_response(url=PAGE_URL, status_code=404)
+
+    with pytest.raises(DetailFetchError) as failed:
+        scraper.get_details(job)
+
+    assert failed.value.status_code == 404
+    assert failed.value.url == PAGE_URL
+
+
+def test_a_lost_json_answer_leaves_the_answer_to_the_page(httpx_mock) -> None:
+    scraper, job = _listed(httpx_mock)
+    httpx_mock.add_exception(httpx.ReadTimeout("slow"), url=POSTING_URL)
+    httpx_mock.add_response(url=PAGE_URL, text=_page(_posting(postingStatus=5)))
+
+    with pytest.raises(PostingClosedError):
+        scraper.get_details(job)
+
+
+def test_a_job_of_another_board_is_read_from_its_page(httpx_mock) -> None:
+    scraper, _ = _listed(httpx_mock)
+    url = f"{SITE}/en-GB/nvsgroup/OTHERPORTAL/jobs/1272"
+    httpx_mock.add_response(url=url, text=_page(_posting()))
+
+    assert scraper.get_details(_job(url)).title == "Business Intelligence Apprentice"
+
+
+def test_a_site_turned_off_since_is_read_from_its_page(httpx_mock) -> None:
+    scraper, job = _listed(httpx_mock)
+    httpx_mock.add_response(
+        url=f"{SITE}/api/geo/nvsgroup/sitecontext/nvsgroup/CANDIDATEPORTAL/en-US",
+        json={"isoCultureCodes": ["en-GB"], "jobBoardId": 88, "isDisabled": True},
+    )
+    assert scraper.fetch() == []
+    httpx_mock.add_response(url=PAGE_URL, status_code=302, headers={"Location": f"{SITE}/disabledSite"})
+    httpx_mock.add_response(url=f"{SITE}/disabledSite", text="<html></html>")
+
+    with pytest.raises(DetailFetchError, match="a disabled career site"):
+        scraper.get_details(job)
