@@ -920,14 +920,17 @@ def _posting_location(posting: dict[str, Any]) -> tuple[str | None, str | None]:
         country = address.get("addressCountry")
         if isinstance(country, dict):
             country = country.get("name")
+        city = _text(address.get("addressLocality"))
+        # Some employers put a store or postal code in place of the city.
+        if city and not any(map(str.isalpha, city)):
+            city = None
         parts = [
-            _text(address.get("addressLocality")),
+            city,
             _text(address.get("addressRegion")),
             _text(country),
         ]
         label = ", ".join(part for part in parts if part)
-        # Some employers put a store or postal code alone in place of the city.
-        if any(map(str.isalpha, label)) and label not in labels:
+        if label and label not in labels:
             labels.append(label)
         code = _text(country)
         if code and len(code) == 2 and code.isalpha():
