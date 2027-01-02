@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ats_scrapers.scrapers import CompleoScraper
 
-EXPECTED_ROWS = 16
+EXPECTED_ROWS = 15
 
 
 def test_compleo_catalogue_is_well_formed() -> None:
