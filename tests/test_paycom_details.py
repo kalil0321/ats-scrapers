@@ -16,6 +16,7 @@ import pytest
 from ats_scrapers.exceptions import DetailFetchError, PostingClosedError
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers import PaycomScraper
+from ats_scrapers.scrapers.paycom import SEARCH_PATH
 
 TOKEN = "0" * 32
 CLIENT_CODE = "0TS15"
@@ -243,6 +244,35 @@ def test_session_is_kept_while_valid(httpx_mock) -> None:
 
     assert len(httpx_mock.get_requests(url=PORTAL_URL)) == 1
     assert len(httpx_mock.get_requests(url=DETAIL_URL)) == 2
+
+
+def test_a_listed_job_is_read_under_the_session_of_its_listing(httpx_mock) -> None:
+    httpx_mock.add_response(url=PORTAL_URL, text=_portal())
+    httpx_mock.add_response(
+        url=f"{SERVICE}{SEARCH_PATH}",
+        json={"jobPostingPreviews": [{"jobId": JOB_ID, "jobTitle": "Groundskeeper"}], "jobPostingPreviewsCount": 1},
+    )
+    httpx_mock.add_response(url=DETAIL_URL, json=_detail())
+    scraper = PaycomScraper(TOKEN, include_descriptions=False)
+    [job] = scraper.fetch()
+
+    assert scraper.get_details(job).description
+    assert len(httpx_mock.get_requests(url=PORTAL_URL)) == 1
+
+
+def test_a_session_refused_during_a_listing_is_not_kept(httpx_mock) -> None:
+    httpx_mock.add_response(url=PORTAL_URL, text=_portal(), is_reusable=True)
+    httpx_mock.add_response(
+        url=f"{SERVICE}{SEARCH_PATH}",
+        json={"jobPostingPreviews": [{"jobId": JOB_ID, "jobTitle": "Groundskeeper"}], "jobPostingPreviewsCount": 1},
+    )
+    httpx_mock.add_response(url=DETAIL_URL, status_code=401)
+    httpx_mock.add_response(url=DETAIL_URL, json=_detail())
+    scraper = PaycomScraper(TOKEN)
+    scraper.fetch()
+
+    assert scraper.get_details(_job()).description
+    assert len(httpx_mock.get_requests(url=PORTAL_URL)) == 2
 
 
 @pytest.mark.parametrize("expires_in", [60, None])

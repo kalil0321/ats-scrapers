@@ -49,7 +49,8 @@ PORTAL_URL = "https://{host}/v4/ats/web.php/portal/{token}/career-page"
 JOB_URL = "https://{host}/v4/ats/web.php/portal/{token}/jobs/{job_id}"
 SEARCH_PATH = "/api/ats/job-posting-previews/search"
 DETAIL_PATH = "/api/ats/job-postings/{job_id}"
-PAGE_SIZE = 100
+# The search gives as many postings as asked: 2,541 in one answer (2 January 2027).
+PAGE_SIZE = 10_000
 # A job posted or closed while the listing is read changes the count between
 # two pages, or shifts a row from one page to the next. Such a read is
 # started again, up to this many reads in all.
@@ -316,6 +317,8 @@ class PaycomScraper(BaseScraper):
         fetch: Fetcher,
     ) -> tuple[str, dict[str, str], str]:
         session = self._portal_session(await fetch.get_text(self.portal_url))
+        # Jobs described after the listing are read under the same session.
+        self._detail_session = session
         return session.service_url, session.headers, session.client_code
 
     def _portal_session(self, html_text: str) -> _Session:
@@ -506,6 +509,8 @@ class PaycomScraper(BaseScraper):
                     handled=_DETAIL_HANDLED,
                 )
             except ScraperError as exc:
+                # It may be the session that is refused.
+                self._detail_session = None
                 logger.warning(
                     "Retaining Paycom job %s without detail metadata after "
                     "detail failure: %s",

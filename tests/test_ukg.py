@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from ats_scrapers.exceptions import ScraperError
+from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType
 from ats_scrapers.scrapers import ukg
 from ats_scrapers.scrapers.ukg import UKGProScraper, _normalize_board_url
@@ -20,12 +20,8 @@ INTERNAL_BASE = BOARD
 LOAD_URL = f"{INTERNAL_BASE}/JobBoardView/LoadSearchResults"
 
 
-def _board_page(load_url: str = "") -> str:
-    target = load_url or (
-        "/ACM1000/JobBoard/11111111-2222-3333-4444-555555555555/"
-        "JobBoardView/LoadSearchResults"
-    )
-    return f'<script>var model = {{ loadUrl: "{target}" }};</script>'
+def _board_page(load_url: str) -> str:
+    return f'<script>var model = {{ loadUrl: "{load_url}" }};</script>'
 
 
 def _listing(job_id: str, title: str = "Engineer") -> dict[str, object]:
@@ -84,7 +80,6 @@ def test_fetches_all_pages_and_enriches_details(
         "bbbbbbbb-1111-2222-3333-444444444444",
         "cccccccc-1111-2222-3333-444444444444",
     ]
-    httpx_mock.add_response(url=BOARD, text=_board_page())
     httpx_mock.add_response(
         method="POST",
         url=LOAD_URL,
@@ -140,7 +135,6 @@ def test_fetches_all_pages_and_enriches_details(
 
 def test_include_descriptions_false_skips_detail(httpx_mock) -> None:
     job_id = "aaaaaaaa-1111-2222-3333-444444444444"
-    httpx_mock.add_response(url=BOARD, text=_board_page())
     httpx_mock.add_response(
         method="POST",
         url=LOAD_URL,
@@ -155,7 +149,6 @@ def test_include_descriptions_false_skips_detail(httpx_mock) -> None:
 
 def test_standalone_detail_returns_update_clock(httpx_mock) -> None:
     job_id = "aaaaaaaa-1111-2222-3333-444444444444"
-    httpx_mock.add_response(url=BOARD, text=_board_page())
     httpx_mock.add_response(method="POST", url=LOAD_URL, json={
         "opportunities": [_listing(job_id)], "totalCount": 1,
     })
@@ -168,10 +161,11 @@ def test_standalone_detail_returns_update_clock(httpx_mock) -> None:
     assert job.source_created_at is None
 
 
-def test_internal_board_id_from_page_is_used(httpx_mock) -> None:
+def test_a_board_that_searches_under_another_id_is_read_by_its_page(httpx_mock) -> None:
     internal_id = "99999999-2222-3333-4444-555555555555"
     internal_base = f"https://recruiting.ultipro.com/ACM1000/JobBoard/{internal_id}"
     job_id = "aaaaaaaa-1111-2222-3333-444444444444"
+    httpx_mock.add_response(method="POST", url=LOAD_URL, status_code=404)
     httpx_mock.add_response(
         url=BOARD,
         text=_board_page(
@@ -194,7 +188,6 @@ def test_internal_board_id_from_page_is_used(httpx_mock) -> None:
 def test_a_board_on_the_tenant_s_own_host_is_read_there(httpx_mock) -> None:
     board = BOARD.replace("recruiting.ultipro.com", "acme.rec.pro.ukg.net")
     job_id = "aaaaaaaa-1111-2222-3333-444444444444"
-    httpx_mock.add_response(url=board, text=_board_page())
     httpx_mock.add_response(
         method="POST",
         url=f"{board}/JobBoardView/LoadSearchResults",
@@ -206,7 +199,16 @@ def test_a_board_on_the_tenant_s_own_host_is_read_there(httpx_mock) -> None:
     assert str(job.url) == f"{board}/OpportunityDetail?opportunityId={job_id}"
 
 
+def test_a_board_without_search_or_page_is_gone(httpx_mock) -> None:
+    httpx_mock.add_response(method="POST", url=LOAD_URL, status_code=404)
+    httpx_mock.add_response(url=BOARD, status_code=404)
+
+    with pytest.raises(CompanyNotFoundError):
+        UKGProScraper(BOARD).fetch()
+
+
 def test_unsafe_search_endpoint_fails_closed(httpx_mock) -> None:
+    httpx_mock.add_response(method="POST", url=LOAD_URL, status_code=404)
     httpx_mock.add_response(
         url=BOARD,
         text=_board_page(
@@ -221,7 +223,6 @@ def test_unsafe_search_endpoint_fails_closed(httpx_mock) -> None:
 
 
 def test_reported_total_mismatch_fails_closed(httpx_mock) -> None:
-    httpx_mock.add_response(url=BOARD, text=_board_page())
     httpx_mock.add_response(
         method="POST",
         url=LOAD_URL,
@@ -233,7 +234,6 @@ def test_reported_total_mismatch_fails_closed(httpx_mock) -> None:
 
 
 def test_explicit_zero_result_catalogue_returns_empty(httpx_mock) -> None:
-    httpx_mock.add_response(url=BOARD, text=_board_page())
     httpx_mock.add_response(
         method="POST",
         url=LOAD_URL,
@@ -248,7 +248,6 @@ def test_closed_job_between_listing_and_detail_is_dropped(httpx_mock) -> None:
         "aaaaaaaa-1111-2222-3333-444444444444",
         "bbbbbbbb-1111-2222-3333-444444444444",
     ]
-    httpx_mock.add_response(url=BOARD, text=_board_page())
     httpx_mock.add_response(
         method="POST",
         url=LOAD_URL,
@@ -270,7 +269,6 @@ def test_closed_job_between_listing_and_detail_is_dropped(httpx_mock) -> None:
 
 def test_detail_request_failure_keeps_listing_job(httpx_mock) -> None:
     job_id = "aaaaaaaa-1111-2222-3333-444444444444"
-    httpx_mock.add_response(url=BOARD, text=_board_page())
     httpx_mock.add_response(
         method="POST",
         url=LOAD_URL,
@@ -293,7 +291,6 @@ def test_malformed_detail_keeps_listing_job(httpx_mock) -> None:
         "aaaaaaaa-1111-2222-3333-444444444444",
         "bbbbbbbb-1111-2222-3333-444444444444",
     ]
-    httpx_mock.add_response(url=BOARD, text=_board_page())
     httpx_mock.add_response(
         method="POST",
         url=LOAD_URL,
@@ -320,7 +317,6 @@ def test_malformed_detail_keeps_listing_job(httpx_mock) -> None:
 
 def test_empty_description_keeps_listing_job(httpx_mock) -> None:
     job_id = "aaaaaaaa-1111-2222-3333-444444444444"
-    httpx_mock.add_response(url=BOARD, text=_board_page())
     httpx_mock.add_response(
         method="POST",
         url=LOAD_URL,
@@ -374,7 +370,6 @@ def test_normalizes_supported_hosts() -> None:
 @pytest.mark.parametrize(("code", "workplace"), [(0, "hybrid"), (1, "onsite"), (2, "remote"), (7, None), (None, None)])
 def test_job_location_type_names_the_workplace(httpx_mock, code: object, workplace: str | None) -> None:
     job_id = "6f1c2c0e-1d2b-4c3d-8e4f-5a6b7c8d9e0f"
-    httpx_mock.add_response(url=BOARD, text=_board_page())
     httpx_mock.add_response(method="POST", url=LOAD_URL,
                             json={"opportunities": [{**_listing(job_id), "JobLocationType": code}], "totalCount": 1})
     httpx_mock.add_response(url=f"{INTERNAL_BASE}/OpportunityDetail?opportunityId={job_id}",

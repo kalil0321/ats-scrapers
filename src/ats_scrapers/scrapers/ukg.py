@@ -25,7 +25,8 @@ from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 if TYPE_CHECKING:
     from ats_scrapers.fetch import Fetcher
 
-PAGE_SIZE = 50
+# The search gives as many postings as asked: 5,183 in one answer (2 January 2027).
+PAGE_SIZE = 10_000
 DETAIL_CONCURRENCY = 8
 # ``JobLocationType``, read from live boards: 0 is hybrid (a third of these postings say so), 1 on-site
 # (store and plant jobs), 2 remote (``CA Remote``).
@@ -119,20 +120,27 @@ class UKGProScraper(BaseScraper):
         reported_total: int | None = None
 
         async with self.make_fetcher() as fetch:
-            board_html = await fetch.get_text(self.board_url)
-            internal_base = self._parse_internal_base(board_html)
-            load_url = f"{internal_base}/JobBoardView/LoadSearchResults"
+            internal_base = self.board_url
+            named_by_page = False
             skip = 0
 
             while True:
-                payload = await fetch.post_json(
-                    load_url,
+                response = await fetch.request(
+                    "POST",
+                    f"{internal_base}/JobBoardView/LoadSearchResults",
                     json={"opportunitySearch": _search_payload(skip)},
                     headers={
                         "Accept": "application/json",
                         "X-Requested-With": "XMLHttpRequest",
                     },
+                    handled=set() if named_by_page else {404},
                 )
+                if response.status_code == 404:
+                    # A few boards search under another id, which only their page names.
+                    internal_base = self._parse_internal_base(await fetch.get_text(self.board_url))
+                    named_by_page = True
+                    continue
+                payload = response.json()
                 page_jobs, total = self._parse_listing(
                     payload,
                     internal_base=internal_base,
