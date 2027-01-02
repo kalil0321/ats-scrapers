@@ -157,8 +157,9 @@ def detail_request(
     An explicit ``send`` handles the request, route and redirect policy.
     Async-only transports stay on the event loop that owns them.
 
-    Direct GETs share their connections. One the server closed in the meantime
-    fails as it is used: the request is then sent again on a new one.
+    Direct GETs of a scraper with ``keeps_detail_connections`` share their
+    connections. One the server closed in the meantime fails as it is used: the
+    request is then sent again on a new one.
     """
     kept: httpx.HTTPTransport | None = None
     merged = httpx.Headers(type(scraper).default_headers or {})
@@ -170,7 +171,8 @@ def detail_request(
         proxy = scraper.proxy if scraper.proxy is not None else proxy_url_from_env()
         if send is not None:
             return send(httpx.Request(method, url, headers=merged), proxy, follow_redirects)
-        kept = kept_connections(proxy) if method == "GET" else None
+        if method == "GET" and scraper.keeps_detail_connections:
+            kept = kept_connections(proxy)
         options = client_options(
             proxy, sync=True, transport=None if kept is None else borrowed_transport(kept),
         )

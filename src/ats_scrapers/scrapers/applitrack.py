@@ -213,6 +213,7 @@ class AppliTrackScraper(BaseScraper):
     """Scrape one public Frontline AppliTrack tenant."""
 
     ats = ATSType.APPLITRACK
+    keeps_detail_connections = True
     default_headers: ClassVar[dict[str, str]] = {
         "Accept": "text/javascript,text/html;q=0.9,*/*;q=0.1",
         "User-Agent": "Mozilla/5.0",

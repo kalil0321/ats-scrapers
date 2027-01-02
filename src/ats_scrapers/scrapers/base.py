@@ -66,6 +66,10 @@ class BaseScraper(ABC):
     fetch_escalate: ClassVar[bool] = False
     #: Headers sent on every request (per-request headers merge over).
     default_headers: ClassVar[dict[str, str] | None] = None
+    #: Detail reads without a proxy keep their connection for the next page.
+    #: To set only where measured: a site that refuses fast readers can refuse
+    #: more pages once each no longer waits for a new connection.
+    keeps_detail_connections: ClassVar[bool] = False
 
     #: Sends the requests of :meth:`make_fetcher` fetchers instead of a direct
     #: connection or ``proxy`` (see :class:`ats_scrapers.fetch.Fetcher`).

@@ -1,4 +1,5 @@
-"""Detail requests share their connections: checked against a server on this machine."""
+"""Detail requests of a scraper that keeps its connections share them: checked
+against a server on this machine."""
 
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ PROXY_NAMES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "ATS_SCRAPERS_PROXY", "
 
 class _Scraper(BaseScraper):
     ats = ATSType.CUSTOM
+    keeps_detail_connections = True
 
     async def afetch(self) -> list[Job]:
         return []
@@ -159,6 +161,15 @@ def test_a_new_connection_that_dies_is_not_retried(site: _Site) -> None:
         detail_request(_Scraper("acme"), site.url("/job"))
 
     assert site.paths == ["/job"]
+
+
+def test_a_scraper_keeps_no_connection_by_default(site: _Site, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delattr(_Scraper, "keeps_detail_connections")
+
+    for _ in range(2):
+        detail_request(_Scraper("acme"), site.url("/job"))
+
+    assert site.connections == 2
 
 
 def test_a_post_opens_its_own_connection(site: _Site) -> None:

@@ -80,6 +80,7 @@ class UKGProScraper(BaseScraper):
     """Scrape one public UKG Pro Recruiting job board."""
 
     ats = ATSType.UKG
+    keeps_detail_connections = True
     default_headers: ClassVar[dict[str, str]] = {
         "Accept": "text/html,application/xhtml+xml",
         "User-Agent": "Mozilla/5.0",
