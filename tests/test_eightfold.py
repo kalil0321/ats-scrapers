@@ -62,6 +62,8 @@ def _fast_retries(monkeypatch: pytest.MonkeyPatch) -> None:
     import ats_scrapers.scrapers.eightfold as ef
     monkeypatch.setattr(ef, "MAX_RETRIES", 1)
     monkeypatch.setattr(ef, "RETRY_BASE_DELAY", 0.0)
+    # Most boards here announce more jobs than their pages give.
+    monkeypatch.setattr(ef, "MOVED_WHILE_READ", 1_000)
 
 
 # --- helpers ----------------------------------------------------------------
@@ -260,6 +262,56 @@ def test_fetch_fans_out_using_count(httpx_mock) -> None:
     assert len(jobs) == 25
     # Order isn't guaranteed (concurrent fan-out), but the set must match.
     assert {j.ats_id for j in jobs} == {f"P{i}" for i in range(25)}
+
+
+def _by_relevance(start: int) -> str:
+    return _mock_url(start).replace("timestamp", "relevance")
+
+
+def _numbered(*numbers: int) -> list[dict[str, Any]]:
+    return [_position(job_id=f"P{i}") | {"id": i + 1} for i in numbers]
+
+
+@pytest.fixture
+def second_order(monkeypatch):
+    monkeypatch.setattr("ats_scrapers.scrapers.eightfold.MOVED_WHILE_READ", 3)
+
+
+def test_a_listing_short_of_its_count_is_read_in_another_order(httpx_mock, second_order) -> None:
+    """Jobs 10 to 14 are on no page: the second one repeats some of the first."""
+    httpx_mock.add_response(url=_mock_url(0), json=_page(_numbered(*range(10)), count=20))
+    httpx_mock.add_response(url=_mock_url(10), json=_page(_numbered(*range(5), *range(15, 20)), count=20))
+    httpx_mock.add_response(url=_by_relevance(0), json=_page(_numbered(*range(19, 9, -1)), count=20))
+    httpx_mock.add_response(url=_by_relevance(10), json=_page(_numbered(*range(9, -1, -1)), count=20), is_optional=True)
+    jobs = EightfoldScraper("dolby").fetch()
+    assert sorted(j.ats_id for j in jobs) == sorted(f"P{i}" for i in range(20))
+
+
+@pytest.mark.parametrize("second_page", [
+    _numbered(*range(10, 17)),  # Three closed while it was read.
+    [_position(job_id="P9") | {"id": i + 1} for i in range(10, 20)],  # One requisition, several positions.
+])
+def test_a_whole_listing_is_read_once(httpx_mock, second_order, second_page) -> None:
+    httpx_mock.add_response(url=_mock_url(0), json=_page(_numbered(*range(10)), count=20))
+    httpx_mock.add_response(url=_mock_url(10), json=_page(second_page, count=20))
+    EightfoldScraper("dolby", include_descriptions=False).fetch()
+    assert len(httpx_mock.get_requests()) == 2
+
+
+def test_a_long_listing_is_not_read_twice(httpx_mock, second_order, monkeypatch) -> None:
+    monkeypatch.setattr("ats_scrapers.scrapers.eightfold.MAX_READ_TWICE", 19)
+    httpx_mock.add_response(url=_mock_url(0), json=_page(_numbered(*range(10)), count=20))
+    httpx_mock.add_response(url=_mock_url(10), json=_page(_numbered(*range(10)), count=20))
+    assert len(EightfoldScraper("dolby").fetch()) == 10
+
+
+@pytest.mark.parametrize("status", [403, 404, 500])
+def test_a_refused_second_order_keeps_the_first(httpx_mock, second_order, status: int) -> None:
+    httpx_mock.add_response(url=_mock_url(0), json=_page(_numbered(*range(10)), count=20))
+    httpx_mock.add_response(url=_mock_url(10), json=_page(_numbered(*range(10)), count=20))
+    httpx_mock.add_response(url=_by_relevance(0), status_code=status, is_optional=True)
+    httpx_mock.add_response(url=_by_relevance(10), status_code=status, is_optional=True)
+    assert len(EightfoldScraper("dolby").fetch()) == 10
 
 
 def test_fetch_falls_back_to_smartapply_when_pcsx_is_disabled(httpx_mock) -> None:

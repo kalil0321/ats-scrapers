@@ -25,7 +25,9 @@ Some tenants sit behind Cloudflare and 403 plain ``httpx`` requests
 from __future__ import annotations
 
 import asyncio
+import functools
 import html as html_mod
+import logging
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal
@@ -58,6 +60,10 @@ if TYPE_CHECKING:
     from typing import Any, Self
 
 PAGE_SIZE = 10  # Eightfold's server-fixed page size.
+# The orders a PCSX listing is read in, the second only when the first came short.
+ORDERS = ("timestamp", "relevance")
+MOVED_WHILE_READ = 3  # jobs a listing may lack because some closed while it was read
+MAX_READ_TWICE = 2_000  # jobs; the site blocks the address (405) after some 370 pages in a row
 MAX_CONCURRENCY_HTTPX = 12  # PCSX comfortably handles this; raise carefully.
 MAX_CONCURRENCY_HTTPCLOAK = 4  # browser-fingerprint clients are heavier per-request
 DETAIL_CONCURRENCY = 8  # per-tenant detail-page enrichment cap
@@ -350,17 +356,32 @@ class EightfoldScraper(BaseScraper):
             offsets = list(range(PAGE_SIZE, count, PAGE_SIZE))
             sem = asyncio.Semaphore(MAX_CONCURRENCY_HTTPX)
             pace = _ListingPace(self.company_name)
+            # Several positions can share one requisition number (``seen``).
+            listed = {_position_key(item) for item in first["positions"]}
 
-            async def task(offset: int) -> None:
+            async def task(offset: int, order: str = ORDERS[0]) -> None:
                 async with sem:
-                    page = await self._fetch_page_httpx(routes, start=offset, pace=pace)
-                    self._collect(page, seen, all_jobs)
+                    if order == ORDERS[0] or len(listed) < count:
+                        page = await self._fetch_page_httpx(routes, start=offset, pace=pace, order=order)
+                        listed.update(_position_key(item) for item in page["positions"])
+                        self._collect(page, seen, all_jobs)
 
             # ``asyncio.gather`` leaves sibling tasks running when one raises
             # (e.g. a late ``_SmartApplyRequired`` 403 on a fanned-out page).
             # Cancel and drain them before propagating so nothing writes to
             # ``all_jobs`` after the caller clears it for the SmartApply retry.
             await _gather_cancel_on_error(*(task(o) for o in offsets))
+
+            # Jobs of the same second change places between two pages, so
+            # some are on none of them. Another order has them elsewhere.
+            if count <= MAX_READ_TWICE and count - len(listed) > MOVED_WHILE_READ:
+                try:
+                    await _gather_cancel_on_error(*(task(o, ORDERS[1]) for o in (0, *offsets)))
+                except (ScraperError, _SmartApplyRequired, _WAFBlocked) as exc:
+                    logging.getLogger(__name__).warning(
+                        "Eightfold (%s) second order not read whole, %d of %d jobs found: %s",
+                        self.company_name, len(listed), count, exc,
+                    )
 
             # Detail enrichment — pull jobDescription from the public
             # `position_details` XHR endpoint per job. PCSX handles the
@@ -501,7 +522,6 @@ class EightfoldScraper(BaseScraper):
 
     def _note_detail_blocked(self, status: int) -> None:
         if not self._detail_blocked:
-            import logging
             logging.getLogger(__name__).warning(
                 "Eightfold (%s) position_details blocked (%d); "
                 "skipping remaining detail calls",
@@ -515,9 +535,10 @@ class EightfoldScraper(BaseScraper):
         *,
         start: int,
         pace: _ListingPace | None = None,
+        order: str = ORDERS[0],
     ) -> dict[str, Any]:
         return await self._wait_out_rate_limit(
-            self._fetch_page_httpx_once, routes, start=start, pace=pace
+            functools.partial(self._fetch_page_httpx_once, order=order), routes, start=start, pace=pace
         )
 
     async def _fetch_page_smartapply_httpx(
@@ -567,7 +588,6 @@ class EightfoldScraper(BaseScraper):
         start: int,
         pace: _ListingPace | None = None,
     ) -> dict[str, Any]:
-        import logging
         log = logging.getLogger(__name__)
 
         def blocked(attempts: int) -> ScraperError:
@@ -605,6 +625,7 @@ class EightfoldScraper(BaseScraper):
         *,
         start: int,
         pace: _ListingPace | None = None,
+        order: str = ORDERS[0],
     ) -> dict[str, Any]:
         """One page with retry on 429/5xx (ported from the legacy Microsoft
         scraper, where ~1% of requests hit transient 502s on Eightfold),
@@ -623,7 +644,7 @@ class EightfoldScraper(BaseScraper):
                         "query": "",
                         "location": "",
                         "start": start,
-                        "sort_by": "timestamp",
+                        "sort_by": order,
                     },
                     headers={
                         "User-Agent": "Mozilla/5.0",
@@ -644,7 +665,6 @@ class EightfoldScraper(BaseScraper):
             elapsed = asyncio.get_event_loop().time() - t0
             if elapsed > SLOW_REQUEST_THRESHOLD:
                 # Visibility into pathological tenants without spamming logs.
-                import logging
                 logging.getLogger(__name__).warning(
                     "Eightfold (%s) slow request: %.1fs at start=%d",
                     self.company_name, elapsed, start,
@@ -1080,7 +1100,6 @@ class _ListingPace:
                 MAX_RATE_LIMITED_INTERVAL, max(RATE_LIMITED_INTERVAL, self.interval * 2)
             )
         self._strikes += 1
-        import logging
         log = logging.getLogger(__name__)
         if routes is not None:
             routes.move(sent_on, rest=delay)
@@ -1257,6 +1276,10 @@ def _with_known(read: Job, job: Job) -> Job:
             ("country_iso", "region", "locations", "lat", "lon", "is_remote", "workplace_type")
         ))
     return with_known(read, job)
+
+
+def _position_key(item: dict[str, Any]) -> str:
+    return str(item.get("id") or item.get("displayJobId") or item.get("atsJobId") or "")
 
 
 def _listing_page(response: Any, data: dict[str, Any]) -> dict[str, Any]:
