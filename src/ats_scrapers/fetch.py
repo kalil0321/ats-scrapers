@@ -274,7 +274,8 @@ def client_options(
         options["proxy"] = None
     else:
         options.update(connection)
-        options.setdefault("verify", _ssl_context(options["trust_env"]))
+        if "verify" not in options:
+            options["verify"] = _ssl_context(options["trust_env"])
     return options
 
 
