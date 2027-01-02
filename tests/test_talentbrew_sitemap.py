@@ -291,6 +291,31 @@ def test_descriptions_left_out_on_request_keep_the_page_fields(httpx_mock) -> No
     assert (job.title, job.location, job.description) == ("Stylist", "Austin, TX, US", None)
 
 
+def test_a_site_is_listed_without_reading_its_postings_on_request(httpx_mock) -> None:
+    named, closed = (f"{BASE}/job/austin/hair-stylist/4594/{job_id}" for job_id in (900101, 900102))
+    httpx_mock.add_response(url=ROBOTS, text=f"{CLOSED_SEARCH}Disallow: {closed.removeprefix(BASE)}\n")
+    httpx_mock.add_response(url=SITEMAP, text=_sitemap(named, closed, US))
+    httpx_mock.add_response(url=US, text=_location_page([900103], 3))
+    scraper = TalentBrewScraper(HOST, include_descriptions=False, read_postings=False)
+
+    jobs = {job.ats_id: job for job in scraper.fetch()}
+
+    assert {ats_id: job.title for ats_id, job in jobs.items()} == {f"{HOST}:900101": "Hair stylist", f"{HOST}:900103": "Stylist"}
+    assert scraper.requests == 3
+
+    httpx_mock.add_response(url=named, text=_page(900101, "Hair Stylist II", ld=False))
+    listed = jobs[f"{HOST}:900101"]
+    read = scraper.get_details(listed)
+    assert (read.title, read.location, read.description) == ("Hair Stylist II & Co", "Austin, Texas, United States", "Cut hair.")
+    assert (listed.title, listed.location, listed.description) == ("Hair stylist", None, None)
+
+
+def test_a_listed_title_stands_when_the_page_is_read(httpx_mock) -> None:
+    httpx_mock.add_response(url=_posting_url(900103), text=_page(900103, "Another title"))
+    row = TalentBrewScraper(HOST)._job(_posting_url(900103), f"{HOST}:900103", "Row 900103")
+    assert TalentBrewScraper(HOST).get_details(row).title == "Row 900103"
+
+
 def test_a_country_page_that_is_gone_is_left_out_of_the_check(httpx_mock) -> None:
     canada = f"{BASE}/location/canada-jobs/4594/6251999/2"
     httpx_mock.add_response(url=ROBOTS, text=CLOSED_SEARCH)

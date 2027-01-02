@@ -43,7 +43,9 @@ instead: one ``urlset`` naming every posting page, and the site's location
 pages. The sitemap names no titles, so every posting page is read, with or
 without ``include_descriptions``; its JobPosting block gives the title and
 place, else the ``job-tbcn-job-title`` and ``gtm_tbcn_location`` meta tags
-every TalentBrew page carries. Some sites cut their sitemap at a round number
+every TalentBrew page carries. With ``read_postings=False`` no posting page is
+read: a title then comes from the posting's link, until ``get_details`` reads
+the page. Some sites cut their sitemap at a round number
 of postings (500, 10,000), and a sitemap can be hours old. When the page 1 of a
 country location page announces more postings than the sitemap names, the
 country pages are walked, 15 postings a page (a country past the 10,000 cap
@@ -70,7 +72,7 @@ import re
 from collections import defaultdict
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar
-from urllib.parse import urlparse, urlsplit
+from urllib.parse import unquote, urlparse, urlsplit
 
 import httpx
 
@@ -205,7 +207,11 @@ class TalentBrewScraper(BaseScraper):
         timeout: float = 30.0,
         include_descriptions: bool = True,
         proxy: str | None = None,
+        read_postings: bool = True,
     ) -> None:
+        """``read_postings=False``: a site listed from its sitemap gives its
+        postings without reading their pages, for a caller that reads each
+        with :meth:`get_details`."""
         super().__init__(
             company_slug,
             timeout=timeout,
@@ -214,6 +220,7 @@ class TalentBrewScraper(BaseScraper):
         )
         self.host = _normalize_host(company_slug)
         self.base_url = f"https://{self.host}"
+        self.read_postings = read_postings
         self.company_name = (
             company_name.strip()
             if isinstance(company_name, str) and company_name.strip()
@@ -290,6 +297,10 @@ class TalentBrewScraper(BaseScraper):
         rows = await self._locations(fetch, set(postings), countries, regions)
         for ats_id, row in rows.items():
             postings.setdefault(ats_id, str(row.url))
+        if not self.read_postings:
+            # Each from its link alone: a posting comes from the country pages
+            # on some reads only, and its listed title must not change then.
+            return [self._job(url, ats_id, _link_name(url)) for ats_id, url in postings.items() if self._robots.allows(url)]
         semaphore = asyncio.Semaphore(DETAIL_CONCURRENCY)
         read = await asyncio.gather(
             *(self._posting(fetch, semaphore, url, ats_id, rows.get(ats_id)) for ats_id, url in postings.items())
@@ -419,12 +430,18 @@ class TalentBrewScraper(BaseScraper):
         page = response.text
         if response.status_code != 200 or not _names_posting(page, ats_id.split(":", 1)[1]):
             return _GONE
-        posting = _job_posting(page) or {}
-        meta = _page_meta(page)
-        title = _text(posting.get("title")) or meta.get("job-tbcn-job-title") or (row.title if row else None)
+        title = _page_title(page) or (row.title if row else None)
         if not title:
             return _GONE
-        job = Job(
+        job = self._job(url, ats_id, title)
+        self._apply_page(job, page)
+        job.location = job.location or _page_place(page) or (row.location if row else None)
+        if not self.include_descriptions:
+            job.description = None
+        return job
+
+    def _job(self, url: str, ats_id: str, title: str) -> Job:
+        return Job(
             url=url,
             title=title,
             company=self.company_name or self.host,
@@ -432,13 +449,14 @@ class TalentBrewScraper(BaseScraper):
             ats_id=ats_id,
             fetched_at=datetime.now(UTC),
         )
+
+    def _read_into(self, job: Job, page: str) -> None:
+        """Fill a listed ``job`` from its page, with the page's title when only
+        the link gave one."""
+        if job.title == _link_name(str(job.url)):
+            job.title = _page_title(page) or job.title
         self._apply_page(job, page)
-        if not job.location and (place := meta.get("gtm_tbcn_location")):
-            job.location = ", ".join(part.strip() for part in place.split("~") if part.strip()) or None
-        job.location = job.location or (row.location if row else None)
-        if not self.include_descriptions:
-            job.description = None
-        return job
+        job.location = job.location or _page_place(page)
 
     def get_description(self, job: Job) -> str | None:
         """Read the posting's detail page.
@@ -455,7 +473,7 @@ class TalentBrewScraper(BaseScraper):
             response = self._read_page(str(job.url))
         except (DetailFetchError, PostingClosedError):
             return None
-        self._apply_page(job, response.text)
+        self._read_into(job, response.text)
         return job.description
 
     def get_details(self, job: Job) -> Job:
@@ -476,7 +494,7 @@ class TalentBrewScraper(BaseScraper):
             )
         read = job.model_copy(deep=True)
         try:
-            self._apply_page(read, response.text)
+            self._read_into(read, response.text)
         except (AttributeError, TypeError, ValueError) as exc:  # ValidationError included
             raise response_error("TalentBrew", url, response, reason="a malformed posting") from exc
         return read
@@ -686,6 +704,22 @@ class TalentBrewScraper(BaseScraper):
             job.employment_type = _EMPLOYMENT_TYPES.get(commitment.lower())
         if requisition := _identifier(posting.get("identifier")):
             job.requisition_id = requisition
+
+
+def _link_name(url: str) -> str:
+    """The title a posting's link spells: /{job}/{city}/{title}/{org}/{id}."""
+    parts = urlsplit(url).path.strip("/").split("/")
+    name = " ".join(unquote(parts[-3]).replace("-", " ").split()) if len(parts) > 3 else ""
+    return name[:1].upper() + name[1:] or parts[-1]
+
+
+def _page_title(page: str) -> str | None:
+    return _text((_job_posting(page) or {}).get("title")) or _page_meta(page).get("job-tbcn-job-title")
+
+
+def _page_place(page: str) -> str | None:
+    place = _page_meta(page).get("gtm_tbcn_location") or ""
+    return ", ".join(part.strip() for part in place.split("~") if part.strip()) or None
 
 
 def _names_posting(page: str, job_id: str) -> bool:
