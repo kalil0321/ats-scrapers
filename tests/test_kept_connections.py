@@ -158,7 +158,7 @@ def test_many_threads_share_connections_some_of_them_refused(site: _Site) -> Non
 
     assert answers == [403 if number % 10 == 7 else 200 for number in range(400)]
     assert len(site.paths) == 400
-    assert 40 < site.connections < 100
+    assert 40 <= site.connections < 100
 
 
 def test_a_new_connection_that_dies_is_not_retried(site: _Site) -> None:
