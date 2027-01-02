@@ -33,7 +33,7 @@ from ats_scrapers.scrapers.base import BaseScraper, ScraperRegistry
 PAGE_URL = "https://www.comeet.com/jobs/{company}/{uid}"
 HOSTS = frozenset({"www.comeet.com", "comeet.com", "www.comeet.co", "comeet.co"})
 
-_COMPANY = re.compile(r"[a-z0-9](?:[a-z0-9_-]{0,98}[a-z0-9])?")
+_COMPANY = re.compile(r"[a-z0-9](?:[a-z0-9._-]{0,98}[a-z0-9])?")
 _UID = re.compile(r"[0-9A-F]{2}\.[0-9A-F]{3}")
 # A position posted in several places has one uid per place: its own, then the place's.
 _POSITION_UID = re.compile(r"[0-9A-F]{2}\.[0-9A-F]{3}(?:-[0-9A-F]{2}\.[0-9A-F]{3})?")
