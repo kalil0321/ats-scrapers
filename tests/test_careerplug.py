@@ -290,7 +290,7 @@ def test_a_pacer_spaces_the_posting_page_of_a_single_job_site(httpx_mock) -> Non
     httpx_mock.add_response(url="https://acme.careerplug.com/jobs/7", text=_posting_html(7))
     pacer = _Pacer(httpx_mock)
 
-    CareerPlugScraper("acme", include_descriptions=False, pacer=pacer).fetch()
+    CareerPlugScraper("acme", pacer=pacer).fetch()
 
     assert pacer.asked == [("https://acme.careerplug.com/jobs/7", 0)]
 
@@ -303,7 +303,7 @@ def test_a_paced_posting_page_read_again_is_paced_again(httpx_mock) -> None:
     httpx_mock.add_response(url=url, text=_posting_html(7))
     pacer = _Pacer(httpx_mock)
 
-    (job,) = CareerPlugScraper("acme", include_descriptions=False, pacer=pacer).fetch()
+    (job,) = CareerPlugScraper("acme", pacer=pacer).fetch()
 
     assert job.ats_id == "7"
     assert pacer.asked == [(url, 0), (url, 1), (url, 2)]
@@ -318,7 +318,7 @@ def test_a_paced_posting_page_asked_to_wait_long_fails_at_once(httpx_mock) -> No
     pacer = _Pacer(httpx_mock)
 
     with pytest.raises(ScraperError, match="asked to retry after 1,800s"):
-        CareerPlugScraper("acme", include_descriptions=False, pacer=pacer).fetch()
+        CareerPlugScraper("acme", pacer=pacer).fetch()
     assert pacer.asked == [(url, 0)]
     # The other pages behind the pacer wait no longer than the cap.
     assert pacer.held == [(url, 60.0)]
@@ -332,7 +332,7 @@ def test_a_paced_posting_page_refused_on_every_try_is_an_error(httpx_mock) -> No
     pacer = _Pacer(httpx_mock)
 
     with pytest.raises(ScraperError, match="503"):
-        CareerPlugScraper("acme", include_descriptions=False, pacer=pacer).fetch()
+        CareerPlugScraper("acme", pacer=pacer).fetch()
     assert [count for _, count in pacer.asked] == [0, 1, 2]
 
 
@@ -345,7 +345,7 @@ def test_a_429_on_the_last_paced_try_holds_the_pacer(httpx_mock) -> None:
     pacer = _Pacer(httpx_mock)
 
     with pytest.raises(ScraperError, match="returned 429 after 3 attempts"):
-        CareerPlugScraper("acme", include_descriptions=False, pacer=pacer).fetch()
+        CareerPlugScraper("acme", pacer=pacer).fetch()
     assert pacer.held == [(url, 50.0)]
 
 
@@ -369,7 +369,7 @@ def test_a_paced_posting_page_waits_the_retry_after_of_a_5xx(httpx_mock, monkeyp
     pacer.wait = wait  # type: ignore[method-assign]
     monkeypatch.setattr(careerplug.asyncio, "sleep", sleep)
 
-    (job,) = CareerPlugScraper("acme", include_descriptions=False, pacer=pacer).fetch()
+    (job,) = CareerPlugScraper("acme", pacer=pacer).fetch()
 
     assert job.ats_id == "7"
     assert events == [("wait", 0), ("sleep 40", 1), ("wait", 1)]
@@ -653,7 +653,7 @@ def test_a_site_with_one_job_is_read_from_its_posting_page(httpx_mock, location:
         text=f'<html><script type="application/ld+json">{json.dumps(_posting(7))}</script></html>',
     )
 
-    (job,) = CareerPlugScraper("acme", include_descriptions=False).fetch()
+    (job,) = CareerPlugScraper("acme").fetch()
 
     assert str(job.url) == "https://acme.careerplug.com/jobs/7"
     assert (job.ats_id, job.title, job.company) == ("7", "Store Manager", "Acme of Del Mar")
@@ -663,6 +663,62 @@ def test_a_site_with_one_job_is_read_from_its_posting_page(httpx_mock, location:
     assert job.posted_at == datetime(2026, 11, 12, 21, 40, 58, tzinfo=UTC)
     assert (job.salary_min, job.salary_max, job.salary_period) == (30.0, 35.0, "HOUR")
     assert job.raw == {"industry": "Retail", "postal_code": "92014"}
+
+
+HOME_URL = "https://acme.careerplug.com/account"
+
+
+def test_without_descriptions_a_site_with_one_job_is_read_from_its_home_page(httpx_mock) -> None:
+    httpx_mock.add_response(url=LIST_URL, status_code=302, headers={"location": "/jobs/7"})
+    httpx_mock.add_response(url=HOME_URL, text=_page([], embedded=[_posting(7)]))
+    pacer = _Pacer(httpx_mock)
+
+    (job,) = CareerPlugScraper("acme", include_descriptions=False, pacer=pacer).fetch()
+
+    assert str(job.url) == "https://acme.careerplug.com/jobs/7"
+    assert (job.ats_id, job.title, job.company) == ("7", "Store Manager", "Acme of Del Mar")
+    assert (job.location, job.country_iso) == ("Del Mar, CA", "US")
+    assert job.description is None
+    assert job.employment_type == "FULL_TIME"
+    assert job.posted_at == datetime(2026, 11, 12, 21, 40, 58, tzinfo=UTC)
+    assert (job.salary_min, job.salary_max, job.salary_period) == (30.0, 35.0, "HOUR")
+    assert job.raw == {"industry": "Retail", "postal_code": "92014"}
+    assert pacer.asked == []
+
+
+@pytest.mark.parametrize(
+    "home",
+    [
+        {"status_code": 302, "headers": {"location": "https://acme.careerplug.com/"}},
+        {"status_code": 404},
+        {"text": _page([], embedded=[_posting(8)])},
+        {"text": _page([], embedded=[_posting(7, title=" ")])},
+        {"text": _page([], embedded=[_posting(7, jobLocation=None)])},
+    ],
+    ids=["elsewhere", "missing", "another_job", "no_title", "no_place"],
+)
+def test_a_home_page_without_the_job_leaves_it_to_the_posting_page(httpx_mock, home) -> None:
+    httpx_mock.add_response(url=LIST_URL, status_code=302, headers={"location": "/jobs/7"})
+    httpx_mock.add_response(url=HOME_URL, **home)
+    httpx_mock.add_response(url="https://acme.careerplug.com/jobs/7", text=_posting_html(7))
+
+    (job,) = CareerPlugScraper("acme", include_descriptions=False).fetch()
+
+    assert (job.ats_id, job.title, job.location) == ("7", "Store Manager", "Del Mar, CA")
+    assert job.description == "Lead the store.\nHire the team."
+
+
+def test_the_posting_page_names_a_job_that_is_not_open_yet(httpx_mock) -> None:
+    page = _posting_page().replace(
+        '<div class="apply-page-main-content">',
+        "<div class=\"apply-page-main-content\"><h1 class='headline'>Future Opening: Cashier</h1>",
+    )
+    httpx_mock.add_response(url=LIST_URL, text=_page([_row(8, "Cashier", "CA-Del Mar-92014")]))
+    httpx_mock.add_response(url="https://acme.careerplug.com/jobs/8", text=page)
+
+    (job,) = CareerPlugScraper("acme").fetch()
+
+    assert job.title == "Future Opening: Cashier"
 
 
 def test_a_single_job_page_without_posting_data_gives_its_headline_and_text(httpx_mock) -> None:

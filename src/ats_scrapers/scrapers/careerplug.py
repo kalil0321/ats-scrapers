@@ -6,8 +6,12 @@ description included. Later pages and the sites that gather the jobs of many
 locations do not, so those descriptions come from the posting pages. A
 posting page without that data still shows the posting's text.
 ``include_descriptions=False`` skips posting pages and keeps what the list
-embeds. A list page with just one job redirects to that job, so its posting
-page is always read.
+embeds.
+
+A list page with just one job redirects to that job. Its posting page is then
+read, or without descriptions the account's home page, which embeds the same
+posting. The home page's text lacks the benefits the posting page shows, so
+that job comes without one.
 
 The site limits the posting pages each address may read in a few minutes;
 list pages do not count. ``pacer`` spaces every attempt at a posting page,
@@ -43,6 +47,7 @@ if TYPE_CHECKING:
     from ats_scrapers.scrapers._htmltree import Node
 
 LIST_URL = "https://{slug}.careerplug.com/jobs"
+HOME_URL = "https://{slug}.careerplug.com/account"
 JOB_URL = "https://{slug}.careerplug.com/jobs/{job_id}"
 PAGE_CONCURRENCY = 4
 DETAIL_CONCURRENCY = 4
@@ -171,7 +176,11 @@ class CareerPlugScraper(BaseScraper):
         if response.status_code in _REDIRECTS:
             only = self._only_job(response.headers.get("location", ""))
             if only is not None:
-                return _Page(jobs=await self._posting_job(only), last_page=last_page, has_next=False)
+                # The home page embeds the first postings only.
+                home = number == 1 and not self.include_descriptions
+                job = await self._home_job(fetch, only) if home else None
+                jobs = [job] if job is not None else await self._posting_job(only)
+                return _Page(jobs=jobs, last_page=last_page, has_next=False)
             if number > 1:
                 raise ScraperError(
                     f"CareerPlug ({self.company_slug}) unexpectedly redirected jobs page {number}"
@@ -189,6 +198,37 @@ class CareerPlugScraper(BaseScraper):
             return None
         match = _JOB_PATH.match(target.path.rstrip("/"))
         return match.group(1) if match else None
+
+    async def _home_job(self, fetch: Fetcher, job_id: str) -> Job | None:
+        """The only job of a list, without its text, when the account's home
+        page embeds it. Some accounts have no home page."""
+        response = await fetch.request(
+            "GET", HOME_URL.format(slug=self.company_slug), handled=_REDIRECTS | _GONE,
+        )
+        if response.status_code != 200:
+            return None
+        posting = _embedded_postings(parse_html(response.text)).get(job_id, {})
+        title = str(posting.get("title") or "").strip()
+        address = _address(posting)
+        place = ", ".join(part for part in (address.get("city"), address.get("region")) if part)
+        if not title or not place:
+            return None
+        url = JOB_URL.format(slug=self.company_slug, job_id=job_id)
+        return Job(
+            url=url,
+            title=title,
+            company=_organization(posting) or self.company_slug,
+            ats_type=self.ats,
+            ats_id=job_id,
+            location=place,
+            country_iso=address.get("country") or _country(address.get("region")),
+            apply_url=url,
+            employment_type=_EMPLOYMENT.get(str(posting.get("employmentType") or "")),
+            posted_at=_iso_datetime(posting.get("datePosted")),
+            fetched_at=datetime.now(UTC),
+            raw=_raw(posting, address.get("postal")),
+            **_salary(posting.get("baseSalary")),
+        )
 
     async def _posting_job(self, job_id: str) -> list[Job]:
         """The only job on a list page, read from its posting page."""
@@ -357,8 +397,12 @@ class CareerPlugScraper(BaseScraper):
         posting = job_posting(response.text)
         if _posting_id(posting) != job.ats_id:
             # Some postings carry no schema.org data; the page still shows
-            # their text.
+            # their text, and "Future Opening:" before the title of a job
+            # that is not open yet.
             job.description = _page_description(response.text, job.ats_id)
+            tree = parse_html(response.text)
+            if _names_posting(tree, str(job.ats_id)):
+                job.title = _headline(tree) or job.title
             return
         job.description = body_text(posting.get("description"))[:25_000] or None
         job.company = _organization(posting) or job.company
