@@ -9,7 +9,7 @@ from typing import Any
 import httpx
 import pytest
 
-from ats_scrapers.exceptions import DetailFetchError, ScraperError
+from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
 from ats_scrapers.fetch import DEFAULT_RETRIES
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers import AppleScraper, ScraperRegistry
@@ -218,11 +218,13 @@ def test_an_evergreen_role_is_dated_by_its_first_place(httpx_mock) -> None:
     assert job.posted_at == datetime(2026, 12, 16, 0, 49, 1, 391_000, tzinfo=UTC)
 
 
-def test_a_closed_position_answers_404(httpx_mock) -> None:
-    with pytest.raises(DetailFetchError) as failure:
+def test_a_closed_position_is_told_from_a_failed_read(httpx_mock) -> None:
+    with pytest.raises(PostingClosedError):
         detail(httpx_mock, status=404)
 
-    assert (failure.value.status_code, failure.value.error_code) == (404, "jobsite.general.serviceError")
+    with pytest.raises(DetailFetchError) as failure:
+        detail(httpx_mock, status=503)
+    assert failure.value.status_code == 503
 
 
 @pytest.mark.parametrize("fields", [{"position": "201"}, {"jobSummary": "", "description": None, "minimumQualifications": ""}])

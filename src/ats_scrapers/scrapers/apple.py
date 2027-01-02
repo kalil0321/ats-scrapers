@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 
 import httpx
 
-from ats_scrapers.exceptions import DetailFetchError, ScraperError
+from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
 from ats_scrapers.fetch import client_options
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._details import (
@@ -60,6 +60,8 @@ _RAW_FIELDS = (
     "preferredQualifications", "education", "keyQualifications",
 )
 _CITY_LEVEL = 5
+#: What the API answers, with a 404, for a position the site no longer shows.
+_CLOSED = "jobsite.general.serviceError"
 _SECTIONS = (
     ("description", "Description"),
     ("responsibilities", "Responsibilities"),
@@ -181,7 +183,7 @@ class AppleScraper(BaseScraper):
                 async with sem:
                     try:
                         return _detailed(job, await client.get(url), url)
-                    except (httpx.HTTPError, OSError, DetailFetchError) as exc:
+                    except (httpx.HTTPError, OSError, DetailFetchError, PostingClosedError) as exc:
                         _LOG.debug("Apple posting %s kept with its summary: %s", job.ats_id, exc)
                         return job
 
@@ -190,13 +192,13 @@ class AppleScraper(BaseScraper):
     def get_description(self, job: Job) -> str | None:
         try:
             return self.get_details(job).description
-        except DetailFetchError:
+        except (DetailFetchError, PostingClosedError):
             return None
 
     def get_details(self, job: Job) -> Job:
         """Read the posting and return a copy of ``job`` filled from it. One
-        request, no retry. Raises :class:`DetailFetchError` on any failure: a
-        closed posting answers 404."""
+        request, no retry. Raises :class:`PostingClosedError` for a closed one
+        and :class:`DetailFetchError` on any other failure."""
         if not job.ats_id:
             raise DetailFetchError("Apple job has no position id", status_code=None, url=str(job.url))
         url = DETAIL_URL.format(job.ats_id)
@@ -209,6 +211,8 @@ class AppleScraper(BaseScraper):
 
 def _detailed(job: Job, response: httpx.Response, url: str) -> Job:
     """``job`` with what its posting says."""
+    if response.status_code == 404 and json_text(response, "error") == _CLOSED:
+        raise PostingClosedError(f"Apple position {job.ats_id} is closed")
     if response.status_code != 200 or is_challenge(response):
         raise response_error("Apple", url, response, error_code=json_text(response, "error"))
     try:
