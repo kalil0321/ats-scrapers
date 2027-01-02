@@ -369,6 +369,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Fixed
 
+- NEOGOV: asked for several agencies at once, the site can answer one with the
+  feed of another. Such a feed is now an error, no longer read as the agency's.
 - ApplicantStack: some boards' job pages carry no schema.org data. Their jobs now
   come with the description the page shows (602 of 8,299 jobs had none).
 - Dayforce: a posting in a language named with its script (`zh-Hans`) links to

@@ -52,6 +52,7 @@ _RESERVED_SLUGS = frozenset({
     "jobs", "login", "search", "searchengine",
 })
 _JOB_ID_IN_URL_RE = re.compile(r"/jobs/(\d+)")
+_AGENCY_IN_URL_RE = re.compile(r"/careers/([^/]+)/jobs/")
 _DOUBLE_STATE_RE = re.compile(r"^(.*),\s*([A-Z]{2}),\s*\2$")
 _TRAILING_STATE_RE = re.compile(r",\s*([A-Z]{2})$")
 _TRAILING_SUBSECOND_RE = re.compile(r"(\d{2}:\d{2}:\d{2}):\d+$")
@@ -65,6 +66,10 @@ _US_STATES = frozenset({
     "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY",
 })
 _US_TERRITORY_ISO = {"AS": "AS", "GU": "GU", "MP": "MP", "PR": "PR", "VI": "VI"}
+
+
+def _item_link(item: ET.Element) -> str:
+    return (item.findtext("link") or item.findtext("guid") or "").strip()
 
 
 def parse_neogov_agency(value: str) -> str:
@@ -280,6 +285,15 @@ class NeogovScraper(BaseScraper):
         if channel is None:
             raise ScraperError(f"NEOGOV ({self.agency}) RSS feed is missing <channel>")
 
+        # Asked for several agencies at once, the site can answer one with the feed of another.
+        agencies = {
+            found.group(1).lower()
+            for item in channel.findall("item")
+            if (found := _AGENCY_IN_URL_RE.search(_item_link(item)))
+        }
+        if agencies and self.agency.lower() not in agencies:
+            raise ScraperError(f"NEOGOV ({self.agency}) answered with the feed of {', '.join(sorted(agencies))}")
+
         channel_title = _clean_agency_name(channel.findtext("title") or "")
         state_match = _TRAILING_STATE_RE.search(channel_title)
         agency_state = state_match.group(1) if state_match else None
@@ -290,7 +304,7 @@ class NeogovScraper(BaseScraper):
         now = datetime.now(UTC)
 
         for item in channel.findall("item"):
-            link = (item.findtext("link") or item.findtext("guid") or "").strip()
+            link = _item_link(item)
             ats_id = (item.findtext("j:jobId", default="", namespaces=_NS) or "").strip()
             if not ats_id and link:
                 m = _JOB_ID_IN_URL_RE.search(link)
