@@ -142,7 +142,7 @@ class ApploiScraper(SitemapPostingScraper):
             employers = _Employers(groups)
             employers.learn(_stored(self.known))
             read = await self._read_pages(pages, {**left, **employers.samples(postings, found)})
-        employers.learn(job for job in read.values() if job is not None)
+        employers.learn((url, job, True) for url, job in read.items() if job is not None)
         jobs = []
         for url, (posting_id, changed) in postings.items():
             row = found.get(posting_id)
@@ -219,44 +219,60 @@ def _group(row: dict[str, Any]) -> str:
     return f"logo:{name}" if name and not name.startswith("missing") else f"team:{row.get('team_id')}"
 
 
-def _stored(known: MutableMapping[str, Job] | None) -> Iterable[Job]:
-    """The postings in ``known``; one due to be read again is not given."""
+def _stored(known: MutableMapping[str, Job] | None) -> Iterable[tuple[str, Job, bool]]:
+    """The postings in ``known`` by URL, and whether each still stands: a store
+    with ``last`` also gives those due to be read again."""
+    last = getattr(known, "last", None)
     for url in list(known or ()):
         try:
-            yield known[url]  # type: ignore[index]
+            yield url, known[url], True  # type: ignore[index]
         except KeyError:
-            continue
+            if last is not None and (job := last(url)) is not None:
+                yield url, job, False
 
 
 class _Employers:
-    """The employer posting pages name for each team, else for its group."""
+    """The employer posting pages name for each team, else for its group: the
+    name most of its pages give, those due to be read again included, so that
+    it does not change with the pages due."""
 
     def __init__(self, groups: dict[int, str]) -> None:
         self._groups = groups
-        self._teams: dict[int, Counter[str]] = {}
-        self._named: dict[str, Counter[str]] = {}
+        self._pages: dict[str, tuple[int, str]] = {}
+        self._standing: set[int | str] = set()
+        self._names: dict[int | str, str] = {}
 
-    def learn(self, jobs: Iterable[Job]) -> None:
-        for job in jobs:
+    def learn(self, pages: Iterable[tuple[str, Job, bool]]) -> None:
+        for url, job, stands in pages:
             team = (job.raw or {}).get("team_id")
             if isinstance(team, int) and job.company != HOST:
-                self._teams.setdefault(team, Counter())[job.company] += 1
-                if group := self._groups.get(team):
-                    self._named.setdefault(group, Counter())[job.company] += 1
+                self._pages[url] = (team, job.company)
+                if stands:
+                    self._standing.update(self._keys(team))
+        counts: dict[int | str, Counter[str]] = {}
+        for team, company in self._pages.values():
+            for key in self._keys(team):
+                counts.setdefault(key, Counter())[company] += 1
+        self._names = {key: max(names, key=lambda name: (names[name], name)) for key, names in counts.items()}
+
+    def _keys(self, team: int) -> tuple[int | str, ...]:
+        group = self._groups.get(team)
+        return (team, group) if group else (team,)
 
     def name(self, row: dict[str, Any]) -> str | None:
-        counts = self._teams.get(row.get("team_id")) or self._named.get(_group(row))  # type: ignore[arg-type]
-        return counts.most_common(1)[0][0] if counts else None
+        return self._names.get(row.get("team_id")) or self._names.get(_group(row))  # type: ignore[arg-type]
 
     def samples(
         self, postings: dict[str, tuple[str, datetime | None]], found: dict[str, dict[str, Any]],
     ) -> dict[str, tuple[str, datetime | None]]:
-        """A listed posting of each group no page has named the employer of."""
+        """A listed posting of each group without a standing page that names its employer."""
         picked: dict[str, tuple[str, datetime | None]] = {}
         groups: set[str] = set()
         for url, posting in postings.items():
             row = found.get(posting[0])
-            if row is not None and self.name(row) is None and (group := _group(row)) not in groups:
+            if row is None or not self._standing.isdisjoint((row.get("team_id"), group := _group(row))):
+                continue
+            if group not in groups:
                 groups.add(group)
                 picked[url] = posting
         return picked
