@@ -550,8 +550,14 @@ class SuccessFactorsScraper(BaseScraper):
             ats_id = guid.strip()
 
         title_raw = (item.findtext("title") or "").strip() or "Untitled"
-        title, location = _split_title_location(title_raw)
         feed_location = _first_text(item.findtext("g:location", namespaces=_GOOGLE_NS))
+        # The site ends a title with the place, which can hold parens itself
+        # ("Oldenburg (Oldb), DE") or be one word ("Greece").
+        bare_title = title_raw.removesuffix(f"({feed_location})").strip() if feed_location else ""
+        if bare_title and bare_title != title_raw:
+            title, location = bare_title, feed_location
+        else:
+            title, location = _split_title_location(title_raw)
         location = location or feed_location
 
         description = _clean_description(item.findtext("description"))
