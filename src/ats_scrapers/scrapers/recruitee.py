@@ -262,7 +262,8 @@ class RecruiteeScraper(BaseScraper):
         if native_url := self._native_offer_url(str(offer.get("id") or "")):
             raw["recruitee_offer_url"] = native_url
         for k in ("category", "experience", "education", "tags", "industry",
-                  "function", "kind", "schedule", "employment_type", "employment_type_code"):
+                  "function", "kind", "schedule", "employment_type", "employment_type_code",
+                  "experience_code"):
             v = offer.get(k)
             if v:
                 raw[k] = v

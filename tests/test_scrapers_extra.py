@@ -444,6 +444,28 @@ def test_personio_reads_descriptions_from_the_feed(httpx_mock) -> None:
     assert [r.url.path for r in httpx_mock.get_requests() if r.url.path.startswith("/job/")] == ["/job/2"]
 
 
+def test_personio_keeps_the_level_a_job_states(httpx_mock) -> None:
+    """The feed's code, the same in every language, comes before the listing's label."""
+    httpx_mock.add_response(
+        url="https://acme.jobs.personio.com/search.json",
+        json=[
+            {"id": 1, "name": "Designer", "seniority": "Berufseinstieg"},
+            {"id": 2, "name": "PM", "seniority": "Berufserfahren"},
+            {"id": 3, "name": "Cook", "seniority": ""},
+        ],
+    )
+    stated = "<seniority>entry-level</seniority><yearsOfExperience>lt-1</yearsOfExperience></position>"
+    httpx_mock.add_response(
+        url="https://acme.jobs.personio.com/xml", text=_PERSONIO_FEED.replace("</position>", stated)
+    )
+
+    jobs = {job.ats_id: job for job in PersonioScraper("acme", include_descriptions=False).fetch()}
+
+    assert jobs["1"].raw == {"seniority": "entry-level", "yearsOfExperience": "lt-1"}
+    assert jobs["2"].raw == {"seniority": "Berufserfahren"}
+    assert jobs["3"].raw is None
+
+
 def test_personio_reads_dates_from_the_feed_without_descriptions(httpx_mock, monkeypatch) -> None:
     def parsed(fragment: str) -> str:
         raise AssertionError("descriptions are not read")

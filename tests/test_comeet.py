@@ -88,6 +88,7 @@ def test_reads_a_company_page(httpx_mock) -> None:
         _position(),
         _position(
             "27.67B-3F.400", "Data Engineer", workplace_type="Hybrid", employment_type="Part-time",
+            experience_level="Mid-Senior level",
             location={"name": "Tel Aviv", "country": "IL", "city": "Tel Aviv", "state": None, "is_remote": False},
             url_active_page="https://enlightenergy.co.il/careers/?comeet_pos=27.67B-3F.400",
         ),
@@ -112,6 +113,7 @@ def test_reads_a_company_page(httpx_mock) -> None:
         "Tel Aviv", "IL", "hybrid", None,
     )
     assert (second.employment_type, second.commitment) == ("PART_TIME", "Part-time")
+    assert (first.raw, second.raw) == (None, {"experience_level": "Mid-Senior level"})
     assert len(httpx_mock.get_requests()) == 1
 
 

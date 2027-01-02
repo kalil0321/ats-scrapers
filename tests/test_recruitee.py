@@ -138,3 +138,9 @@ def test_engagement_preserves_original_code():
     assert job.engagement_type == "permanent"
     assert job.employment_type == "PART_TIME"
     assert job.raw["employment_type_code"] == "parttime_permanent"
+
+
+def test_keeps_the_level_an_offer_states():
+    scraper = RecruiteeScraper("acme")
+    assert scraper._parse_offer({**_offer(), "experience_code": "mid_level"}).raw["experience_code"] == "mid_level"
+    assert "experience_code" not in (scraper._parse_offer({**_offer(), "experience_code": None}).raw or {})
