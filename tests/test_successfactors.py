@@ -690,6 +690,23 @@ def test_keeps_title_intact_when_parens_arent_a_location(httpx_mock) -> None:
     assert jobs[0].location is None
 
 
+@pytest.mark.parametrize(
+    ("raw", "place", "title"),
+    [
+        ("IT Consultant (w/m/d) (Oldenburg (Oldb), DE, 26129)", "Oldenburg (Oldb), DE, 26129", "IT Consultant (w/m/d)"),
+        ("Type Rated Captains for A320 (Greece)", "Greece", "Type Rated Captains for A320"),
+        ("Team Member (Monroe, GA) (Monroe, GA, US, 30655)", "Monroe, GA, US, 30655", "Team Member (Monroe, GA)"),
+        ("Team Member (Night shift)", "Monroe, GA, US", "Team Member (Night shift)"),
+        ("(Greece)", "Greece", "(Greece)"),
+    ],
+)
+def test_feed_location_is_dropped_from_the_title(httpx_mock, raw: str, place: str, title: str) -> None:
+    item = _item(title=raw).replace("</item>", f"<g:location>{place}</g:location></item>")
+    httpx_mock.add_response(url=FEED_URL, text=_rss([item]))
+    (job,) = SuccessFactorsScraper("job.acme.com").fetch()
+    assert (job.title, job.location) == (title, place)
+
+
 def test_extracts_two_letter_state_location(httpx_mock) -> None:
     httpx_mock.add_response(url=FEED_URL, text=_rss([
         _item(title="Sales Rep (NY)"),
