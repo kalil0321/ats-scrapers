@@ -18,6 +18,7 @@ and, when the employer takes applications online, the link to its form.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from datetime import UTC, datetime
@@ -66,6 +67,8 @@ _COUNTRIES = {
     "sverige": "SE", "norge": "NO", "danmark": "DK", "suomi": "FI", "tyskland": "DE",
     "island": "IS", "storbritannien": "GB", "nederländerna": "NL", "polen": "PL",
 }
+# What a list's script shows when the table has no row.
+_EMPTY_TABLE = re.compile(r'"sZeroRecords":("(?:[^"\\]|\\.)*")')
 # What a closed posting's page says instead of the posting.
 _CLOSED = re.compile(
     r"inte längre tillgänglig|no longer available|ikke lenger tilgjengelig|"
@@ -256,7 +259,7 @@ class ReachMeeScraper(BaseScraper):
         )
         if table is None:
             # With no job open, a site may print its notice in place of the table.
-            if any("jobs-none" in node.classes or _is_notice(node) for node in tree.walk()):
+            if _shows_no_job(page, tree) or any("jobs-none" in node.classes for node in tree.walk()):
                 return []
             raise ScraperError(f"ReachMee ({self.board.base}) returned an unrecognized job list")
         head = next((node for node in table.walk() if node.tag == "thead"), None)
@@ -401,15 +404,15 @@ def _own_text(node: Node) -> str:
     return " ".join(own.split()) or node.text()
 
 
-def _is_notice(node: Node) -> bool:
-    """Whether ``node`` is a job list that holds one line of text and no link."""
-    if node.attrs.get("id") != "mainjoblist":
+def _shows_no_job(page: str, tree: Node) -> bool:
+    """Whether the page's job list holds only the site's own words for an
+    empty table, which its script names in the site's language."""
+    named = _EMPTY_TABLE.search(page)
+    shown = next((node for node in tree.walk() if node.attrs.get("id") == "mainjoblist"), None)
+    if named is None or shown is None:
         return False
-    parts = [part for part in node.children if not isinstance(part, str)]
-    return (
-        len(parts) == 1 and parts[0].tag == "p" and "text-muted" in parts[0].classes
-        and bool(parts[0].text()) and parts[0].find("a") is None
-    )
+    notice = str(json.loads(named.group(1))).strip()
+    return bool(notice) and shown.text().strip() == notice
 
 
 def _heading(tree: Node) -> Node | None:

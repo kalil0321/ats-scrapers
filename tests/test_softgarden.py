@@ -8,7 +8,7 @@ from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType
 from ats_scrapers.scrapers import SoftgardenScraper
 from ats_scrapers.scrapers.base import ScraperRegistry
-from ats_scrapers.scrapers.softgarden import EMPTY_BOARD_READS, _normalize_tenant
+from ats_scrapers.scrapers.softgarden import _normalize_tenant
 
 TENANT = "abeking"
 FEED_URL = f"https://{TENANT}.career.softgarden.de/jobs.feed.json"
@@ -427,11 +427,15 @@ NO_JOBS = (
 )
 
 
-def test_board_that_keeps_showing_no_job_is_empty(httpx_mock) -> None:
-    for _ in range(EMPTY_BOARD_READS):
-        httpx_mock.add_response(url=BOARD_LIST, text=NO_JOBS)
+def test_board_that_keeps_showing_no_job_is_asked_on_six_connections(httpx_mock, monkeypatch) -> None:
+    httpx_mock.add_response(url=BOARD_LIST, text=NO_JOBS, is_reusable=True)
+    scraper = SoftgardenScraper(BOARD)
+    opened: list[object] = []
+    make_fetcher = scraper.make_fetcher
+    monkeypatch.setattr(scraper, "make_fetcher", lambda **more: opened.append(more) or make_fetcher(**more))
 
-    assert SoftgardenScraper(BOARD).fetch() == []
+    assert scraper.fetch() == []
+    assert len(httpx_mock.get_requests()) == len(opened) == 6
 
 
 def test_board_with_one_server_that_shows_no_job_is_read_from_another(httpx_mock) -> None:
