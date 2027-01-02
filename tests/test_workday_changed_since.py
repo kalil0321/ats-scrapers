@@ -100,7 +100,7 @@ def test_a_board_that_lost_a_known_posting_is_read_whole(httpx_mock, known, whol
     jobs = scraper.fetch()
 
     assert scraper.listing_whole is whole
-    assert sorted(set(offsets)) == ([0, 20, 40] if whole else [0, 20])
+    assert offsets == ([0, 20, 40] if whole else [0, 20])
     assert len(jobs) == (60 if whole else 40)
 
 
@@ -112,6 +112,17 @@ def test_a_board_whose_pages_hold_fewer_postings_than_announced_is_not_whole(htt
 
     assert len(scraper.fetch()) == 50
     assert scraper.listing_whole is False
+
+
+def test_a_board_whose_recent_pages_are_all_of_it_is_whole(httpx_mock) -> None:
+    offsets = _serve(httpx_mock, [["Posted Today"] * 7], total=7)
+    scraper = WorkdayScraper(
+        URL, include_descriptions=False, changed_since=datetime.now(UTC), known_ids=_ids(*range(9)),
+    )
+
+    assert len(scraper.fetch()) == 7
+    assert scraper.listing_whole is True
+    assert offsets == [0]
 
 
 def test_an_empty_answer_closes_no_known_posting(httpx_mock) -> None:

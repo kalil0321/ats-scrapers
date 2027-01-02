@@ -12,9 +12,10 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   Teamtailor: a board read again unchanged raises `NotModifiedError` instead of
   being read whole. Personio's listing has no `ETag`: its content stands for one.
 - `WorkdayScraper(changed_since=..., known_ids=...)` reads all the pages of a
-  board that announces fewer postings than the known and new ones together, and
-  `listing_whole` says whether all of them were found: a known id not returned
-  is closed.
+  board that announces fewer postings than the known and new ones together.
+  `listing_whole` says whether all of them were found: only then is a known id
+  not returned closed. It stays false on a board that reaches the 2,000-result
+  cap of a search.
 - Quickin career portals (`quickin`) via `api.quickin.io/public`: paginated
   JSON listing with full descriptions, workplace and contract types, employer
   websites, single-job detail reads, and a seed catalogue of 263 live employers.

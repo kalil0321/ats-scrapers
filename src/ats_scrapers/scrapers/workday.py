@@ -639,15 +639,13 @@ class WorkdayScraper(BaseScraper):
 
             def some_left(total: int) -> bool:
                 nonlocal announced
-                if not 0 < total < len(self.known_ids | seen):
-                    return False
                 announced = total
-                return True
+                return 0 < total < len(self.known_ids | seen)
 
             await self._exhaust_query(
                 client, api, sem,
                 applied_facets={}, absorb=absorb, depth=0, recent=self._recent_cutoff(),
-                some_left=some_left if self.known_ids else None,
+                some_left=some_left,
             )
             self.listing_whole = 0 < announced <= len(seen)
 
@@ -787,14 +785,14 @@ class WorkdayScraper(BaseScraper):
         postings = first.get("jobPostings") or []
         absorb(postings)
         if not is_capped and recent is not None:
-            await self._read_recent_pages(
+            read = await self._read_recent_pages(
                 client, api, sem, applied_facets=applied_facets, total=total,
                 postings=postings, recent=recent, absorb=absorb,
             )
-            if some_left is not None and some_left(total):
-                self._extend_deadline(total)
+            if some_left is not None and some_left(total) and read < total:
+                self._extend_deadline(total - read)
                 await self._fan_out_pages(
-                    client, api, sem,
+                    client, api, sem, start=read,
                     applied_facets=applied_facets, total=total, absorb=absorb,
                 )
             return
@@ -1033,24 +1031,24 @@ class WorkdayScraper(BaseScraper):
         postings: list[dict[str, Any]],
         recent: date,
         absorb: Callable[[list[dict[str, Any]]], None],
-    ) -> None:
+    ) -> int:
         """Read an uncapped search's pages in order, its first already
         absorbed, while each lists a posting that may be from ``recent`` or
         later. Searches list their newest postings first, a few in groups
         that each start again from the newest, so the first page without one
-        ends the read."""
+        ends the read. Returns the offset of the first page not read."""
         offset = PAGE_LIMIT
         while True:
             self._extend_deadline(len(postings))
             if offset >= total or len(postings) < PAGE_LIMIT:
-                return
+                return offset
             now = datetime.now(UTC)
             if not any(_may_be_recent(posting.get("postedOn"), recent, now) for posting in postings):
-                return
+                return offset
             self._check_deadline()
             page = await self._request(client, api, sem, applied_facets=applied_facets, offset=offset)
             if page is None:
-                return
+                return offset
             postings = page.get("jobPostings") or []
             absorb(postings)
             offset += PAGE_LIMIT
@@ -1064,10 +1062,11 @@ class WorkdayScraper(BaseScraper):
         applied_facets: dict[str, list[str]],
         total: int,
         absorb,
+        start: int = PAGE_LIMIT,
     ) -> None:
-        """Fan out offsets [PAGE_LIMIT, total) under the shared semaphore."""
+        """Fan out offsets [start, total) under the shared semaphore."""
         self._check_deadline()
-        offsets = list(range(PAGE_LIMIT, total, PAGE_LIMIT))
+        offsets = list(range(start, total, PAGE_LIMIT))
 
         async def fetch_one(offset: int) -> list[dict[str, Any]]:
             self._check_deadline()
