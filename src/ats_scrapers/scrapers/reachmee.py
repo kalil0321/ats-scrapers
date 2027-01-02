@@ -18,6 +18,7 @@ and, when the employer takes applications online, the link to its form.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from datetime import UTC, datetime
@@ -66,6 +67,8 @@ _COUNTRIES = {
     "sverige": "SE", "norge": "NO", "danmark": "DK", "suomi": "FI", "tyskland": "DE",
     "island": "IS", "storbritannien": "GB", "nederländerna": "NL", "polen": "PL",
 }
+# What a list's script shows when the table has no row.
+_EMPTY_TABLE = re.compile(r'"sZeroRecords":("(?:[^"\\]|\\.)*")')
 # What a closed posting's page says instead of the posting.
 _CLOSED = re.compile(
     r"inte längre tillgänglig|no longer available|ikke lenger tilgjengelig|"
@@ -256,7 +259,7 @@ class ReachMeeScraper(BaseScraper):
         )
         if table is None:
             # With no job open, a site may print its notice in place of the table.
-            if any("jobs-none" in node.classes for node in tree.walk()):
+            if _shows_no_job(page, tree) or any("jobs-none" in node.classes for node in tree.walk()):
                 return []
             raise ScraperError(f"ReachMee ({self.board.base}) returned an unrecognized job list")
         head = next((node for node in table.walk() if node.tag == "thead"), None)
@@ -399,6 +402,21 @@ def _own_text(node: Node) -> str:
     """The text of ``node`` outside its child elements, or all of it when it has none."""
     own = " ".join(" ".join(child.split()) for child in node.children if isinstance(child, str))
     return " ".join(own.split()) or node.text()
+
+
+def _shows_no_job(page: str, tree: Node) -> bool:
+    """Whether the page's job list holds only the site's own words for an
+    empty table, which its script names in the site's language."""
+    named = _EMPTY_TABLE.search(page)
+    shown = next((node for node in tree.walk() if node.attrs.get("id") == "mainjoblist"), None)
+    if named is None or shown is None:
+        return False
+    try:
+        notice = str(json.loads(named.group(1))).strip()
+    except ValueError:
+        # A script's string can hold escapes that JSON has not (\\x27).
+        return False
+    return bool(notice) and shown.text().strip() == notice
 
 
 def _heading(tree: Node) -> Node | None:

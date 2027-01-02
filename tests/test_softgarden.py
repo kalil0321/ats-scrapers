@@ -421,6 +421,38 @@ def test_board_that_shows_fewer_jobs_than_it_lists_fails_closed(httpx_mock) -> N
         SoftgardenScraper(BOARD, include_descriptions=False).fetch()
 
 
+NO_JOBS = (
+    '<html><body><div class="job-search-panel"><div class="no-jobs">'
+    "<h2>Keine Stellenanzeigen gefunden</h2></div></div></body></html>"
+)
+
+
+def test_board_that_keeps_showing_no_job_is_asked_on_six_connections(httpx_mock, monkeypatch) -> None:
+    httpx_mock.add_response(url=BOARD_LIST, text=NO_JOBS, is_reusable=True)
+    scraper = SoftgardenScraper(BOARD)
+    opened: list[object] = []
+    make_fetcher = scraper.make_fetcher
+    monkeypatch.setattr(scraper, "make_fetcher", lambda **more: opened.append(more) or make_fetcher(**more))
+
+    assert scraper.fetch() == []
+    assert len(httpx_mock.get_requests()) == len(opened) == 6
+
+
+def test_board_with_one_server_that_shows_no_job_is_read_from_another(httpx_mock) -> None:
+    httpx_mock.add_response(url=BOARD_LIST, text=NO_JOBS)
+    httpx_mock.add_response(url=BOARD_LIST, text=NO_JOBS)
+    httpx_mock.add_response(url=BOARD_LIST, text=_board([(7, "Controller", ["Hemer"])]))
+
+    assert [job.title for job in SoftgardenScraper(BOARD, include_descriptions=False).fetch()] == ["Controller"]
+
+
+def test_board_with_neither_a_list_nor_the_notice_fails(httpx_mock) -> None:
+    httpx_mock.add_response(url=BOARD_LIST, text='<html><body><div class="job-search-panel"></div></body></html>')
+
+    with pytest.raises(ScraperError, match="did not list its jobs"):
+        SoftgardenScraper(BOARD).fetch()
+
+
 def test_board_redirecting_off_its_job_list_is_not_found(httpx_mock) -> None:
     httpx_mock.add_response(
         url=BOARD_LIST, status_code=302, headers={"Location": "https://example.com/de/vacancies"}

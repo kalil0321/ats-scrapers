@@ -383,6 +383,32 @@ def test_a_list_with_only_the_no_jobs_notice_is_an_empty_board(httpx_mock) -> No
     assert ReachMeeScraper(LIST).fetch() == []
 
 
+@pytest.mark.parametrize(("held", "empty"), [
+    ("<p class='text-muted text-center'>Det finns inga lediga tjänster att söka</p>", True),
+    ("<p class='text-muted text-center'>Ett fel har inträffat</p>", False),
+    ("<p>Det finns inga lediga tjänster att söka</p><div>Kock</div>", False),
+    ("", False),
+])
+def test_a_job_list_that_holds_only_the_words_for_an_empty_table(httpx_mock, held: str, empty: bool) -> None:
+    script = '<script>$(".jobsTableClass").dataTable({"oLanguage":{"sZeroRecords":"Det finns inga lediga tj\\u00e4nster att s\\u00f6ka","sSearch":"S"}})</script>'
+    httpx_mock.add_response(url=LIST, text=f"<html><body>{script}<div id='mainjoblist'>{held}</div></body></html>")
+
+    if empty:
+        assert ReachMeeScraper(LIST).fetch() == []
+    else:
+        with pytest.raises(ScraperError, match="unrecognized job list"):
+            ReachMeeScraper(LIST).fetch()
+
+
+def test_words_for_an_empty_table_that_are_not_json_leave_the_other_notice(httpx_mock) -> None:
+    script = '<script>x({"sZeroRecords":"Ingen\\x27 tj"})</script>'
+    httpx_mock.add_response(
+        url=LIST, text=f"<html><body>{script}<div id='mainjoblist'><p class='jobs-none'>Inga</p></div></body></html>",
+    )
+
+    assert ReachMeeScraper(LIST).fetch() == []
+
+
 def test_a_list_whose_jobs_cannot_be_read_fails(httpx_mock) -> None:
     page = _list_page([("col-1", "Tjänst")], [[_job_link("1", " ")]])
     httpx_mock.add_response(url=LIST, text=page)
