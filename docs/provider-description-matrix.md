@@ -11,7 +11,7 @@ page/rendered page rather than a structured job payload.
 | `apploi` | Yes | No | XML sitemap + HTML (JSON-LD) | HTML (JSON-LD) |
 | `amazon` | Yes | No | API | API |
 | `apple` | Yes | No | API | API |
-| `applicantstack` | Yes | Yes | HTML | HTML (JSON-LD) |
+| `applicantstack` | Yes | Yes | HTML | HTML (JSON-LD), else the page |
 | `arbetsformedlingen` | Yes | No | API | API |
 | `ashby` | Yes | No | API | API |
 | `avature` | Yes | Yes | HTML | HTML |

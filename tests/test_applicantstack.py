@@ -355,6 +355,24 @@ def test_a_renamed_board_reads_its_job_pages_again(httpx_mock) -> None:
     assert again.company == "Kansas City KCC"
 
 
+PAGE_WITHOUT_DATA = (
+    '<h4 class="sectionhead description_head">Description</h4>'
+    '<div class="listing_description show_listing_description"><p>Help <b>students</b>.</p>'
+    "<ul><li>Full-time</li></ul></div><div class='buttons'>Apply</div>"
+)
+
+
+def test_a_job_page_without_posting_data_gives_the_text_it_shows(httpx_mock) -> None:
+    known: dict[str, Job] = {}
+    _listing(httpx_mock, _board(_row()))
+    httpx_mock.add_response(url=DETAIL, text=PAGE_WITHOUT_DATA)
+
+    (job,) = ApplicantStackScraper("kckcc", known=known).fetch()
+
+    assert job.description == known[DETAIL].description == "Help students.\nFull-time"
+    assert (job.title, job.location) == ("Administrative Assistant", "Kansas City, KS")
+
+
 def test_a_job_page_without_its_description_is_not_stored(httpx_mock) -> None:
     known: dict[str, Job] = {}
     _listing(httpx_mock, _board(_row()))

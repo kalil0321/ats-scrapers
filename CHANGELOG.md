@@ -365,6 +365,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Fixed
 
+- ApplicantStack: some boards' job pages carry no schema.org data. Their jobs now
+  come with the description the page shows (602 of 8,299 jobs had none).
 - Dayforce: a posting in a language named with its script (`zh-Hans`) links to
   its page; under `en-US` that page answers 404.
 - SmartRecruiters: a posting renewed while a board's pages are read goes back
