@@ -74,6 +74,9 @@ def test_a_site_without_a_feed_takes_text_and_date_from_the_pages(httpx_mock) ->
         async def wait(self, url: str, **_: object) -> None:
             asked.append(url)
 
+        def wait_sync(self, url: str, **_: object) -> None:
+            asked.append(url)
+
     httpx_mock.add_response(url=f"{BASE}/search.json", json=[
         {"id": 2628633, "name": "Auditor"}, {"id": 7, "name": "Coffee taster"},
     ])
@@ -89,6 +92,10 @@ def test_a_site_without_a_feed_takes_text_and_date_from_the_pages(httpx_mock) ->
     # Every request waits for its turn.
     assert sorted(asked) == sorted(str(request.url) for request in httpx_mock.get_requests())
     assert len(asked) == 4
+
+    httpx_mock.add_response(url=PAGE, text=_page("live.html"))
+    PersonioScraper(BOARD, pacer=Pacer()).get_details(auditor)
+    assert asked[4:] == [PAGE]
 
 
 def test_detail_keeps_the_resolved_employer_name(httpx_mock) -> None:

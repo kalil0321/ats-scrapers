@@ -233,6 +233,8 @@ class PersonioScraper(BaseScraper):
                 raise DetailFetchError(
                     f"Personio URL does not name this posting: {url}", status_code=None, url=url
                 )
+            if self.pacer is not None:
+                self.pacer.wait_sync(url)
             response = detail_request(
                 self, url, headers=_PAGE_HEADERS, follow_redirects=False, preserve_status=True
             )
