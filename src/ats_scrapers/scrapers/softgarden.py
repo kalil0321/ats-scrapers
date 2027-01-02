@@ -48,7 +48,7 @@ _PRODUCT_LABELS = frozenset({"app", "www"})
 # ``var complete_job_id_list = jobs_selected = [7, 8];``
 _BOARD_IDS_RE = re.compile(r"var complete_job_id_list = (?:\w+ = )*\[([\d,\s]*)\]")
 _BOARD_LANGUAGE_RE = re.compile(r"/([a-z]{2})/vacancies")
-EMPTY_BOARD_READS = 5
+EMPTY_BOARD_READS = 6
 BOARD_DETAIL_CONCURRENCY = 2
 # The feed answers 400 with one of these when the domain belongs to no
 # client, or to a client whose company was removed.
@@ -211,13 +211,21 @@ class SoftgardenScraper(BaseScraper):
         return self._parse_feed(response.json())
 
     async def _fetch_board(self, host: str) -> list[Job]:
+        # A board can have a server that shows the no-jobs notice while others
+        # list its jobs, and a connection stays with one server: each read has
+        # its own, and a list found in any of them counts.
+        for _ in range(EMPTY_BOARD_READS):
+            jobs = await self._read_board(host)
+            if jobs is not None:
+                return jobs
+        return []
+
+    async def _read_board(self, host: str) -> list[Job] | None:
+        """The board's jobs, or None when it shows the no-jobs notice."""
         async with self.make_fetcher(follow_redirects=False) as fetch:
-            # A board can have a server that shows the no-jobs notice while
-            # the other ones list its jobs: a list found in any answer counts.
-            for _ in range(EMPTY_BOARD_READS):
-                page, language = await _board_page(fetch, host)
-                if not _shows_no_job(page):
-                    break
+            page, language = await _board_page(fetch, host)
+            if _shows_no_job(page):
+                return None
             jobs = self._parse_board(page, host)
             if self.include_descriptions:
                 await fill_missing(
@@ -230,8 +238,6 @@ class SoftgardenScraper(BaseScraper):
     def _parse_board(self, page: str, host: str) -> list[Job]:
         listed = _BOARD_IDS_RE.search(page)
         if listed is None:
-            if _shows_no_job(page):
-                return []
             raise ScraperError(f"Softgarden board {host} did not list its jobs")
         expected = set(re.findall(r"\d+", listed.group(1)))
         tree = parse_html(page)
