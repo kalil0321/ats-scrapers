@@ -215,6 +215,7 @@ class SuccessFactorsScraper(BaseScraper):
     """
 
     ats = ATSType.SUCCESSFACTORS
+    keeps_detail_connections = True
     # Some employers put Cloudflare in front of their site, which challenges
     # httpx but lets httpcloak through.
     fetch_escalate = True

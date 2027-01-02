@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
+import socket
 from typing import TYPE_CHECKING, Any
 
 import httpx
 
 from ats_scrapers.exceptions import DetailFetchError
-from ats_scrapers.fetch import borrowed_transport, client_options, proxy_url_from_env
+from ats_scrapers.fetch import (
+    borrowed_transport,
+    client_options,
+    kept_connections,
+    proxy_url_from_env,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection
+    from collections.abc import Callable, Collection, Iterator
 
     from ats_scrapers.models import Job
     from ats_scrapers.scrapers.base import BaseScraper
@@ -100,6 +107,60 @@ def with_known(read: Job, job: Job, *, stated: Collection[str] = ()) -> Job:
     return read.model_copy(update=missing) if missing else read
 
 
+class _LastRequest:
+    """Follows httpcore's trace for whether the last request sent went out on a
+    connection that an earlier one had opened."""
+
+    def __init__(self) -> None:
+        self._connected = False
+        self.on_kept_connection = False
+
+    def __call__(self, event: str, _info: Any) -> None:
+        if event == "connection.connect_tcp.started":
+            self._connected, self.on_kept_connection = True, False
+        elif event == "http11.send_request_headers.started":
+            self.on_kept_connection = not self._connected
+            self._connected = False
+
+
+class _LastStream(httpx.SyncByteStream):
+    """The body of the last answer on a connection, which ends with it.
+
+    The pool closes a connection that has ended instead of giving it to the next
+    request. It gets this one back in ``close``, so no other request holds it yet.
+    """
+
+    def __init__(self, stream: httpx.SyncByteStream, connection: socket.socket) -> None:
+        self._stream = stream
+        self._connection = connection
+
+    def __iter__(self) -> Iterator[bytes]:
+        yield from self._stream
+
+    def close(self) -> None:
+        with contextlib.suppress(OSError):
+            socket.socket.shutdown(self._connection, socket.SHUT_RDWR)
+        self._stream.close()
+
+
+class _KeptTransport(httpx.BaseTransport):
+    """Sends on shared connections, which a client leaves open when it closes.
+    Some sites judge a connection once: one they refuse is not used again."""
+
+    def __init__(self, transport: httpx.HTTPTransport) -> None:
+        self._transport = transport
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        response = self._transport.handle_request(request)
+        if (response.status_code < 400 or response.status_code in (404, 410)) and not is_challenge(response):
+            return response
+        network = response.extensions.get("network_stream")
+        connection = network.get_extra_info("socket") if network is not None else None
+        if connection is not None and isinstance(response.stream, httpx.SyncByteStream):
+            response.stream = _LastStream(response.stream, connection)
+        return response
+
+
 def detail_request(
     scraper: BaseScraper,
     url: str,
@@ -119,7 +180,12 @@ def detail_request(
 
     An explicit ``send`` handles the request, route and redirect policy.
     Async-only transports stay on the event loop that owns them.
+
+    Direct GETs of a scraper with ``keeps_detail_connections`` share their
+    connections. One the server closed in the meantime fails as it is used: the
+    request is then sent again on a new one.
     """
+    kept: httpx.HTTPTransport | None = None
     merged = httpx.Headers(type(scraper).default_headers or {})
     merged.update(headers or {})
     transport = scraper.transport
@@ -129,7 +195,11 @@ def detail_request(
         proxy = scraper.proxy if scraper.proxy is not None else proxy_url_from_env()
         if send is not None:
             return send(httpx.Request(method, url, headers=merged), proxy, follow_redirects)
-        options = client_options(proxy, sync=True)
+        if method == "GET" and scraper.keeps_detail_connections:
+            kept = kept_connections(proxy)
+        options = client_options(
+            proxy, sync=True, transport=None if kept is None else _KeptTransport(kept),
+        )
 
     timeout: float | httpx.Timeout = scraper.timeout
     if connect_timeout is not None:
@@ -137,17 +207,29 @@ def detail_request(
     received: list[httpx.Response] = []
     if preserve_status:
         # HTTPX parses Location even with redirects off. Each hop has its own status.
-        options["event_hooks"] = {
-            "request": [lambda _: received.clear()],
-            "response": [received.append],
-        }
-    try:
+        hooks = {"request": [lambda _: received.clear()], "response": [received.append]}
+    else:
+        hooks = {}
+
+    def ask(options: dict[str, Any], **request: Any) -> httpx.Response:
         with httpx.Client(
             timeout=timeout,
             follow_redirects=follow_redirects,
+            event_hooks=hooks,
             **options,
         ) as client:
-            return client.request(method, url, headers=merged)
+            return client.request(method, url, headers=merged, **request)
+
+    try:
+        if kept is None:
+            return ask(options)
+        last = _LastRequest()
+        try:
+            return ask(options, extensions={"trace": last})
+        except (httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError):
+            if not last.on_kept_connection:
+                raise
+            return ask(client_options(proxy, sync=True))
     except Exception as exc:
         if not preserve_status:
             raise

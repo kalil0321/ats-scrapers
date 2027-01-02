@@ -252,6 +252,9 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Changed
 
+- Frontline AppliTrack, SuccessFactors and UKG: detail reads (`get_details`)
+  without a proxy share their connections, so a page no longer waits for a new
+  one. A connection that a site refuses is not used again.
 - Every client takes the CA bundle its thread already loaded, also one made for
   a single request. Loading it took 40 to 70 ms of CPU for each posting read.
 - Apple reads its list eight pages at a time and returns one job per position,

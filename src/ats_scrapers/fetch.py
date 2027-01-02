@@ -57,6 +57,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any, Literal, Self
 from urllib.parse import urlparse
+from urllib.request import getproxies
 
 import httpx
 
@@ -137,14 +138,19 @@ _DOES_NOT_RESOLVE = "does not resolve"
 _thread_ssl = threading.local()
 
 
-def _ssl_context(trust_env: bool) -> ssl.SSLContext:
-    """The context httpx builds for a client with ``verify=True``, made once per
-    thread, CA source and key log file (``ssl`` reads ``SSLKEYLOGFILE``)."""
-    key = (
+def _ssl_settings(trust_env: bool) -> tuple[str | None, ...]:
+    """The variables an SSL context reads; ``ssl`` itself reads ``SSLKEYLOGFILE``."""
+    return (
         (os.environ.get("SSL_CERT_FILE"), os.environ.get("SSL_CERT_DIR"))
         if trust_env
         else (None, None)
     ) + (os.environ.get("SSLKEYLOGFILE"),)
+
+
+def _ssl_context(trust_env: bool) -> ssl.SSLContext:
+    """The context httpx builds for a client with ``verify=True``, made once per
+    thread, CA source and key log file."""
+    key = _ssl_settings(trust_env)
     contexts: dict[tuple[str | None, ...], ssl.SSLContext] | None = getattr(
         _thread_ssl, "contexts", None
     )
@@ -277,6 +283,41 @@ def client_options(
         if "verify" not in options:
             options["verify"] = _ssl_context(options["trust_env"])
     return options
+
+
+# Transports whose connections stay open for the next request, by process (a
+# fork must not share a socket), source address and certificate settings.
+_kept: dict[tuple[int, str | None, tuple[str | None, ...]], httpx.HTTPTransport] = {}
+# One context for every thread, as in any client that threads share: the
+# connections it opens all set the same ALPN on it.
+_kept_ssl: dict[tuple[str | None, ...], ssl.SSLContext] = {}
+_kept_lock = threading.Lock()
+# An idle connection closes after five seconds, httpx's own default.
+_KEPT_LIMITS = httpx.Limits(
+    max_connections=None, max_keepalive_connections=100, keepalive_expiry=5.0,
+)
+
+
+def kept_connections(address: str | None) -> httpx.HTTPTransport | None:
+    """The transport that direct requests from ``address`` share, for a page to
+    be read without a new connection. None through a proxy, which can give each
+    connection another address. It outlives every client: none may close it."""
+    if route_proxy(address) or (address is None and any(map(getproxies().get, ("http", "https", "all")))):
+        return None
+    local = local_address(address)
+    trust_env = address is None
+    settings = _ssl_settings(trust_env)
+    key = (os.getpid(), local, settings)
+    with _kept_lock:
+        transport = _kept.get(key)
+        if transport is None:
+            context = _kept_ssl.get(settings)
+            if context is None:
+                context = _kept_ssl[settings] = httpx.create_ssl_context(trust_env=trust_env)
+            transport = _kept[key] = httpx.HTTPTransport(
+                verify=context, trust_env=trust_env, local_address=local, limits=_KEPT_LIMITS,
+            )
+    return transport
 
 
 def cloak_options(address: str | None) -> dict[str, Any]:
