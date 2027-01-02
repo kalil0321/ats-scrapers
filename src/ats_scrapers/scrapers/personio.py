@@ -106,6 +106,11 @@ _EMPLOYMENT_TYPE_PATTERNS = {
     "part-time": "PART_TIME",
     "parttime": "PART_TIME",
 }
+# "tempo" (Portuguese, Italian) and "temps" (French) mean time, not temporary.
+_TIME_WORD = re.compile(r"\btemp[os]\b")
+_PART_TIME_SCHEDULE = re.compile(
+    r"part[\s-]?time|teilzeit|deeltijd|tiempo parcial|a tempo parcial|temps partiel"
+)
 
 
 @ScraperRegistry.register(ATSType.PERSONIO)
@@ -369,13 +374,20 @@ class PersonioScraper(BaseScraper):
             item.get("schedule"),
         ):
             if isinstance(label, str) and label.strip():
-                norm = label.strip().lower()
+                norm = _TIME_WORD.sub("", label.strip().lower())
                 for needle, mapped in _EMPLOYMENT_TYPE_PATTERNS.items():
                     if needle in norm:
                         employment_type = mapped
                         break
                 if employment_type:
                     break
+        # A permanent contract says nothing of the hours: the schedule does.
+        if (
+            employment_type == "FULL_TIME"
+            and isinstance(commitment, str)
+            and _PART_TIME_SCHEDULE.fullmatch(commitment.strip().lower())
+        ):
+            employment_type = "PART_TIME"
 
         raw: dict[str, Any] = {}
         for k in ("subcompany", "department", "office", "occupation",

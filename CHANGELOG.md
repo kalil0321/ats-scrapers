@@ -369,6 +369,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Fixed
 
+- Personio: "a tempo inteiro", "tempo determinato" and "temps plein" were read as
+  temporary work, and permanent part-time jobs as full-time.
 - NEOGOV: asked for several agencies at once, the site can answer one with the
   feed of another. Such a feed is now an error, no longer read as the agency's.
 - ApplicantStack: some boards' job pages carry no schema.org data. Their jobs now
