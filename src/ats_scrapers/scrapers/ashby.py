@@ -286,11 +286,13 @@ class AshbyScraper(BaseScraper):
         emp_type = (item.get("employmentType") or "").upper()
         employment_type = _EMPLOYMENT_TYPE_MAP.get(emp_type)
 
-        # ``isRemote`` is only set when truly remote; ``workplaceType``
-        # ("Remote" / "On-site" / "Hybrid") fills the gap. Hybrid stays
-        # None — neither flag captures it cleanly.
+        # ``isRemote`` wins; ``workplaceType`` ("Remote" / "OnSite" /
+        # "Hybrid") fills the gap. Ashby also sets ``isRemote`` on hybrid
+        # jobs, so a hybrid one is never True: it stays None.
         is_remote = item.get("isRemote") if isinstance(item.get("isRemote"), bool) else None
-        if is_remote is None:
+        if is_remote and workplace_type(item.get("workplaceType")) == "hybrid":
+            is_remote = None
+        elif is_remote is None:
             wp = item.get("workplaceType")
             if isinstance(wp, str):
                 wp_norm = wp.strip().lower().replace("-", "").replace(" ", "")
@@ -343,7 +345,7 @@ class AshbyScraper(BaseScraper):
 
         return Job(
             url=item.get("jobUrl") or item.get("applyUrl"),
-            title=item["title"],
+            title=item["title"].strip(),
             company=self.company_slug,
             ats_type=ATSType.ASHBY,
             ats_id=item["id"],
