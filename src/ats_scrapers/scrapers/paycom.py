@@ -509,6 +509,8 @@ class PaycomScraper(BaseScraper):
                     handled=_DETAIL_HANDLED,
                 )
             except ScraperError as exc:
+                # It may be the session that is refused.
+                self._detail_session = None
                 logger.warning(
                     "Retaining Paycom job %s without detail metadata after "
                     "detail failure: %s",

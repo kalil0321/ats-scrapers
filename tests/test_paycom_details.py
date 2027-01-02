@@ -260,6 +260,21 @@ def test_a_listed_job_is_read_under_the_session_of_its_listing(httpx_mock) -> No
     assert len(httpx_mock.get_requests(url=PORTAL_URL)) == 1
 
 
+def test_a_session_refused_during_a_listing_is_not_kept(httpx_mock) -> None:
+    httpx_mock.add_response(url=PORTAL_URL, text=_portal(), is_reusable=True)
+    httpx_mock.add_response(
+        url=f"{SERVICE}{SEARCH_PATH}",
+        json={"jobPostingPreviews": [{"jobId": JOB_ID, "jobTitle": "Groundskeeper"}], "jobPostingPreviewsCount": 1},
+    )
+    httpx_mock.add_response(url=DETAIL_URL, status_code=401)
+    httpx_mock.add_response(url=DETAIL_URL, json=_detail())
+    scraper = PaycomScraper(TOKEN)
+    scraper.fetch()
+
+    assert scraper.get_details(_job()).description
+    assert len(httpx_mock.get_requests(url=PORTAL_URL)) == 2
+
+
 @pytest.mark.parametrize("expires_in", [60, None])
 def test_session_near_its_end_or_without_one_is_read_again(httpx_mock, expires_in) -> None:
     httpx_mock.add_response(url=PORTAL_URL, text=_portal(expires_in=expires_in), is_reusable=True)
