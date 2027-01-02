@@ -642,3 +642,15 @@ def test_country_a_location_is_named_for_wins_over_its_address(label, postal, ex
     item = {**_job(location=label), "address": {"postalAddress": postal}}
     [place] = AshbyScraper("acme")._parse_job(item).locations
     assert (place.label, place.city, place.country_iso) == expected
+
+
+def test_hybrid_job_flagged_is_remote_by_ashby_is_not_remote() -> None:
+    # The API sets isRemote on hybrid postings too.
+    item = {**_job(), "workplaceType": "Hybrid", "isRemote": True}
+    job = AshbyScraper("acme")._parse_job(item)
+    assert job.workplace_type == "hybrid" and job.is_remote is None
+
+
+def test_title_is_trimmed() -> None:
+    job = AshbyScraper("acme")._parse_job(_job(title=" Account Executive "))
+    assert job.title == "Account Executive"

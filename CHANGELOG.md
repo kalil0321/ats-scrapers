@@ -369,6 +369,9 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Fixed
 
+- Ashby: a hybrid job is no longer `is_remote`. The API marks most of them so,
+  which 19,213 of 73,058 published jobs carried. Titles lose the spaces around
+  them (5,448 jobs).
 - NEOGOV: asked for several agencies at once, the site can answer one with the
   feed of another. Such a feed is now an error, no longer read as the agency's.
 - ApplicantStack: some boards' job pages carry no schema.org data. Their jobs now
