@@ -317,6 +317,8 @@ class PaycomScraper(BaseScraper):
         fetch: Fetcher,
     ) -> tuple[str, dict[str, str], str]:
         session = self._portal_session(await fetch.get_text(self.portal_url))
+        # Jobs described after the listing are read under the same session.
+        self._detail_session = session
         return session.service_url, session.headers, session.client_code
 
     def _portal_session(self, html_text: str) -> _Session:
