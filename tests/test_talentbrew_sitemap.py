@@ -316,6 +316,13 @@ def test_a_listed_title_stands_when_the_page_is_read(httpx_mock) -> None:
     assert TalentBrewScraper(HOST).get_details(row).title == "Row 900103"
 
 
+def test_a_code_in_place_of_the_city_leaves_the_place_to_the_page(httpx_mock) -> None:
+    page = _page(900103).replace('"addressLocality": "Austin", "addressRegion": "TX", "addressCountry": "US"', '"addressLocality": "--00001-0"')
+    httpx_mock.add_response(url=_posting_url(900103), text=page)
+    row = TalentBrewScraper(HOST)._job(_posting_url(900103), f"{HOST}:900103", "Stylist")
+    assert TalentBrewScraper(HOST).get_details(row).location == "Austin, Texas, United States"
+
+
 def test_a_country_page_that_is_gone_is_left_out_of_the_check(httpx_mock) -> None:
     canada = f"{BASE}/location/canada-jobs/4594/6251999/2"
     httpx_mock.add_response(url=ROBOTS, text=CLOSED_SEARCH)

@@ -926,7 +926,8 @@ def _posting_location(posting: dict[str, Any]) -> tuple[str | None, str | None]:
             _text(country),
         ]
         label = ", ".join(part for part in parts if part)
-        if label and label not in labels:
+        # Some employers put a store or postal code alone in place of the city.
+        if any(map(str.isalpha, label)) and label not in labels:
             labels.append(label)
         code = _text(country)
         if code and len(code) == 2 and code.isalpha():
