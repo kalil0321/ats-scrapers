@@ -7,7 +7,7 @@ import pytest
 
 from ats_scrapers.exceptions import CompanyNotFoundError, ScraperError
 from ats_scrapers.models import ATSType
-from ats_scrapers.scrapers import PaycomScraper
+from ats_scrapers.scrapers import PaycomScraper, paycom
 from ats_scrapers.scrapers.base import ScraperRegistry
 from ats_scrapers.scrapers.paycom import (
     LISTING_READS,
@@ -226,7 +226,8 @@ def test_a_job_described_later_matches_a_full_read(httpx_mock) -> None:
     assert job.model_dump(exclude={"fetched_at"}) == full.model_dump(exclude={"fetched_at"})
 
 
-def test_paginates_until_reported_count(httpx_mock) -> None:
+def test_paginates_until_reported_count(httpx_mock, monkeypatch) -> None:
+    monkeypatch.setattr(paycom, "PAGE_SIZE", 100)
     first_page = [_preview(index) for index in range(1, 101)]
     final_page = [_preview(101)]
     httpx_mock.add_response(url=PORTAL_URL, text=_bootstrap())
@@ -281,7 +282,8 @@ def test_jobs_listed_beyond_the_count_are_kept(httpx_mock) -> None:
     assert len(httpx_mock.get_requests(url=SEARCH_URL)) == 1
 
 
-def test_full_page_at_the_count_reads_the_next_page(httpx_mock) -> None:
+def test_full_page_at_the_count_reads_the_next_page(httpx_mock, monkeypatch) -> None:
+    monkeypatch.setattr(paycom, "PAGE_SIZE", 100)
     httpx_mock.add_response(url=PORTAL_URL, text=_bootstrap())
     httpx_mock.add_response(
         url=SEARCH_URL,
@@ -297,7 +299,8 @@ def test_full_page_at_the_count_reads_the_next_page(httpx_mock) -> None:
     assert len({job.ats_id for job in jobs}) == len(jobs) == 102
 
 
-def test_full_page_repeated_past_the_count_ends_the_read(httpx_mock) -> None:
+def test_full_page_repeated_past_the_count_ends_the_read(httpx_mock, monkeypatch) -> None:
+    monkeypatch.setattr(paycom, "PAGE_SIZE", 100)
     first_page = [_preview(index) for index in range(1, 101)]
     httpx_mock.add_response(url=PORTAL_URL, text=_bootstrap())
     httpx_mock.add_response(
