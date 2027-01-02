@@ -11,7 +11,7 @@ from ats_scrapers.fetch import Fetcher
 from ats_scrapers.models import ATSType
 from ats_scrapers.scrapers import WinTalentScraper
 from ats_scrapers.scrapers.base import ScraperRegistry
-from ats_scrapers.scrapers.wintalent import LISTING_PASSES
+from ats_scrapers.scrapers.wintalent import LEGACY_RECRUIT_TYPES, LISTING_PASSES
 
 HOST = "dfmc.hotjob.cn"
 SUITE = "SU61d501d92f9d24431f65f608"
@@ -149,11 +149,12 @@ def _legacy_html(
     *,
     total: int | None = None,
     company: str = "中国信通院招聘官网",
+    recruit_type: str = "",
 ) -> str:
     rendered = "".join(
         f"""
         <tr>
-          <td><a title="{title}" href="/wt/caict/web/index/webPosition210!getOnePosition?postIdEnc={post_id}&amp;recruitType=&amp;brandCode=1">{title}</a></td>
+          <td><a title="{title}" href="/wt/caict/web/index/webPosition210!getOnePosition?postIdEnc={post_id}&amp;recruitType={recruit_type}&amp;brandCode=1">{title}</a></td>
           <td>{department}</td>
           <td>1</td>
           <td>{location}</td>
@@ -178,6 +179,36 @@ def _legacy_html(
         </body>
       </html>
     """
+
+
+def _legacy_list_url(page: int = 1, size: int = 1000, recruit_type: str | None = None) -> str:
+    url = f"{LEGACY_LIST_URL}?pc.currentPage={page}&pc.rowSize={size}"
+    return url if recruit_type is None else f"{url}&recruitType={recruit_type}"
+
+
+def _mock_legacy_types(httpx_mock, totals: dict[str, int] | None = None) -> None:
+    """The one-row probe of each recruit type: ``totals`` by type, zero for the others."""
+    for recruit_type in LEGACY_RECRUIT_TYPES:
+        total = (totals or {}).get(recruit_type, 0)
+        httpx_mock.add_response(
+            url=_legacy_list_url(size=1, recruit_type=recruit_type),
+            text=_legacy_html([], total=total),
+        )
+
+
+LEGACY_ROW = ("c3e9b1bc3e10c241", "综合管理专员", "无线电研究中心", "北京市", "2026-07-29")
+LEGACY_JOB_PAGE = """
+  <html><body>
+    <div class="position_content">
+      <div class="position_content_title">工作内容/职位描述：</div>
+      <p>1、负责综合管理工作。<br>2、协助部门日常运营。</p>
+      <div class="position_content_title2">任职要求：</div>
+      <p>1、本科及以上学历。</p>
+      <div class="buttons_div"><a class="button1">立即申请</a></div>
+    </div>
+  </body></html>
+"""
+LEGACY_CLOSED_PAGE = "<html><body><div>操作提示</div><div>该职位招聘已经关闭，请关注其他职位，谢谢!</div></body></html>"
 
 
 def test_registry_resolves_wintalent() -> None:
@@ -1002,6 +1033,7 @@ def test_fetches_legacy_server_rendered_jobs(httpx_mock) -> None:
             ]
         ),
     )
+    _mock_legacy_types(httpx_mock)
 
     jobs = WinTalentScraper(
         LEGACY_PORTAL,
@@ -1098,6 +1130,60 @@ def test_legacy_listing_without_jobs_and_a_total_of_zero_is_empty(
     )
 
     assert WinTalentScraper(LEGACY_PORTAL).fetch() == []
+
+
+def test_legacy_jobs_take_the_link_of_their_recruit_type_and_its_text(httpx_mock) -> None:
+    other = ("100da3e3a26ab97f", "数字化转型研究员", "技术与标准研究所", "北京市", "2026-07-27")
+    only_typed = ("aa11bb22cc33dd44", "实习生", "技术与标准研究所", "北京市", "2026-07-26")
+    httpx_mock.add_response(url=_legacy_list_url(), text=_legacy_html([LEGACY_ROW, other]))
+    # Type 3 is not filtered on: it lists every job, as the default list does.
+    _mock_legacy_types(httpx_mock, {"1": 1, "2": 2, "3": 3})
+    httpx_mock.add_response(url=_legacy_list_url(recruit_type="1"), text=_legacy_html([LEGACY_ROW], recruit_type="1"))
+    httpx_mock.add_response(
+        url=_legacy_list_url(recruit_type="2"), text=_legacy_html([LEGACY_ROW, only_typed], recruit_type="2"))
+    httpx_mock.add_response(
+        url=f"https://www.hotjob.cn/wt/caict/web/index/webPosition210!getOnePosition?postIdEnc={LEGACY_ROW[0]}"
+            "&recruitType=1&brandCode=1",
+        text=LEGACY_JOB_PAGE,
+    )
+    httpx_mock.add_response(
+        url="https://www.hotjob.cn/wt/caict/web/index/webPosition210!getOnePosition?postIdEnc=aa11bb22cc33dd44"
+            "&recruitType=2&brandCode=1",
+        text=LEGACY_CLOSED_PAGE,
+    )
+
+    jobs = {str(job.ats_id).rsplit(":", 1)[1]: job for job in WinTalentScraper(LEGACY_PORTAL).fetch()}
+
+    # The default list's link opens no page: that job keeps it, without a text and without a request.
+    assert set(jobs) == {LEGACY_ROW[0], other[0]}
+    assert "recruitType=1" in str(jobs[LEGACY_ROW[0]].url)
+    assert jobs[LEGACY_ROW[0]].raw["recruit_type"] == "1"
+    assert jobs[LEGACY_ROW[0]].description == (
+        "工作内容/职位描述\n1、负责综合管理工作。\n2、协助部门日常运营。\n\n任职要求\n1、本科及以上学历。"
+    )
+    assert jobs[other[0]].raw["recruit_type"] is None
+    assert jobs[other[0]].description is None
+
+
+def test_a_legacy_job_listed_only_under_its_recruit_type_is_read(httpx_mock) -> None:
+    only_typed = ("aa11bb22cc33dd44", "实习生", "技术与标准研究所", "北京市", "2026-07-26")
+    httpx_mock.add_response(url=_legacy_list_url(), text=_legacy_html([LEGACY_ROW]))
+    _mock_legacy_types(httpx_mock, {"2": 1, "4": 2})
+    httpx_mock.add_response(url=_legacy_list_url(recruit_type="2"), text=_legacy_html([only_typed], recruit_type="2"))
+
+    jobs = WinTalentScraper(LEGACY_PORTAL, include_descriptions=False).fetch()
+
+    assert [str(job.ats_id).rsplit(":", 1)[1] for job in jobs] == [LEGACY_ROW[0], only_typed[0]]
+    assert jobs[1].raw["recruit_type"] == "2"
+
+
+def test_a_legacy_list_that_links_another_recruit_type_fails_closed(httpx_mock) -> None:
+    httpx_mock.add_response(url=_legacy_list_url(), text=_legacy_html([LEGACY_ROW, ("100da3e3a26ab97f", *LEGACY_ROW[1:])]))
+    _mock_legacy_types(httpx_mock, {"1": 1})
+    httpx_mock.add_response(url=_legacy_list_url(recruit_type="1"), text=_legacy_html([LEGACY_ROW], recruit_type=""))
+
+    with pytest.raises(ScraperError, match="with another recruit type"):
+        WinTalentScraper(LEGACY_PORTAL, include_descriptions=False).fetch()
 
 
 @pytest.mark.parametrize(

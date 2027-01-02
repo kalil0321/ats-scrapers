@@ -41,8 +41,15 @@ LISTING_PASSES = 3
 # The answer of a job page whose posting is closed while the list still
 # shows it: "该职位招聘已经关闭，请关注其他职位，谢谢!".
 _CLOSED_POSTING_STATE = "1017"
+# A legacy job page's answer for the same, and for a link without its recruit type.
+_LEGACY_CLOSED = "该职位招聘已经关闭"
 DESCRIPTION_CONCURRENCY = 4
 LEGACY_PAGE_SIZE = 1_000
+# A legacy job page opens only with a recruit type that lists the job; the
+# default list's links carry none and answer that the posting is closed. A
+# legacy portal names no recruit types, so these are probed. One that the
+# portal does not filter on lists every job, like the default list.
+LEGACY_RECRUIT_TYPES = tuple(str(number) for number in range(1, 9))
 MAX_PAGES = 10_000
 
 _HOTJOB_HOST_RE = re.compile(
@@ -293,12 +300,15 @@ class WinTalentScraper(BaseScraper):
     def get_description(self, job: Job) -> str | None:
         if job.description:
             return job.description
-        if not job.raw or job.raw.get("variant") != "modern":
+        variant = job.raw.get("variant") if job.raw else None
+        if variant not in ("modern", "legacy"):
             return None
 
         async def run() -> str | None:
             async with self.make_fetcher() as fetch:
                 try:
+                    if variant == "legacy":
+                        return await self._fetch_legacy_description(fetch, job)
                     return await self._fetch_modern_description(fetch, job)
                 except _PostingClosedError:
                     return None
@@ -365,7 +375,7 @@ class WinTalentScraper(BaseScraper):
                 seen,
             )
         if self.include_descriptions:
-            await self._hydrate_modern_descriptions(fetch, jobs)
+            await self._hydrate_descriptions(fetch, jobs)
         return jobs
 
     async def _fetch_modern_recruit_type(
@@ -789,7 +799,7 @@ class WinTalentScraper(BaseScraper):
             ("任职要求", data.get("serviceCondition")),
         )
 
-    async def _hydrate_modern_descriptions(
+    async def _hydrate_descriptions(
         self,
         fetch: Fetcher,
         jobs: list[Job],
@@ -800,9 +810,10 @@ class WinTalentScraper(BaseScraper):
         async def hydrate(job: Job) -> None:
             async with semaphore:
                 try:
-                    description = await self._fetch_modern_description(
-                        fetch,
-                        job,
+                    description = await (
+                        self._fetch_legacy_description(fetch, job)
+                        if (job.raw or {}).get("variant") == "legacy"
+                        else self._fetch_modern_description(fetch, job)
                     )
                 except _PostingClosedError:
                     closed.add(str(job.ats_id))
@@ -824,26 +835,83 @@ class WinTalentScraper(BaseScraper):
             jobs[:] = [job for job in jobs if str(job.ats_id) not in closed]
 
     async def _fetch_legacy(self, fetch: Fetcher) -> list[Job]:
+        jobs = await self._read_legacy_list(fetch, None)
+        if not jobs:
+            return jobs
+        listed = {str(job.ats_id): job for job in jobs}
+        for ats_id, typed in (await self._legacy_typed_jobs(fetch, len(jobs))).items():
+            if (job := listed.get(ats_id)) is None:
+                # Listed under its recruit type only, not in the default list.
+                jobs.append(typed)
+                continue
+            job.url = typed.url
+            job.apply_url = typed.apply_url
+            job.raw = {**(job.raw or {}), "recruit_type": (typed.raw or {}).get("recruit_type")}
+        if self.include_descriptions:
+            await self._hydrate_descriptions(fetch, jobs)
+        return jobs
+
+    async def _legacy_typed_jobs(
+        self, fetch: Fetcher, listed: int
+    ) -> dict[str, Job]:
+        """The jobs of each recruit type the portal filters on, by ``ats_id``:
+        their links open the job's page. A type that lists as many jobs as
+        the portal lists in all is not filtered on and is left out."""
+        totals: dict[str, int] = {}
+        for recruit_type in LEGACY_RECRUIT_TYPES:
+            html = await self._legacy_page(fetch, 1, 1, recruit_type)
+            totals[recruit_type] = _legacy_total(
+                bs4_soup(html, scraper="WinTalent"), portal=self.portal_url
+            )
+        most = max(totals.values(), default=0)
+        bound = most if most > listed else listed
+        found: dict[str, Job] = {}
+        for recruit_type, total in totals.items():
+            if not 0 < total < bound:
+                continue
+            for job in await self._read_legacy_list(fetch, recruit_type):
+                found.setdefault(str(job.ats_id), job)
+        return found
+
+    async def _legacy_page(
+        self,
+        fetch: Fetcher,
+        page: int,
+        size: int,
+        recruit_type: str | None,
+    ) -> str:
+        params: dict[str, Any] = {"pc.currentPage": page, "pc.rowSize": size}
+        if recruit_type is not None:
+            params["recruitType"] = recruit_type
+        return await fetch.get_text(
+            f"{self.portal_url}/web/index/webPosition210!getPostListByConditionShowPic",
+            params=params,
+            headers={
+                "Accept": "text/html,application/xhtml+xml",
+                "Referer": f"{self.portal_url}/web/index",
+            },
+        )
+
+    async def _read_legacy_list(
+        self, fetch: Fetcher, recruit_type: str | None
+    ) -> list[Job]:
         assert self.legacy_tenant is not None
         endpoint = (
             f"{self.portal_url}/web/index/"
             "webPosition210!getPostListByConditionShowPic"
+        )
+        listing = (
+            self.portal_url
+            if recruit_type is None
+            else f"{self.portal_url} recruit_type={recruit_type}"
         )
         jobs: list[Job] = []
         seen: set[str] = set()
         expected_total: int | None = None
         total_pages = 1
         for page in range(1, MAX_PAGES + 1):
-            html = await fetch.get_text(
-                endpoint,
-                params={
-                    "pc.currentPage": page,
-                    "pc.rowSize": LEGACY_PAGE_SIZE,
-                },
-                headers={
-                    "Accept": "text/html,application/xhtml+xml",
-                    "Referer": f"{self.portal_url}/web/index",
-                },
+            html = await self._legacy_page(
+                fetch, page, LEGACY_PAGE_SIZE, recruit_type
             )
             page_jobs, page_total, page_company = _parse_legacy_page(
                 html,
@@ -870,18 +938,18 @@ class WinTalentScraper(BaseScraper):
                 if expected_total == 0:
                     if page_jobs:
                         raise ScraperError(
-                            f"WinTalent legacy ({self.portal_url}) lists "
+                            f"WinTalent legacy ({listing}) lists "
                             f"{len(page_jobs)} jobs with a total of zero"
                         )
                     return []
             elif page_total != expected_total:
                 raise ScraperError(
-                    f"WinTalent legacy ({self.portal_url}) total changed "
+                    f"WinTalent legacy ({listing}) total changed "
                     "while paginating"
                 )
             if not page_jobs:
                 raise ScraperError(
-                    f"WinTalent legacy ({self.portal_url}) pagination "
+                    f"WinTalent legacy ({listing}) pagination "
                     f"stopped at page {page} of {total_pages}"
                 )
             new_count = 0
@@ -889,26 +957,46 @@ class WinTalentScraper(BaseScraper):
                 if job.ats_id in seen:
                     continue
                 seen.add(str(job.ats_id))
+                if recruit_type is not None and (job.raw or {}).get("recruit_type") != recruit_type:
+                    raise ScraperError(
+                        f"WinTalent legacy ({listing}) links job "
+                        f"{job.ats_id} with another recruit type"
+                    )
                 jobs.append(job)
                 new_count += 1
             if new_count == 0 and len(jobs) < expected_total:
                 raise ScraperError(
-                    f"WinTalent legacy ({self.portal_url}) repeated "
+                    f"WinTalent legacy ({listing}) repeated "
                     f"page {page} without new job IDs"
                 )
             if page >= total_pages:
                 break
         else:
             raise ScraperError(
-                f"WinTalent legacy ({self.portal_url}) reached the "
+                f"WinTalent legacy ({listing}) reached the "
                 f"{MAX_PAGES}-page safety cap"
             )
         if expected_total is not None and len(jobs) != expected_total:
             raise ScraperError(
-                f"WinTalent legacy ({self.portal_url}) expected "
+                f"WinTalent legacy ({listing}) expected "
                 f"{expected_total} jobs, parsed {len(jobs)}"
             )
         return jobs
+
+    async def _fetch_legacy_description(
+        self, fetch: Fetcher, job: Job
+    ) -> str | None:
+        if not (job.raw or {}).get("recruit_type"):
+            # A link without a recruit type only answers that the posting is closed.
+            return None
+        html = await fetch.get_text(
+            str(job.url),
+            headers={
+                "Accept": "text/html,application/xhtml+xml",
+                "Referer": f"{self.portal_url}/web/index",
+            },
+        )
+        return _legacy_description(html, job=str(job.ats_id))
 
 
 def _new_cache_bust() -> str:
@@ -928,6 +1016,35 @@ def _modern_data(payload: object, *, provider: str) -> dict[str, Any]:
     return data
 
 
+def _legacy_total(soup: Any, *, portal: str) -> int:
+    text = soup.get_text(" ", strip=True)
+    total_match = _LEGACY_TOTAL_RE.search(text)
+    if total_match is None:
+        raise ScraperError(
+            f"WinTalent legacy ({portal}) listing has no total count"
+        )
+    return int(total_match.group(1).replace(",", ""))
+
+
+def _legacy_description(html: str, *, job: str) -> str | None:
+    """The sections of a legacy job page: each heading of its content with
+    the paragraph that follows it."""
+    soup = bs4_soup(html, scraper="WinTalent")
+    content = soup.select_one("div.position_content")
+    if content is None:
+        if _LEGACY_CLOSED in soup.get_text(" ", strip=True):
+            raise _PostingClosedError
+        raise ScraperError(f"WinTalent legacy job {job} page has no posting")
+    sections: list[tuple[str, object]] = []
+    for heading in content.select("div[class^='position_content_title']"):
+        body = heading.find_next_sibling()
+        if body is None or body.name != "p":
+            continue
+        title = _clean_text(heading.get_text(" ", strip=True)) or ""
+        sections.append((title.rstrip("：:"), body.decode_contents()))
+    return _join_sections(*sections)
+
+
 def _parse_legacy_page(
     html: str,
     *,
@@ -936,13 +1053,7 @@ def _parse_legacy_page(
     fallback_company: str,
 ) -> tuple[list[Job], int, str | None]:
     soup = bs4_soup(html, scraper="WinTalent")
-    text = soup.get_text(" ", strip=True)
-    total_match = _LEGACY_TOTAL_RE.search(text)
-    if total_match is None:
-        raise ScraperError(
-            f"WinTalent legacy ({portal}) listing has no total count"
-        )
-    total = int(total_match.group(1).replace(",", ""))
+    total = _legacy_total(soup, portal=portal)
     title = _clean_text(soup.title.get_text(" ", strip=True)) if soup.title else None
     page_company = _clean_legacy_company(title)
     company = fallback_company or page_company or portal
@@ -999,6 +1110,7 @@ def _parse_legacy_page(
                     "variant": "legacy",
                     "portal_url": portal,
                     "post_id_enc": post_id,
+                    "recruit_type": _clean_text(query.get("recruitType", [None])[0]),
                     "head_count": fields.get("招聘人数"),
                     "fields": fields,
                 },
