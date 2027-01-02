@@ -85,17 +85,20 @@ def test_stated_fields_replace_old_values_and_omissions_keep_them(httpx_mock) ->
     data = _answer("live.json")
     opening = data["result"]["jobOpening"]
     del opening["description"], opening["datePosted"], opening["departmentLabel"]
-    opening.update(locationType=False, employmentStatusLabel="Other", compensation=None)
+    opening.update(
+        locationType=False, employmentStatusLabel="Other", compensation=None, minimumExperience="Mid-level",
+    )
     httpx_mock.add_response(url=f"{PAGE}/detail", json=data)
     job = _job(
         employment_type="CONTRACT", description="Listed.", department="Finance",
         location="Winnipeg, Manitoba, Canada", country_iso="CA", posted_at=datetime(2026, 1, 1),
         salary_summary="EUR 50000", salary_currency="EUR", salary_min=50000,
-        is_remote=True, workplace_type="remote",
+        is_remote=True, workplace_type="remote", raw={"own": 1},
     )
 
     read = BambooHRScraper(BOARD).get_details(job)
 
+    assert (read.raw, job.raw) == ({"own": 1, "minimumExperience": "Mid-level"}, {"own": 1})
     assert read.is_remote is False
     assert read.workplace_type is None
     assert read.employment_type is None

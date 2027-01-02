@@ -251,6 +251,7 @@ class BambooHRScraper(BaseScraper):
             ats_type=self.ats,
             ats_id=job_id,
             fetched_at=datetime.now(UTC),
+            raw=dict(job.raw) if job.raw else None,
         )
         _apply_opening_to_job(read, opening)
         attendance = str(opening.get("locationType")).strip().lower()
