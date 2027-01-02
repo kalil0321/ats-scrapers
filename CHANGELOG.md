@@ -341,6 +341,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Fixed
 
+- Factorial portals on `factorial.fr`, `factorial.it` and `factorial.mx` are
+  read.
 - Dayforce descriptions are no longer empty or cut when a page holds images
   given as data or a style on every word: both are removed before the limit of
   25,000 characters applies.

@@ -155,7 +155,10 @@ def _read(page: str, host: str = "ontime.factorial.es") -> Job:
     return job
 
 
-@pytest.mark.parametrize("host", ["ontime.factorial.es", "ontime.eu4.factorial.es", "ontime.factorialhr.com.br"])
+@pytest.mark.parametrize("host", [
+    "ontime.factorial.es", "ontime.eu4.factorial.es", "ontime.factorialhr.com.br",
+    "ontime.factorial.fr", "ontime.eu4.factorial.it", "ontime.factorial.mx",
+])
 def test_a_portal_on_a_country_domain_is_read(host: str) -> None:
     job = _read(_posting(contract="Indefinido", hours="Jornada completa", place="Reus, Cataluña, España"), host)
     assert str(job.url) == f"https://{host}/job_posting/inside-sales-executive-295763"
