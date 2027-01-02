@@ -133,6 +133,7 @@ RESOLVES = [
         "cardiffuniweb",
     ),
     ("https://4rooks.factorial.com", ATSType.FACTORIAL, "4rooks"),
+    ("https://axitea.factorial.it", ATSType.FACTORIAL, "axitea"),
     (
         "https://aebgroup.eu4.factorialhr.com/job_posting/future-opportunities-chile-243314",
         ATSType.FACTORIAL,
