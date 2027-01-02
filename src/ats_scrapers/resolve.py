@@ -45,7 +45,7 @@ _LEVER_SLUG_RE = re.compile(r"[a-z0-9][a-z0-9._&\-]*", re.IGNORECASE)
 _LEVER_REGIONS = {"jobs.lever.co": "us", "jobs.eu.lever.co": "eu"}
 _DNS_LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.IGNORECASE)
 _COMEET_HOSTS = frozenset({"www.comeet.com", "comeet.com", "www.comeet.co", "comeet.co"})
-_COMEET_COMPANY_RE = re.compile(r"[a-z0-9](?:[a-z0-9_-]{0,98}[a-z0-9])?")
+_COMEET_COMPANY_RE = re.compile(r"[a-z0-9](?:[a-z0-9._-]{0,98}[a-z0-9])?")
 _COMEET_UID_RE = re.compile(r"[0-9A-F]{2}\.[0-9A-F]{3}")
 # A CATS portal page: /careers/{portal number}, then "-Name" or "/jobs/...".
 _CATSONE_PORTAL_PATH_RE = re.compile(r"^/careers/(\d{1,12})(?:[-/]|$)")

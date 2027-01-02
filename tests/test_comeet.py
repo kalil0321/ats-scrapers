@@ -59,6 +59,9 @@ def test_registry_and_addresses_resolve_comeet() -> None:
     resolved = resolve_careers_url("https://www.comeet.co/jobs/EconergyTech/88.00d/technical-asset-manager/0D.F64")
     assert resolved is not None
     assert (resolved.ats, resolved.slug) == (ATSType.COMEET, "econergytech/88.00D")
+    resolved = resolve_careers_url("https://www.comeet.com/jobs/geoedge.com/82.00A")
+    assert resolved is not None
+    assert resolved.slug == ComeetScraper(resolved.slug).company_slug == "geoedge.com/82.00A"
     for url in ("https://www.comeet.com/", "https://www.comeet.com/jobs/acme", "https://www.comeet.com/resources/x"):
         assert resolve_careers_url(url) is None
 

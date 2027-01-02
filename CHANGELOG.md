@@ -255,6 +255,7 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Changed
 
+- Comeet: company names with a dot are read (`geoedge.com/82.00A`).
 - CareerPlug: `CareerPlugScraper(slug, include_descriptions=False).fetch()` reads
   a site with a single job from its home page, not from the posting page its list
   redirects to, which the site allows 150 times per five minutes. Such a job then
