@@ -6,7 +6,9 @@ www.dayforcehcm.com is not used: its robots.txt disallows every path.
 
 The search gives a posting's main text without the header and footer its page
 shows, so a listed job carries no description: ``get_description`` reads the
-whole text from the job page. A site its tenant turned off still answers the
+whole text from the posting's JSON, or from its page when this scraper did not
+list the board or the JSON is not of a posting the site shows. Only the page
+tells that a posting closed. A site its tenant turned off still answers the
 search, but each of its job and apply pages redirects to ``disabledSite``: it
 lists no job.
 """
@@ -136,6 +138,8 @@ class DayforceScraper(BaseScraper):
             if isinstance(company_name, str) and company_name.strip()
             else None
         )
+        # The number of the board in the address of a posting's JSON, once listed.
+        self._board_id: int | None = None
 
     async def afetch(self) -> list[Job]:
         async with self.make_fetcher() as fetch:
@@ -157,14 +161,15 @@ class DayforceScraper(BaseScraper):
         ]
 
     def get_details(self, job: Job) -> Job:
-        """Read ``job``'s page on the career site and return a filled copy;
+        """Read ``job``'s posting on the career site and return a filled copy;
         never mutates ``job``.
 
         Raises :class:`PostingClosedError` when the page says the posting is
         deleted, closed, inactive or expired, and :class:`DetailFetchError` on
-        any other failed request or a page without the posting. One request,
-        and the redirect to the posting's own locale when the url names
-        another; no retry.
+        any other failed request or a page without the posting. One request for
+        a posting of the board this scraper listed, else the page's, and the
+        redirect to the posting's own locale when the url names another; no
+        retry.
         """
         return self._read_posting(job)
 
@@ -177,9 +182,12 @@ class DayforceScraper(BaseScraper):
             return None
 
     def _read_posting(self, job: Job) -> Job:
-        """GET one job page, following its redirect to the posting's own
-        locale, and return ``job``'s copy filled from it."""
+        """Return ``job``'s copy filled from the posting's JSON, else from its
+        page, following the redirect to the posting's own locale."""
         reference, url = self._posting_address(job)
+        if (data := self._posting_json(reference, url)) is not None:
+            with contextlib.suppress(TypeError, ValueError):  # ValidationError included
+                return _filled(job, data)
         try:
             response = detail_request(self, url)
         except httpx.HTTPError as exc:
@@ -215,13 +223,38 @@ class DayforceScraper(BaseScraper):
             raise PostingClosedError(
                 f"Dayforce posting {url} expired on {expiry.isoformat()}"
             )
-        read = job.model_copy(deep=True)
         try:
-            _apply_posting(read, data, title)
+            return _filled(job, data)
         except (TypeError, ValueError) as exc:  # ValidationError included
             raise response_error("Dayforce", url, response, reason="a malformed posting") from exc
-        read.fetched_at = datetime.now(UTC)
-        return read
+
+    def _posting_json(self, reference: str, url: str) -> dict[str, Any] | None:
+        """The posting's JSON, a twentieth of its page's size, when it is of a
+        posting the site shows; None leaves the answer to the page."""
+        segments = [segment for segment in urlparse(url).path.split("/") if segment]
+        # The address needs the posting's own language: another one answers 404.
+        if self._board_id is None or len(segments) != 5 or segments[1:3] != [self.tenant, self.board]:
+            return None
+        try:
+            response = detail_request(
+                self,
+                f"https://{CAREERS_HOST}/api/geo/{self.tenant}/jobposting/{self.tenant}"
+                f"/{segments[0]}/{self._board_id}/{reference}",
+            )
+            data = response.json() if response.status_code == 200 else None
+        except (httpx.HTTPError, ValueError):
+            return None
+        if (
+            not isinstance(data, dict)
+            or _string(data.get("jobPostingId")) != reference
+            or not _string(data.get("jobTitle"))
+            # A posting of another type has no page.
+            or data.get("postingType") != 0
+            or data.get("postingStatus") != _POSTED
+        ):
+            return None
+        expiry = _parse_date(data.get("postingExpiryTimestampUTC"))
+        return None if expiry is not None and expiry < datetime.now(UTC) else data
 
     def _posting_address(self, job: Job) -> tuple[str, str]:
         """The posting's reference and the page to read: the job's own url
@@ -272,6 +305,9 @@ class DayforceScraper(BaseScraper):
         self.site_off = context.get("isDisabled") is True
         if self.site_off:
             return []
+        board_id = context.get("jobBoardId")
+        if isinstance(board_id, int) and not isinstance(board_id, bool):
+            self._board_id = board_id
         company = _string(context.get("candidateCorrespondenceClientName"))
         token = (await fetch.get_json(f"{site}/api/auth/csrf")).get("csrfToken")
         if not isinstance(token, str) or not token:
@@ -412,6 +448,13 @@ def _page_posting(page: str) -> dict[str, Any] | None:
     page_props = props.get("pageProps") if isinstance(props, dict) else None
     posting = page_props.get("jobData") if isinstance(page_props, dict) else None
     return posting if isinstance(posting, dict) else None
+
+
+def _filled(job: Job, data: dict[str, Any]) -> Job:
+    read = job.model_copy(deep=True)
+    _apply_posting(read, data, _required_string(data, "jobTitle"))
+    read.fetched_at = datetime.now(UTC)
+    return read
 
 
 def _apply_posting(job: Job, data: dict[str, Any], title: str) -> None:

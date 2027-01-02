@@ -261,6 +261,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
   with all its places and their country. A posting is read from its JSON: its
   text gains the responsibilities and the pay section, and the job its pay
   range. Evergreen roles no longer carry the time of the read as their date.
+- Dayforce: a listed job's text is read from the posting's JSON, a twentieth of
+  its page's size. Anything but a posting the site shows is left to its page.
 - Greenhouse, Manatal and SmartRecruiters: the pay the source states in its JSON
   fills the salary fields. Greenhouse's pay ranges are also kept one by one in
   `compensation_components`, on-target earnings and rates per visit apart from
