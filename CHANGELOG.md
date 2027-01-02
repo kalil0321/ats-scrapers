@@ -369,6 +369,9 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Fixed
 
+- Lever: a description now ends with the posting's salary note and closing
+  section, which were left out. Monthly, weekly and daily pay has its
+  `salary_period`, and "Temps plein" is no longer read as temporary.
 - NEOGOV: asked for several agencies at once, the site can answer one with the
   feed of another. Such a feed is now an error, no longer read as the agency's.
 - ApplicantStack: some boards' job pages carry no schema.org data. Their jobs now

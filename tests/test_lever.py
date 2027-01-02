@@ -336,3 +336,29 @@ def test_explicit_workplace_type(source, expected) -> None:
     item = {**_job(), "workplaceType": source, "categories": {"location": "Office"}}
     job = LeverScraper("acme")._parse_job(item)
     assert job.workplace_type == expected
+
+
+def test_description_keeps_the_salary_note_and_the_closing_section() -> None:
+    item = {**_job(), "description": "<p>Intro</p>",
+            "lists": [{"text": "Role", "content": "<li>Build</li>"}],
+            "salaryDescription": "<p>Plus bonus</p>", "additional": "<p>Benefits</p>"}
+    description = LeverScraper("acme")._parse_job(item).description
+    assert description.index("Build") < description.index("Plus bonus")
+    assert description.index("Plus bonus") < description.index("Benefits")
+
+
+@pytest.mark.parametrize(("interval", "period"), [("per-month-salary", "MONTH"),
+                                                  ("per-week-salary", "WEEK"),
+                                                  ("per-day-wage", "DAY")])
+def test_salary_period(interval, period) -> None:
+    item = {**_job(), "salaryRange": {"min": 1, "max": 2, "interval": interval}}
+    assert LeverScraper("acme")._parse_job(item).salary_period == period
+
+
+@pytest.mark.parametrize(("commitment", "expected"), [
+    ("Temps plein- Permanent", "FULL_TIME"), ("CDI - Temps complet", "FULL_TIME"),
+    ("Temps partiel- Permanent", "PART_TIME"), ("Temp", "TEMPORARY"),
+])
+def test_french_hours_are_not_temporary(commitment, expected) -> None:
+    item = {**_job(), "categories": {"commitment": commitment}}
+    assert LeverScraper("acme")._parse_job(item).employment_type == expected
