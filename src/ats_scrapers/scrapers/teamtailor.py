@@ -106,8 +106,10 @@ class TeamtailorScraper(BaseScraper):
             self._company = site.hostname or self.company_slug
         else:
             # Teamtailor serves names that end in a dash (acme-.teamtailor.com).
-            name = require_host_label(slug.rstrip("-"), provider="TeamtailorScraper")
-            self.company_slug = name + "-" * (len(slug) - len(slug.rstrip("-")))
+            require_host_label(
+                re.sub(r"(?<=.)-+$", lambda dashes: "x" * len(dashes[0]), slug), provider="TeamtailorScraper",
+            )
+            self.company_slug = slug
             self._feed_url = RSS_TEMPLATE.format(slug=self.company_slug)
             self._company = self.company_slug
 

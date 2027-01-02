@@ -152,7 +152,7 @@ def test_a_name_that_ends_in_a_dash_is_read(httpx_mock) -> None:
     assert len(TeamtailorScraper("acme-").fetch()) == 1
 
 
-@pytest.mark.parametrize("name", ["-", "-acme", "acme-.evil"])
+@pytest.mark.parametrize("name", ["-", "-acme", "acme-.evil", "a" * 63 + "-"])
 def test_a_name_that_is_no_host_label_is_refused(name: str) -> None:
     with pytest.raises(ScraperError):
         TeamtailorScraper(name)
