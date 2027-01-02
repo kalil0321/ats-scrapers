@@ -70,7 +70,7 @@ def test_without_changed_since_every_page_is_read(httpx_mock) -> None:
 
     jobs = SmartRecruitersScraper("acme", include_descriptions=False).fetch()
 
-    assert offsets == [0, 100, 200]
+    assert offsets == [0, 100, 200, 0]
     assert len(jobs) == 205
 
 

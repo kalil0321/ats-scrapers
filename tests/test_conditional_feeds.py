@@ -171,7 +171,7 @@ def test_a_listing_of_several_pages_keeps_no_validators(httpx_mock):
     httpx_mock.add_response(url=TEAMTAILOR, text=_rss(*range(1, 101)), headers=HEADERS)
     httpx_mock.add_response(url=f"{TEAMTAILOR}?offset=100", text=_rss(101), headers=HEADERS)
     for offset, ids in ((0, range(100)), (100, (100,))):
-        httpx_mock.add_response(url=SMARTRECRUITERS.format(offset), headers=HEADERS, json={
+        httpx_mock.add_response(url=SMARTRECRUITERS.format(offset), headers=HEADERS, is_reusable=True, json={
             "content": [{"id": str(i), "name": "Engineer"} for i in ids]})
     for name, jobs in (("quickin", 2), ("hireology", 2), ("teamtailor", 101), ("smartrecruiters", 101)):
         scraper = _read(SOURCES[name], validators=OLD)

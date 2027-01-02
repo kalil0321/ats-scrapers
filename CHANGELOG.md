@@ -341,6 +341,12 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Fixed
 
+- SmartRecruiters: a posting renewed while a board's pages are read goes back
+  to the first page and was missed. That page is now read again after the last
+  one, and a posting listed on two pages is returned once. Domino's renews
+  about twenty a minute: 25,177 postings read of 25,177, January 2027.
+  `listing_whole` says whether a read found as many postings as the listing
+  states.
 - Dayforce descriptions are no longer empty or cut when a page holds images
   given as data or a style on every word: both are removed before the limit of
   25,000 characters applies.
