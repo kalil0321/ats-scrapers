@@ -73,6 +73,57 @@ def test_postings_of_the_day_before_count_as_recent(httpx_mock) -> None:
     assert offsets == [0, 20]
 
 
+OLD = ["Posted 10 Days Ago"] * 20
+
+
+def _ids(*numbers: int) -> set[str]:
+    return {f"acme.wd1.myworkdayjobs.com/job/X/Job_R{n}" for n in numbers}
+
+
+@pytest.mark.parametrize(
+    ("known", "whole"),
+    [
+        (_ids(*range(60)), False),
+        # A closed posting; one closed as another opened; one the caller misses.
+        (_ids(*range(60), 99), True),
+        (_ids(*range(1, 60), 99), True),
+        (_ids(*range(59)), False),
+        (set(), False),
+    ],
+)
+def test_a_board_that_lost_a_known_posting_is_read_whole(httpx_mock, known, whole) -> None:
+    offsets = _serve(httpx_mock, [["Posted Today"] * 2 + OLD[2:], OLD, OLD], total=60)
+    scraper = WorkdayScraper(
+        URL, include_descriptions=False, changed_since=datetime.now(UTC), known_ids=known,
+    )
+
+    jobs = scraper.fetch()
+
+    assert scraper.listing_whole is whole
+    assert sorted(set(offsets)) == ([0, 20, 40] if whole else [0, 20])
+    assert len(jobs) == (60 if whole else 40)
+
+
+def test_a_board_whose_pages_hold_fewer_postings_than_announced_is_not_whole(httpx_mock) -> None:
+    _serve(httpx_mock, [OLD, OLD[:10], OLD], total=60)
+    scraper = WorkdayScraper(
+        URL, include_descriptions=False, changed_since=datetime.now(UTC), known_ids=_ids(*range(70)),
+    )
+
+    assert len(scraper.fetch()) == 50
+    assert scraper.listing_whole is False
+
+
+def test_an_empty_answer_closes_no_known_posting(httpx_mock) -> None:
+    _serve(httpx_mock, [[]], total=0)
+    scraper = WorkdayScraper(
+        URL, include_descriptions=False, changed_since=datetime.now(UTC), known_ids=_ids(1, 2),
+    )
+
+    assert scraper.fetch() == []
+    assert scraper.listing_whole is False
+
+
 @pytest.mark.parametrize(
     ("days_back", "label", "offsets"),
     [
