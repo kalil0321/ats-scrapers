@@ -6,7 +6,8 @@ up to 100 jobs per page. Each employer chooses the columns beside the
 title, among them the location, department, type of work, pay and date.
 
 Each job's page gives its description, employer, posting time and postal
-address. The board's robots.txt is read first. Its crawl delay, usually
+address. On some boards it carries no schema.org data and gives only the
+description. The board's robots.txt is read first. Its crawl delay, usually
 five seconds, spaces the requests for both the list and the job pages.
 
 ``known`` holds jobs read before, by job page address, as the scraper read
@@ -21,7 +22,7 @@ from __future__ import annotations
 import hashlib
 import re
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import urlsplit
 
 from pydantic import HttpUrl
@@ -225,8 +226,16 @@ class ApplicantStackScraper(BaseScraper):
         if response.status_code != 200:
             return
         posting = job_posting(response.text)
-        if not posting:
-            return
+        if posting:
+            self._fill(job, posting)
+        else:
+            job.description = _page_text(response.text) or job.description
+        if self.known is not None and job.description and (row := self._rows.get(url)):
+            stored = job.model_copy(deep=True)
+            stored.raw = {**(stored.raw or {}), "listed": row}
+            self.known[url] = stored
+
+    def _fill(self, job: Job, posting: dict[str, Any]) -> None:
         # A job page can give the full description with a null title.
         title = posting.get("title")
         if not isinstance(title, str) or not clean(title):
@@ -246,10 +255,12 @@ class ApplicantStackScraper(BaseScraper):
         postal = address.get("postalCode") if isinstance(address, dict) else None
         if isinstance(postal, str) and postal.strip():
             job.raw = {**(job.raw or {}), "postal_code": postal.strip()}
-        if self.known is not None and job.description and (row := self._rows.get(url)):
-            stored = job.model_copy(deep=True)
-            stored.raw = {**(stored.raw or {}), "listed": row}
-            self.known[url] = stored
+
+
+def _page_text(page: str) -> str | None:
+    """The description a job page shows."""
+    shown = next((n for n in parse_html(page).walk() if "listing_description" in n.classes), None)
+    return shown.lines()[:25_000] or None if shown is not None else None
 
 
 def _company(tree: Node) -> str | None:
