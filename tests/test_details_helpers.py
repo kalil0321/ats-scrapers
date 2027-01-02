@@ -156,7 +156,7 @@ class _RecordingClient:
     def __exit__(self, *exc: object) -> None:
         return None
 
-    def request(self, method: str, url: str, headers: Any = None) -> httpx.Response:
+    def request(self, method: str, url: str, headers: Any = None, **_: Any) -> httpx.Response:
         return httpx.Response(200)
 
 
@@ -185,7 +185,7 @@ def test_an_empty_proxy_is_a_direct_route(
 
     detail_request(_Scraper("acme", proxy=""), URL, follow_redirects=False)
 
-    assert recording[0]["proxy"] is None
+    assert "proxy" not in recording[0]
     assert recording[0]["trust_env"] is False
     assert recording[0]["follow_redirects"] is False
 
@@ -196,13 +196,11 @@ def test_local_detail_route_uses_a_synchronous_transport(recording, monkeypatch)
     detail_request(_Scraper("acme"), URL, follow_redirects=False, preserve_status=True)
 
     options, = recording
-    assert options["proxy"] is None
     assert options["trust_env"] is False
     assert options["follow_redirects"] is False
-    transport = options["transport"]
+    transport = options["transport"]._transport
     assert isinstance(transport, httpx.HTTPTransport)
     assert transport._pool._local_address == "2001:db8::1"
-    transport.close()
 
 
 class _WithHeaders(_Scraper):

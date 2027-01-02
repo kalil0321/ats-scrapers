@@ -252,6 +252,9 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Changed
 
+- Detail reads (`get_details`) without a proxy share their connections, so a
+  page no longer costs a new TLS handshake: about half the time and a tenth of
+  the CPU per page. A connection that a site refuses is not used again.
 - Every client takes the CA bundle its thread already loaded, also one made for
   a single request. Loading it took 40 to 70 ms of CPU for each posting read.
 - Greenhouse, Manatal and SmartRecruiters: the pay the source states in its JSON
