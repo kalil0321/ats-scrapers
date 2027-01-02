@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 import httpx
 
 from ats_scrapers.exceptions import DetailFetchError, PostingClosedError, ScraperError
-from ats_scrapers.fetch import client_options
+from ats_scrapers.fetch import borrowed_transport, client_options
 from ats_scrapers.models import ATSType, Job
 from ats_scrapers.scrapers._details import (
     detail_request,
@@ -60,6 +60,7 @@ _RAW_FIELDS = (
     "preferredQualifications", "education", "keyQualifications",
 )
 _CITY_LEVEL = 5
+_PLACE_FIELDS = ("location", "country_iso", "region", "lat", "lon")
 #: What the API answers, with a 404, for a position the site no longer shows.
 _CLOSED = "jobsite.general.serviceError"
 _SECTIONS = (
@@ -107,7 +108,7 @@ class AppleScraper(BaseScraper):
         # A posting opened or closed meanwhile moves a row or two across pages.
         # A list short of more would read as closed jobs.
         listed = len({str(row.get("id")) for row in rows})
-        if listed < total - max(PAGE_SIZE, total // 100):
+        if listed <= total - PAGE_SIZE // 2:
             raise ScraperError(f"Apple listed {listed} of {total} postings")
 
         positions: dict[str, list[dict[str, Any]]] = {}
@@ -175,7 +176,8 @@ class AppleScraper(BaseScraper):
         """``jobs`` read whole. One whose posting cannot be read keeps its summary."""
         sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
         async with httpx.AsyncClient(
-            timeout=self.timeout, headers=self.default_headers, **client_options(self.proxy),
+            timeout=self.timeout, headers=self.default_headers,
+            **client_options(self.proxy, transport=borrowed_transport(self.transport) if self.transport else None),
         ) as client:
 
             async def read(job: Job) -> Job:
@@ -216,9 +218,10 @@ def _detailed(job: Job, response: httpx.Response, url: str) -> Job:
     if response.status_code != 200 or is_challenge(response):
         raise response_error("Apple", url, response, error_code=json_text(response, "error"))
     try:
-        posting = response.json().get("res")
+        answer = response.json()
     except ValueError as exc:
         raise response_error("Apple", url, response, reason="no JSON") from exc
+    posting = answer.get("res") if isinstance(answer, dict) else None
     if not isinstance(posting, dict) or str(posting.get("jobNumber")) != job.ats_id:
         raise response_error("Apple", url, response, reason="another posting")
     pay = _pay_texts(posting)
@@ -227,7 +230,7 @@ def _detailed(job: Job, response: httpx.Response, url: str) -> Job:
         raise response_error("Apple", url, response, reason="a posting without text")
     read = job.model_copy(update={"description": description[:MAX_DESCRIPTION], **_salary(pay)})
     if places := _places(posting.get("locations") or []):
-        read = read.model_copy(update={"locations": places, "location": None, "country_iso": None})
+        read = read.model_copy(update={"locations": places, **dict.fromkeys(_PLACE_FIELDS)})
         read = Job.model_validate(read.model_dump())
     if read.posted_at is None:
         read.posted_at = _first_posted(posting)

@@ -138,11 +138,17 @@ def test_a_page_that_stays_down_fails_the_read(httpx_mock) -> None:
         read()
 
 
-def test_a_list_far_short_of_its_count_fails_the_read(httpx_mock) -> None:
-    serve(httpx_mock, [row(str(i)) for i in range(60)], total=100)
+def test_a_list_short_of_a_page_fails_the_read(httpx_mock) -> None:
+    serve(httpx_mock, [row(str(i)) for i in range(60)], total=80)
 
-    with pytest.raises(ScraperError, match="listed 60 of 100"):
+    with pytest.raises(ScraperError, match="listed 60 of 80"):
         read()
+
+
+def test_a_position_closed_during_the_read_does_not_fail_it(httpx_mock) -> None:
+    serve(httpx_mock, [row(str(i)) for i in range(59)], total=60)
+
+    assert len(read()) == 59
 
 
 def test_a_refused_search_is_not_tried_again(httpx_mock) -> None:
@@ -155,7 +161,7 @@ def test_a_refused_search_is_not_tried_again(httpx_mock) -> None:
 def test_descriptions_come_from_the_posting(httpx_mock) -> None:
     serve(httpx_mock, [row("200"), row("201")])
     httpx_mock.add_response(url="https://jobs.apple.com/api/v1/jobDetails/200?locale=en-us", json=posting())
-    httpx_mock.add_response(url="https://jobs.apple.com/api/v1/jobDetails/201?locale=en-us", status_code=500)
+    httpx_mock.add_response(url="https://jobs.apple.com/api/v1/jobDetails/201?locale=en-us", json=None)
 
     jobs = {job.ats_id: job for job in AppleScraper("apple").fetch()}
 
@@ -163,6 +169,23 @@ def test_descriptions_come_from_the_posting(httpx_mock) -> None:
         "Build things.\n\n## Description\n\nWrite code.\n\n## Minimum qualifications\n\nA degree."
     )
     assert jobs["201"].description == "Build things."
+
+
+def test_the_postings_go_through_the_transport_of_the_scraper() -> None:
+    asked = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.path)
+        if request.url.path.endswith("CSRFToken"):
+            return httpx.Response(200, headers={"x-apple-csrf-token": "t"})
+        if request.url.path.endswith("search"):
+            return httpx.Response(200, json={"res": {"searchResults": [row("200")], "totalRecords": 1}})
+        return httpx.Response(200, json=posting())
+
+    [job] = AppleScraper("apple", transport=httpx.MockTransport(reply)).fetch()
+
+    assert asked[-1] == "/api/v1/jobDetails/200"
+    assert "Write code." in job.description
 
 
 def test_a_section_may_come_only_among_the_localized_texts(httpx_mock) -> None:
@@ -208,6 +231,16 @@ def test_the_posting_names_the_state_and_keeps_the_place(httpx_mock) -> None:
 
     assert job.location == "Cupertino"
     assert [(p.label, p.city, p.region, p.country_iso) for p in job.locations] == [("Cupertino", "Cupertino", "California", "US")]
+
+
+def test_a_moved_position_keeps_nothing_of_its_old_place(httpx_mock) -> None:
+    httpx_mock.add_response(json=posting())
+    job = Job(url="https://jobs.apple.com/en-us/details/200/x", title="Engineer", company="Apple", ats_type=ATSType.APPLE,
+              ats_id="200", location="Paris", country_iso="FR", region="Ile-de-France", lat=48.8, lon=2.3)
+
+    moved = AppleScraper("apple").get_details(job)
+
+    assert (moved.location, moved.country_iso, moved.region, moved.lat, moved.lon) == ("Cupertino", "US", None, None, None)
 
 
 def test_an_evergreen_role_is_dated_by_its_first_place(httpx_mock) -> None:
