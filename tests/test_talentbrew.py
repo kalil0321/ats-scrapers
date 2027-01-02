@@ -573,6 +573,8 @@ def test_posting_location_handles_several_places() -> None:
 
     assert _posting_location(posting) == ("Toronto, Ontario, CA | Buffalo, New York, US", None)
     assert _posting_location({"jobLocation": {"address": {"addressCountry": "de"}}}) == ("de", "DE")
+    coded = {"addressLocality": "59273", "addressRegion": "Nord", "addressCountry": "FR"}
+    assert _posting_location({"jobLocation": {"address": coded}}) == ("Nord, FR", "FR")
     assert _posting_location({}) == (None, None)
 
 

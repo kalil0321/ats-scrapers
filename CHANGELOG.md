@@ -7,6 +7,9 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 
 ### Added
 
+- `TalentBrewScraper(read_postings=False)` lists a site whose search is closed
+  from its sitemap and country pages without opening its postings. The title
+  comes from the link until `get_details` reads the page.
 - Conditional listing reads (`validators`) for Breezy, Crelate, Factorial, Gupy,
   Hireology, JobScore, Personio, Pinpoint, Quickin, SmartRecruiters and
   Teamtailor: a board read again unchanged raises `NotModifiedError` instead of
@@ -259,6 +262,8 @@ All notable changes to **ats-scrapers** are documented here. The project follows
 - Frontline AppliTrack, SuccessFactors and UKG: detail reads (`get_details`)
   without a proxy share their connections, so a page no longer waits for a new
   one. A connection that a site refuses is not used again.
+- TalentBrew: a code that an employer puts in place of the city no longer counts
+  as the place, which comes from the page's own label.
 - Every client takes the CA bundle its thread already loaded, also one made for
   a single request. Loading it took 40 to 70 ms of CPU for each posting read.
 - Apple reads its list eight pages at a time and returns one job per position,
