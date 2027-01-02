@@ -176,6 +176,17 @@ async def test_afetch_rejects_doctype_xml() -> None:
         await scraper.afetch()
 
 
+@pytest.mark.asyncio
+async def test_afetch_refuses_the_feed_of_another_agency() -> None:
+    scraper = NeogovScraper(AGENCY)
+    scraper.transport = _mock_transport(body=SAMPLE_FEED.replace("/careers/cityofcoweta/", "/careers/phsc/"))
+    with pytest.raises(ScraperError, match="the feed of phsc"):
+        await scraper.afetch()
+
+    scraper.transport = _mock_transport(body=SAMPLE_FEED.replace("/careers/cityofcoweta/", "/careers/CityOfCoweta/"))
+    assert await scraper.afetch()
+
+
 def test_get_details_returns_live_job_preserves_uuid_and_raises_when_closed() -> None:
     listed = _listed_jobs()[0].model_copy(
         update={"uuid": "0194f9d7-c1e0-7000-8000-000000000001", "lat": 35.97}

@@ -52,6 +52,7 @@ _RESERVED_SLUGS = frozenset({
     "jobs", "login", "search", "searchengine",
 })
 _JOB_ID_IN_URL_RE = re.compile(r"/jobs/(\d+)")
+_AGENCY_IN_URL_RE = re.compile(r"/careers/([^/]+)/jobs/")
 _DOUBLE_STATE_RE = re.compile(r"^(.*),\s*([A-Z]{2}),\s*\2$")
 _TRAILING_STATE_RE = re.compile(r",\s*([A-Z]{2})$")
 _TRAILING_SUBSECOND_RE = re.compile(r"(\d{2}:\d{2}:\d{2}):\d+$")
@@ -279,6 +280,15 @@ class NeogovScraper(BaseScraper):
         channel = root.find("channel")
         if channel is None:
             raise ScraperError(f"NEOGOV ({self.agency}) RSS feed is missing <channel>")
+
+        # Asked for several agencies at once, the site can answer one with the feed of another.
+        agencies = {
+            found.group(1).lower()
+            for item in channel.findall("item")
+            if (found := _AGENCY_IN_URL_RE.search(item.findtext("link") or ""))
+        }
+        if agencies and self.agency.lower() not in agencies:
+            raise ScraperError(f"NEOGOV ({self.agency}) answered with the feed of {', '.join(sorted(agencies))}")
 
         channel_title = _clean_agency_name(channel.findtext("title") or "")
         state_match = _TRAILING_STATE_RE.search(channel_title)
