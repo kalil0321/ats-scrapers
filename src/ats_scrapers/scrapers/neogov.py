@@ -68,6 +68,10 @@ _US_STATES = frozenset({
 _US_TERRITORY_ISO = {"AS": "AS", "GU": "GU", "MP": "MP", "PR": "PR", "VI": "VI"}
 
 
+def _item_link(item: ET.Element) -> str:
+    return (item.findtext("link") or item.findtext("guid") or "").strip()
+
+
 def parse_neogov_agency(value: str) -> str:
     """Extract and validate a NEOGOV agency key from a bare slug or portal URL."""
     raw = value.strip()
@@ -285,7 +289,7 @@ class NeogovScraper(BaseScraper):
         agencies = {
             found.group(1).lower()
             for item in channel.findall("item")
-            if (found := _AGENCY_IN_URL_RE.search(item.findtext("link") or ""))
+            if (found := _AGENCY_IN_URL_RE.search(_item_link(item)))
         }
         if agencies and self.agency.lower() not in agencies:
             raise ScraperError(f"NEOGOV ({self.agency}) answered with the feed of {', '.join(sorted(agencies))}")
@@ -300,7 +304,7 @@ class NeogovScraper(BaseScraper):
         now = datetime.now(UTC)
 
         for item in channel.findall("item"):
-            link = (item.findtext("link") or item.findtext("guid") or "").strip()
+            link = _item_link(item)
             ats_id = (item.findtext("j:jobId", default="", namespaces=_NS) or "").strip()
             if not ats_id and link:
                 m = _JOB_ID_IN_URL_RE.search(link)

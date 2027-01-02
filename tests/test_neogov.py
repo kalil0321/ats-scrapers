@@ -177,14 +177,19 @@ async def test_afetch_rejects_doctype_xml() -> None:
 
 
 @pytest.mark.asyncio
-async def test_afetch_refuses_the_feed_of_another_agency() -> None:
+@pytest.mark.parametrize("tag", ["link", "guid"])
+async def test_afetch_refuses_the_feed_of_another_agency(tag: str) -> None:
+    own, other = "/careers/cityofcoweta/", "/careers/phsc/"
+    feed = SAMPLE_FEED.replace("<link>https://www.", f"<{tag}>https://www.").replace("-0</link>", f"-0</{tag}>")
     scraper = NeogovScraper(AGENCY)
-    scraper.transport = _mock_transport(body=SAMPLE_FEED.replace("/careers/cityofcoweta/", "/careers/phsc/"))
+    scraper.transport = _mock_transport(body=feed.replace(own, other))
     with pytest.raises(ScraperError, match="the feed of phsc"):
         await scraper.afetch()
 
-    scraper.transport = _mock_transport(body=SAMPLE_FEED.replace("/careers/cityofcoweta/", "/careers/CityOfCoweta/"))
-    assert await scraper.afetch()
+    one_foreign = feed.replace(f"{own}jobs/5549999", f"{other}jobs/5549999")
+    for answered in (feed.replace(own, "/careers/CityOfCoweta/"), one_foreign):
+        scraper.transport = _mock_transport(body=answered)
+        assert len(await scraper.afetch()) == 2
 
 
 def test_get_details_returns_live_job_preserves_uuid_and_raises_when_closed() -> None:
